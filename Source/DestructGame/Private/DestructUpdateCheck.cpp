@@ -63,7 +63,7 @@ void FDestructUpdateCheck::Start(const FString& CurrentVersion) {
             }
         }
         if (!Url.IsEmpty() && Url.StartsWith(TEXT("https://github.com/ssjrocks/destructinator/"))) {
-            Self->NewVersion = Best;
+            Self->NewVersion = Best.StartsWith(TEXT("v")) ? Best.RightChop(1) : Best;
             Self->PageUrl = Url;
             UE_LOG(LogDestructUpdate, Log, TEXT("Update check: %s is out (this is %s)"), *Best, *CurrentVersion);
         } else {
