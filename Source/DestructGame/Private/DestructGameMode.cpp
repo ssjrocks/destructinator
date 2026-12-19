@@ -40,11 +40,19 @@ void ADestructGameMode::BeginPlay() {
     } else {
         FParse::Value(FCommandLine::Get(), TEXT("DcScript="), Text, false);
     }
+    // Lines starting with # are comments (whatever they contain); a line can hold several commands split by ;.
     Text.ReplaceInline(TEXT("\r"), TEXT(""));
-    Text.ReplaceInline(TEXT("\n"), TEXT(";"));
-    Text.ParseIntoArray(Script, TEXT(";"), true);
-    for (FString& S : Script) S.TrimStartAndEndInline();
-    Script.RemoveAll([](const FString& S) { return S.IsEmpty() || S.StartsWith(TEXT("#")); });
+    TArray<FString> Lines;
+    Text.ParseIntoArray(Lines, TEXT("\n"), true);
+    for (const FString& Line : Lines) {
+        if (Line.TrimStart().StartsWith(TEXT("#"))) continue;
+        TArray<FString> Cmds;
+        Line.ParseIntoArray(Cmds, TEXT(";"), true);
+        for (FString& C : Cmds) {
+            C.TrimStartAndEndInline();
+            if (!C.IsEmpty()) Script.Add(C);
+        }
+    }
     if (Script.Num()) UE_LOG(LogDestructScript, Log, TEXT("DcScript: %d commands"), Script.Num());
     LastRealTime = FPlatformTime::Seconds();
     // Scripted (test) runs don't ask GitHub for updates.
@@ -270,10 +278,18 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         GIsDumpingMovie = FMath::Max(1, FMath::RoundToInt(F(1) * Fps));
         WaitFor = EWait::Record;
         WaitUntil = Now + 3600.0;
+    } else if (Cmd == TEXT("debrisawake")) {
+        if (const ADestructDebris* D = ADestructDebris::Get(GetWorld())) {
+            TArray<FString> Lines;
+            D->DescribeAwake(FMath::Max(1, static_cast<int32>(F(1)))).ParseIntoArrayLines(Lines);
+            for (const FString& L : Lines) UE_LOG(LogDestructScript, Log, TEXT("DcScript:   %s"), *L);
+        }
     } else if (Cmd == TEXT("debrisinfo")) {
         const ADestructDebris* D = ADestructDebris::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), D ? *D->Describe() : TEXT("no debris"));
-        for (const ADestructBuilding* B : Buildings()) UE_LOG(LogDestructScript, Log, TEXT("DcScript:   %s"), *B->DescribeMotion());
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        for (int32 I = 0; I < Bs.Num(); ++I)
+            UE_LOG(LogDestructScript, Log, TEXT("DcScript:   building %d: %s"), I, *Bs[I]->DescribeMotion());
     } else if (Cmd == TEXT("sendreport") && A.Num() >= 3) {
         const FString Note = FString::Join(TArrayView<const FString>(A).RightChop(2), TEXT(" "));
         bReportAnswered = false;

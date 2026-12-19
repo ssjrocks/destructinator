@@ -28,6 +28,21 @@ Material makeConcrete(double fc, double fyRebar) {
     m.fy = fyRebar;
     m.fc = fc;
     m.ft = 0.62 * std::sqrt(fcMPa) * 1e6;   // modulus of rupture, ACI 318-19 19.2.3.1
+    // ASCE 41-17 Table 10-7 (beams controlled by flexure, conforming transverse reinforcement): plastic
+    // rotation at loss of strength b = 0.03-0.05 rad, residual strength c = 0.2. Past it the concrete has
+    // crushed, but the continuous bars (ACI 318-19 9.7.7 structural integrity reinforcement) still tie the
+    // beam to the column: in NIST's full-scale column-removal tests (TN 1720, 2011) the beams carried the
+    // load by catenary action until the bottom bars fractured. The rotation at which that happens is an
+    // estimate here.
+    m.softeningRotation = 0.04;
+    m.residualMoment = 0.2;
+    m.rotationCapacity = 0.1;
+    m.residualCompression = 0.2;
+    // Rebar stretches 9 % or more before it breaks, but in a member only the bars at a few cracks yield, so
+    // the member as a whole tears at a far smaller stretch (an estimate).
+    m.tensionDuctility = 0.02;
+    // Crushed concrete inside its ties holds on through less shortening than folding steel (an estimate).
+    m.crushStrain = 0.1;
     return m;
 }
 
@@ -74,15 +89,14 @@ Section makeSteelBox(const Material& steel, double b, double t) {
     return s;
 }
 
-Section makeConcreteRect(const Material& c, double b, double h, double rho, double cover) {
+Section makeConcreteRect(const Material& c, double b, double h, double rho, double cover, double cracked) {
     Section s;
     const double Ag = b * h;
     const double As = rho * Ag;
-    // Effective (cracked) stiffness, ACI 318-19 6.6.3.1.1: 0.7 Ig for columns. We use one value for
-    // all RC members for now; beams (0.35 Ig) come with member-role-specific stiffness later.
+    // Effective (cracked) stiffness, ACI 318-19 6.6.3.1.1.
     s.A = Ag;
-    s.Iz = 0.7 * b * h * h * h / 12.0;
-    s.Iy = 0.7 * h * b * b * b / 12.0;
+    s.Iz = cracked * b * h * h * h / 12.0;
+    s.Iy = cracked * h * b * b * b / 12.0;
     const double a = std::max(b, h), d = std::min(b, h);
     s.J = 0.15 * a * d * d * d;  // cracked torsional stiffness, roughly 0.5 of the gross value
     s.Nc = 0.85 * c.fc * (Ag - As) + c.fy * As;  // ACI 318-19 22.4.2.2
@@ -91,10 +105,24 @@ Section makeConcreteRect(const Material& c, double b, double h, double rho, doub
     // (ignores the concrete block's contribution, which is small for symmetric sections).
     s.Mz = 0.25 * As * c.fy * std::max(h - 2.0 * cover, 0.1 * h);
     s.My = 0.25 * As * c.fy * std::max(b - 2.0 * cover, 0.1 * b);
+    // Balance point (ACI 318-19 22.2: concrete strain 0.003 as the tension bars yield; both faces' bars yield
+    // and cancel in the axial force): the concrete block 0.85 fc a b, a = beta1 c_b, c_b = d 0.003 / (0.003 + ey).
+    const double fcMPa = c.fc / 1e6;
+    const double beta1 = std::clamp(0.85 - 0.05 * (fcMPa - 28.0) / 7.0, 0.65, 0.85);
+    const double ey = c.fy / 200e9;
+    auto balance = [&](double depth, double width, double M0, double& Nb, double& Mb) {
+        const double a = beta1 * (depth - cover) * 0.003 / (0.003 + ey);
+        Nb = 0.85 * c.fc * a * width;
+        Mb = M0 + Nb * 0.5 * (depth - a);
+    };
+    balance(h, b, s.Mz, s.Nbz, s.Mbz);
+    balance(b, h, s.My, s.Nby, s.Mby);
     // Shear: concrete contribution 0.17 sqrt(fc) b d (ACI 318-19 22.5.5.1), doubled for typical stirrups.
     const double vc = 0.17 * std::sqrt(c.fc / 1e6) * 1e6;
-    s.Vy = 2.0 * vc * b * (h - cover);
-    s.Vz = 2.0 * vc * h * (b - cover);
+    s.Vcy = vc * b * (h - cover);
+    s.Vcz = vc * h * (b - cover);
+    s.Vy = 2.0 * s.Vcy;
+    s.Vz = 2.0 * s.Vcz;
     s.massPerLength = Ag * c.density;
     s.shape = SectionShape::Rectangle;
     s.depth = h;

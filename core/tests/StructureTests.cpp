@@ -230,6 +230,31 @@ TEST(designed_tower_base_reactions_equal_its_weight) {
     std::printf("    10-storey tower: %d DOF, max utilisation %.2f\n", r.dofs, uMax);
 }
 
+TEST(designed_concrete_tower_stands_with_room_to_spare) {
+    TowerSpec spec = concreteTowerSpec();
+    spec.baysX = 3;
+    spec.baysY = 2;
+    spec.floors = 10;
+    Tower t = designConcreteTower(spec);
+    const SolveResult r = solveStatic(t.model);
+    CHECK(r.ok);
+    double base = 0;
+    for (int j = 0; j <= spec.baysY; ++j)
+        for (int i = 0; i <= spec.baysX; ++i) base += r.members[t.column(i, j, 0)].end0[0];
+    CHECK_REL(base, totalGravityLoad(t.model), 1e-8);
+    double uMax = 0;
+    for (const MemberResult& mr : r.members) uMax = std::max(uMax, mr.utilisation);
+    CHECK(uMax < 1.0);
+    // Proportions of a real 10-storey flat-slab frame with 9 m bays: ground columns 0.6-0.9 m square, beams
+    // span / 12 to span / 18 deep.
+    const Section& col = t.model.sections[t.model.members[t.column(1, 1, 0)].section];
+    const Section& beam = t.model.sections[t.model.members[t.beams[1]].section];
+    CHECK(col.depth >= 0.6 && col.depth <= 0.9);
+    CHECK(beam.depth >= spec.span / 18 && beam.depth <= spec.span / 12);
+    std::printf("    10-storey concrete tower: column %.2f m, beam %.2f x %.2f m, max utilisation %.2f\n", col.depth,
+                beam.depth, beam.width, uMax);
+}
+
 TEST(removed_column_load_moves_to_its_neighbours) {
     TowerSpec spec;
     spec.baysX = 3;

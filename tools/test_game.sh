@@ -3,7 +3,8 @@
 #
 # Headless game test (no rendering, no GPU): runs tools/scripts/tools.txt in the game with -nullrhi and
 # checks by effect, from the log, that each tool did what it should and the frame settled afterwards; then
-# tools/scripts/push_debris.txt, that the player's capsule pushes a debris pile.
+# tools/scripts/push_debris.txt, that the player's capsule pushes a debris pile; then tools/scripts/concrete.txt,
+# that the concrete tower loses only the bays round a cut column and comes to rest.
 # Exit 0 if every check passes. Log: build/logs/game.log. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,5 +41,19 @@ check() {  # check DESCRIPTION CONDITION
 check "the pile is asleep before the player"    "$(echo "$info" | head -1 | awk '{print ($1 == 0)}')"
 check "the player's capsule pushes the pile"    "$(echo "$info" | awk '$1 >= 10 && $2 >= 2 {f=1} END {print f+0}')"
 check "the pile goes back to sleep"             "$(echo "$info" | tail -1 | awk '{print ($1 == 0)}')"
+errors
+
+"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/concrete.txt" || { echo "test_game: the concrete run failed" >&2; exit 1; }
+expect "concrete script ran to the end"        'DcScript: quit'
+expect "the cut concrete tower comes to rest"  'DcScript: all buildings at rest'
+# Building 2 is the 10-storey concrete tower (40 m). "building 2: ... highest H m", in order.
+high=$(grep -oE 'building 2: .*highest [0-9.]+ m' "$log" | sed -E 's/.*highest ([0-9.]+) m/\1/')
+pieces=$(grep -oE 'DcScript: [0-9]+ debris pieces' "$log" | tail -1 | grep -oE '[0-9]+')
+check2() {  # check2 DESCRIPTION CONDITION DETAIL
+    if [ "$2" = 1 ]; then echo "ok   $1"; else echo "FAIL $1 ($3)"; fail=1; fi
+}
+check2 "nothing is thrown above its roof"       "$(echo "$high" | awk '$1 > 41 {f=1} END {print 1 - f}')" "highest: $(echo $high)"
+check2 "the rest of its frame stands"           "$(echo "$high" | tail -1 | awk '{print ($1 >= 39.9)}')" "highest: $(echo $high)"
+check2 "only the bays round the column fall"    "$([ "${pieces:-0}" -gt 100 ] && [ "${pieces:-0}" -lt 320 ] && echo 1 || echo 0)" "$pieces debris pieces"
 errors
 exit $fail

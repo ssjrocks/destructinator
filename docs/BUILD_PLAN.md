@@ -29,6 +29,7 @@ The core loop: walk up to a building, damage its structure, watch it respond.
       implicit dynamics; capacity checks; plastic hinges; breaking; loss of support -> falling clusters.
       All of DESIGN.md section 12's structure tests pass.
 - [ ] Generated test block: a 1900s brick walk-up, a 1930s steel-frame tower and a modern concrete tower.
+      *Steel towers and the 10-storey concrete tower done (docs/game.md); the brick walk-up is next.*
 - [ ] Modular Nanite kit for members, slabs, facades and glass; fracture patterns per member type.
 - [ ] Debris: rigid chunks, rubble particles, dust volume.
 - [ ] First-person player; tools: hammer, sledgehammer, jackhammer, angle grinder, oxy-fuel torch, thermal

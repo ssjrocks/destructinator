@@ -8,23 +8,36 @@ realistic yet. Design: [DESIGN.md](DESIGN.md) section 3.
 - Linear-elastic 3D frame analysis: Euler-Bernoulli beam elements, 6 DOF per node, self-weight and
   floor line loads as consistent nodal loads, sparse LDLT (Eigen) with AMD ordering.
 - Section properties and capacities: steel I and box sections (plastic moments, web and flange
-  shear), reinforced-concrete rectangles (ACI 318 squash load, cracked stiffness, simplified bending and
-  shear).
-- Member checks: tension, compression with Euler buckling (Rankine-Gordon), biaxial bending (linear
-  interaction), shear. The governing mode is reported.
+  shear), reinforced-concrete rectangles (ACI 318: squash load, cracked stiffness, bending with the
+  axial-force interaction below, shear with the concrete's share depending on axial force).
+- Member checks: tension, compression with Euler buckling (Rankine-Gordon), biaxial bending, shear. The
+  governing mode is reported. Steel bending uses a linear interaction with axial force. Concrete uses a
+  P-M curve through the section's balance point (where the bars yield as the concrete crushes; β1 and the
+  strain limits from ACI 318): up to the balance load, compression *raises* the moment capacity, beyond it
+  the capacity falls to nothing at the squash load. Concrete shear is ACI 318 22.5.6.1 / 22.5.7.1: the
+  concrete's share Vc grows with compression (1 + σ/14 MPa, at most 2.5x) and falls with tension
+  (1 − 0.29 σ). Without that a column pulled sideways by a falling floor sheared off long before it could
+  have bent, and one cut column brought the whole concrete tower down.
 - Loss of support: members cut off from every support are reported as falling.
 - Mechanisms: a singular or indefinite stiffness matrix is reported as a mechanism.
 - Failure loop: solve, break every member over capacity, solve again, until nothing more breaks.
-- Tower designer: regular steel moment-frame towers sized by LRFD for gravity loads (no wind).
+- Tower designer: regular moment-frame towers sized by LRFD for gravity loads (no wind), in steel
+  (`designSteelTower`) or reinforced concrete (`designConcreteTower`). The concrete designer sizes each
+  column for its axial load and the joint moment from the beams (unbalanced at edges, live load pattern
+  inside), picking the smallest square from 0.30 to 1.50 m and 1-4 % bars that passes; beams from span/16
+  with their web's own weight; and iterates the frame's self-weight (it changes the loads it was sized for)
+  until it settles. 4x4 bays, 10 storeys: 0.75 m ground columns with about 4 % bars, 0.60 x 0.45 m beams,
+  0.2 m slabs, 1988 t of frame.
 
-## Checked against textbook results (`core/tests`, 15 tests, all passing)
+## Checked against textbook results (`core/tests/StructureTests.cpp`, 16 tests, all passing)
 
 Cantilever tip deflection and rotation on both axes (PL³/3EI, PL²/2EI), a cantilever rotated in plan,
 axial shortening (PL/EA), torsion (TL/GJ), fixed-fixed and simply supported beams under uniform load
 (wL⁴/384EI, 5wL⁴/384EI, wL²/12, wL²/24, wL²/8, reactions), Euler buckling load and mode, a portal frame with
 a rigid beam (sway Hh³/24EI, H/2 per column, base moment Hh/4), global equilibrium of a designed tower (base
 reactions = weight to 1e-8), load moving to neighbours when a column is removed, loss of support, brittle
-failure of an overloaded cantilever, and mechanism detection.
+failure of an overloaded cantilever, mechanism detection, and a designed concrete tower standing with
+room to spare (base reactions = weight, highest utilisation 0.54, sections in the usual ranges).
 
 ## Measured (2026-12-19, `dc_bench`, one thread, Release, gcc 15)
 
@@ -51,18 +64,34 @@ while they fall freely; once one lies on the ground or a slab it is damped like 
 across a slab edge rings for ever). Plastic hinges at member ends (perfectly plastic, moment capacity reduced by axial
 force), tension yield with plastic stretch.
 
-**How members fail.** What breaks is a member's *connection*, not the member:
-- A connection lets go when its hinge rotation passes the rotation capacity (0.05 rad, typical of steel
-  moment connections), when the member's plastic stretch passes 5 % of its length (the more rotated end
-  goes), or when shear passes its capacity. The released end gets a node of its own carrying half the
-  member's mass and load, so the member hangs from its other end or falls free.
+**How members fail.** What breaks is a member's *connection*, not the member. The limits are the material's
+(steel and concrete differ), falling back to `DynamicSettings`:
+- A connection lets go when its hinge rotation passes the rotation capacity, when the member's plastic stretch
+  passes its tension ductility (the more rotated end goes), or when shear passes its capacity. The released end
+  gets a node of its own carrying half the member's mass and load, so the member hangs from its other end or
+  falls free. Steel: 0.05 rad (typical of moment connections), 5 % stretch.
+- Concrete hinges soften: past 0.04 rad the concrete cover has spalled and the hinge holds only 20 % of its
+  moment, on the bars, until 0.1 rad, when they break (ASCE 41-17 table 10-7 for the first figures; the 0.1 rad
+  is our estimate for bars pulling out, NIST TN 1720 shows the same shape). 2 % stretch, and a crushed column
+  keeps 20 % of its load until shortened by 10 %.
+- A piece loose at both ends (falling free) still breaks when bent past its rotation capacity beyond what it
+  carried when it came loose. Without that a loose column piece leaning on a slab edge kept folding, piled up
+  2 rad of hinge rotation and threw a node at 198 m/s.
 - A column (or any member) pushed past its buckling load (Rankine-Gordon, from the storey length) buckles:
   it keeps 30 % of its buckling load and shortens plastically at that load. Once shortened by 30 % it is
   crushed and lets go of both ends. Beams under a live slab buckle about their strong axis only (the slab
   braces them sideways).
 - Tools take section away (`setMemberRemaining`): stiffness and every capacity scale with what is left; at
   nothing left the member is removed.
-- Every change is reported as an event (released, buckled, crushed, removed) with the time and the mode.
+- Every change is reported as an event (released, buckled, crushed, removed, detached) with the time and the
+  mode; a removed or detached member's event carries its ends' velocities, so the game's debris goes on as the
+  member was moving and turning.
+- With `detachLoosePieces` (the game sets it), a single member that has come loose from everything leaves the
+  frame whole as a `Detached` event, for rigid-body physics to take on. Loose members are light and stiff and
+  set the frame's step; handing them over keeps the frame fast and gets them proper rigid-body contact. A loose
+  piece of two or more members stays in the frame (it still bends and breaks).
+- A node left with no members carries nothing (its mass, joint inertia and loads are cleared). Before, crumbs
+  of mass and force on such a node flew it 662 m.
 
 **Contact.** Nodes stand for the members' sections (radius half the section depth). They land on the
 ground plane and on floor panels (each bay's slab, a quad on its four corner nodes), with friction (0.5) and
@@ -93,7 +122,7 @@ weight or mass).
 **At rest.** When every node has been slower than 5 mm/s for a second, the frame stops stepping until
 something changes it (a force, a cut, a release).
 
-Checked (14 tests): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
+Checked (`DynamicTests.cpp`, 19 tests): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
 0.3018 L vs 0.30174 L); first natural frequency of a cantilever (5.896 Hz vs 5.916 Hz Euler-Bernoulli); a
 large rigid rotation gives no force; elastic below 8 Mp/L (PL³/192EI); a three-hinge mechanism runs away
 when the beam can't develop axial tension; with ends held, the beam carries 1.5x its plastic collapse load in
@@ -102,7 +131,10 @@ capacity the same beam's connections let go and it falls, with no mass lost; a d
 its half-depth on the ground and goes to sleep; a 119 kg offcut dropped on a slab rests on it, and the
 columns below carry exactly its weight (1.17 kN); a slab goes when its supporting edges go; a slowly loaded
 column stands below its buckling load and above it buckles, folds and is crushed; halving every section
-doubles a cantilever's deflection; results are bit-identical at any thread count, through a collapse.
+doubles a cantilever's deflection; a concrete hinge softens to 20 % of its moment (25 of 126 kN·m) and holds
+until 0.1 rad; a node left without members carries nothing; a loose single member leaves the frame whole with
+its velocity, and a loose piece of two members stays; results are bit-identical at any thread count, through
+a collapse.
 
 Designed steel towers, one ground column cut suddenly, ground at z = 0 (`dc_bench`, 16 threads):
 
@@ -117,6 +149,24 @@ Designed steel towers, one ground column cut suddenly, ground at z = 0 (`dc_benc
 10-storey tower in 1/60 s frames as the game does and prints the fastest and highest node every half second.
 Cutting each of ten ground columns in turn: no node above the 40 m roof, at most 29 m/s (free fall from the
 roof is 28 m/s), at rest after 15-60 s.
+
+The designed 10-storey concrete tower (4x4 bays of 9 m), each ground column on one quarter cut in turn
+(`dc_collapse 90 i j concrete`):
+
+| Cut (i, j) | Slabs left of 160 | At rest after |
+|---|---|---|
+| (0, 0) corner | 150 | 49 s |
+| (1, 0) edge | 140 | 21.5 s |
+| (2, 0) edge | 140 | 18 s |
+| (1, 1) interior | 120 | not in 90 s: two nodes at 20.6 m creep 1-2 cm/s |
+| (2, 1) interior | 120 | 25.5 s |
+| (2, 2) centre | 120 | 19 s |
+
+At most 27 m/s, nothing above the roof. For the centre cut: 80 beam ends let go in bending, 5 columns buckle,
+no shear failures. That the bays round the column fall is expected for a frame designed for gravity only: to
+hang the floors above by catenary action over the doubled span, the beams would have to sag about 1.4 m, 0.16
+rad, more than the 0.1 rad their bars take. Steel results didn't change with any of the concrete work
+(22.3, 24.2 and 0.2 m/s for the same three cuts as before).
 
 Before slab contact was capped at punching shear, beam ends landing on the floor below hit like steel on
 steel (tens of MN against columns good for 10 MN), the neighbouring columns buckled and the collapse
@@ -150,9 +200,17 @@ next to rendering and Chaos, so the game figures will be lower. That is to be me
   then the residual-strength model above.
 - A slab has no strength of its own beyond punching: it can't span over a lost beam or tie the frame as
   a membrane.
-- No wind or lateral design in the tower designer.
+- No wind or lateral design in the tower designer, and no alternate-path design (GSA, UFC 4-023-03): neither
+  kind of designed frame survives losing an interior column without the bays round it falling.
+- Concrete members are one material: the bars aren't modelled apart from the concrete, so tools cut
+  reinforced concrete like plain concrete, and a column that has spalled can't be left hanging on its bars.
+- Concrete beams are rectangles under the slab; the slab's flange (T-beam action) isn't counted.
 - Static solver speed: factorising a 100-storey 6x6 tower takes 250 ms on one thread. That's fine at map load,
   but a candidate for supernodal or multithreaded factorisation.
 - Dynamic solver speed: loose pieces are light and stiff, so once there is debris the step drops about 4x
-  (to 0.6 ms) and slows the whole building: the 30-storey interior collapse runs at 1.1x real time. Next:
-  hand pieces that no longer touch the structure to rigid-body physics, and step quiet parts less often.
+  (to 0.6 ms) and slows the whole building: the 30-storey interior collapse runs at 1.1x real time. Single
+  loose members now go to rigid-body physics (`detachLoosePieces`); loose pieces of several members don't yet.
+  A collapsing 10-storey frame costs about 0.14 ms a step, 50-70 ms per simulated second (steel 49.7 ms,
+  concrete 68.4 ms, `dc_collapse`). In the game (headless editor build), a building's tick during a collapse
+  costs about 0.2 ms per solver step, drawing updates included (8.7 ms for 39 steps concrete, 10.0 ms for 56
+  steps steel, averaged over ticks slow enough to be logged).

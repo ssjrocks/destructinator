@@ -26,6 +26,7 @@ THIRD_PARTY_INCLUDES_END
 #endif
 
 #include <algorithm>
+#include <cstdio>
 #include <array>
 #include <chrono>
 #include <numeric>
@@ -240,9 +241,13 @@ struct DebrisWorld::Impl {
 
     // Jolt doesn't wake what rests on a body when it is removed: wake everything near it first, or pieces
     // asleep on a slab that breaks would stay floating where it was.
+    std::uint64_t wakes = 0;     // wakeAround calls (diagnostics)
+    double widestWake = 0;       // widest box woken, m
     void wakeAround(JPH::BodyID id) {
         JPH::AABox b = sys.GetBodyInterface().GetTransformedShape(id).GetWorldSpaceBounds();
         b.ExpandBy(JPH::Vec3::sReplicate(0.05f));
+        ++wakes;
+        widestWake = std::max(widestWake, double(b.GetExtent().ReduceMax()) * 2.0);
         sys.GetBodyInterface().ActivateBodiesInAABox(b, {}, {});
     }
 
@@ -467,6 +472,12 @@ DebrisWorld::DebrisWorld(const DebrisSettings& s) : m(std::make_unique<Impl>()) 
                                                          std::max(0, s.threads - 1));
     m->sys.Init(maxBodies, 0, maxContacts, maxContacts, m->bp, m->objBp, m->pairs);
     m->sys.SetGravity(JPH::Vec3(0, 0, -9.81f));
+    JPH::PhysicsSettings ps = m->sys.GetPhysicsSettings();
+    ps.mNumVelocitySteps = static_cast<JPH::uint>(std::max(1, s.velocitySteps));
+    ps.mNumPositionSteps = static_cast<JPH::uint>(std::max(1, s.positionSteps));
+    ps.mPointVelocitySleepThreshold = static_cast<float>(s.sleepSpeed);
+    ps.mTimeBeforeSleep = static_cast<float>(s.sleepTime);
+    m->sys.SetPhysicsSettings(ps);
     m->listener.w = m.get();
     m->sys.SetContactListener(&m->listener);
 }
@@ -698,6 +709,34 @@ std::uint32_t DebrisWorld::activePieces() const { return m->awake; }
 const std::vector<SolidLoad>& DebrisWorld::solidLoads() const { return m->loads; }
 double DebrisWorld::lastAdvanceSeconds() const { return m->lastSeconds; }
 double DebrisWorld::lastAdvanceMs() const { return m->lastMs; }
+
+std::string DebrisWorld::describeAwake(int n) const {
+    std::string out = "wakes " + std::to_string(m->wakes) + ", widest " + std::to_string(m->widestWake) + " m\n";
+    const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();
+    // The fastest awake pieces first (speed of the point furthest from the centre, as Jolt judges sleep).
+    std::vector<std::pair<float, std::uint32_t>> awake;
+    for (std::uint32_t s = 0; s < m->piece.size(); ++s) {
+        if (m->piece[s].IsInvalid() || !nl.IsActive(m->piece[s])) continue;
+        const JPH::Vec3 h = nl.GetShape(m->piece[s])->GetLocalBounds().GetExtent();
+        awake.push_back({nl.GetLinearVelocity(m->piece[s]).Length() + nl.GetAngularVelocity(m->piece[s]).Length() * h.Length(), s});
+    }
+    std::sort(awake.begin(), awake.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    char line[360];
+    for (std::size_t k = 0; k < awake.size() && int(k) < n; ++k) {
+        const std::uint32_t s = awake[k].second;
+        const JPH::RVec3 c = nl.GetCenterOfMassPosition(m->piece[s]);
+        const JPH::Vec3 v = nl.GetLinearVelocity(m->piece[s]), w = nl.GetAngularVelocity(m->piece[s]);
+        const JPH::Vec3 h = nl.GetShape(m->piece[s])->GetLocalBounds().GetExtent();
+        std::snprintf(line, sizeof line,
+                      "piece %u point speed %.3f at (%.2f %.2f %.2f) half (%.2f %.2f %.2f) v (%.3f %.3f %.3f) w (%.3f %.3f "
+                      "%.3f) passing %d\n",
+                      s, double(awake[k].first), double(c.GetX()), double(c.GetY()), double(c.GetZ()), double(h.GetX()),
+                      double(h.GetY()), double(h.GetZ()), double(v.GetX()), double(v.GetY()), double(v.GetZ()),
+                      double(w.GetX()), double(w.GetY()), double(w.GetZ()), s < m->ignore.size() ? m->ignore[s].n : 0);
+        out += line;
+    }
+    return out;
+}
 
 void DebrisWorld::stats(float& minZ, float& maxZ, float& maxSpeed) const {
     minZ = maxZ = maxSpeed = 0;

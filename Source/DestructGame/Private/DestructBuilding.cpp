@@ -121,16 +121,18 @@ void ADestructBuilding::BeginPlay() {
 }
 
 void ADestructBuilding::Design() {
-    TowerSpec Spec;
+    const bool bConcrete = System == EDestructSystem::ConcreteFrame;
+    TowerSpec Spec = bConcrete ? concreteTowerSpec() : TowerSpec{};
     Spec.baysX = BaysX;
     Spec.baysY = BaysY;
     Spec.floors = Floors;
     Spec.span = Span;
     Spec.storeyHeight = StoreyHeight;
-    Tower = MakeShared<dc::structure::Tower>(designSteelTower(Spec));
+    Tower = MakeShared<dc::structure::Tower>(bConcrete ? designConcreteTower(Spec) : designSteelTower(Spec));
     Centre = FVector(BaysX * Span * 0.5, BaysY * Span * 0.5, 0.0);
     DynamicSettings Settings;
     Settings.groundZ = 0.0;
+    Settings.detachLoosePieces = true;  // loose members go on as Jolt debris
     Frame = MakeShared<DynamicFrame>(Tower->model, Settings);
 }
 
@@ -195,6 +197,16 @@ bool ADestructBuilding::SlabTransform(int32 Panel, FTransform& Out) const {
 
 void ADestructBuilding::CreateInstances() {
     if (!Frame) return;
+    {
+        const Model& M = Frame->model();
+        JointWidth.Init(0.f, static_cast<int32>(M.nodes.size()));
+        for (const dc::structure::Member& Mem : M.members) {
+            if (Mem.role != MemberRole::Column) continue;
+            const Section& S = M.sections[Mem.section];
+            const float W = static_cast<float>(FMath::Max(S.depth, S.width));
+            for (const uint32 N : {Mem.n0, Mem.n1}) JointWidth[N] = FMath::Max(JointWidth[N], W);
+        }
+    }
     // The material reads each instance's colour from its custom data. Set it here as well as in the
     // constructor: a level saved while the class couldn't find the material would otherwise keep none.
     if (!StructureMaterial || StructureMaterial->GetPathName() != kStructureMaterialPath)
@@ -338,53 +350,80 @@ void ADestructBuilding::BreakSlab(int32 Panel) {
         SlabSolid[Panel] = INDEX_NONE;
     }
     if (!bOk) return;
-    // The slab cracks along its middle both ways (where its sagging moment peaks) and falls as four
-    // pieces with the speed its corners had.
+    // The slab breaks away at the faces of the columns at its corners and cracks along its middle both ways
+    // (where its sagging moment peaks): four pieces, with the speed its corners had.
     const auto& Corner = Frame->model().panels[Panel];
     FVector Vel = FVector::ZeroVector;
-    for (uint32 N : Corner) Vel += 0.25 * NodeVelocity(N);
+    float Gap = 0;  // m
+    for (uint32 N : Corner) {
+        Vel += 0.25 * NodeVelocity(N);
+        if (JointWidth.IsValidIndex(int32(N))) Gap = FMath::Max(Gap, JointWidth[int32(N)]);
+    }
     const FTransform& ToWorld = Slabs->GetComponentTransform();
     Vel = ToWorld.TransformVectorNoScale(Vel);
     const FVector S = T.GetScale3D();
+    const double PX = FMath::Max(0.5 * (S.X - Gap), 0.25 * S.X), PY = FMath::Max(0.5 * (S.Y - Gap), 0.25 * S.Y);
     const FQuat Q = T.GetRotation();
-    const double Mass = 0.25 * S.X * S.Y * S.Z * kConcreteDensity;
+    const double Mass = PX * PY * S.Z * kConcreteDensity;
     for (int DX : {-1, 1})
         for (int DY : {-1, 1}) {
-            const FVector Off = Q.RotateVector(FVector(DX * S.X * 25.0, DY * S.Y * 25.0, 0));
-            const FTransform Piece(Q, T.GetLocation() + Off, FVector(S.X * 0.5, S.Y * 0.5, S.Z));
+            const FVector Off = Q.RotateVector(FVector(DX * PX * 50.0, DY * PY * 50.0, 0));
+            const FTransform Piece(Q, T.GetLocation() + Off, FVector(PX, PY, S.Z));
             SpawnDebris(Piece * ToWorld, Mass, Vel, true);
         }
 }
 
-void ADestructBuilding::SpawnMemberDebris(int32 Member) {
-    // A member taken out (cut through, blown) falls as two halves.
+void ADestructBuilding::SpawnMemberDebris(int32 Member, const DynamicEvent& Ev) {
+    // A member taken out (cut through, blown) falls as two halves; one that came loose whole goes on whole, as it
+    // was moving and turning.
+    const bool bWhole = Ev.kind == DynamicEvent::Kind::Detached;
     Eigen::Vector3d A, B;
     Eigen::Matrix3d Axes;
     Frame->memberFrame(static_cast<uint32>(Member), A, B, Axes);
     const Eigen::Vector3d C(Centre.X, Centre.Y, Centre.Z);
-    const FVector UA = ToUE(A - C), UB = ToUE(B - C);
-    const double L = FVector::Dist(UA, UB) / 100.0;
+    FVector UA = ToUE(A - C), UB = ToUE(B - C);
+    double L = FVector::Dist(UA, UB) / 100.0;
     if (L < 0.05) return;
     const Model& M = Frame->model();
-    const Section& S = M.sections[M.members[Member].section];
+    const dc::structure::Member& Mem = M.members[Member];
+    const Section& S = M.sections[Mem.section];
+    if (Mem.role != MemberRole::Column && JointWidth.IsValidIndex(int32(FMath::Max(Mem.n0, Mem.n1)))) {
+        // A beam's ends inside the columns' width are part of the joints: it runs from face to face.
+        const double Cut0 = 0.5 * JointWidth[int32(Mem.n0)], Cut1 = 0.5 * JointWidth[int32(Mem.n1)];
+        const double Keep = FMath::Max(L - Cut0 - Cut1, 0.5 * L);
+        const FVector Dir = (UB - UA) / (L * 100.0);
+        const double Start = (Cut0 / FMath::Max(Cut0 + Cut1, 1e-9)) * (L - Keep);
+        UA += Dir * (Start * 100.0);
+        UB = UA + Dir * (Keep * 100.0);
+        L = Keep;
+    }
     const FQuat Q = dc::ue::AxesToUE(Axes);
     const FTransform& ToWorld = Members->GetComponentTransform();
-    const FVector Vel = ToWorld.TransformVectorNoScale(
-        0.5 * (NodeVelocity(Frame->memberNode(Member, 0)) + NodeVelocity(Frame->memberNode(Member, 1))));
-    const double Mass = 0.5 * S.massPerLength * L;
-    const FVector Mid = 0.5 * (UA + UB), Off = Q.RotateVector(FVector(L * 25.0, 0, 0));
+    const FVector VA = dc::ue::DirToUE(Ev.velocity[0]) * 100.0, VB = dc::ue::DirToUE(Ev.velocity[1]) * 100.0;
+    const FVector Vel = ToWorld.TransformVectorNoScale(0.5 * (VA + VB));
+    const bool bConcrete = M.materials[M.members[Member].material].kind != MaterialKind::Steel;
+    const FVector Mid = 0.5 * (UA + UB);
+    if (bWhole) {
+        // Spin across its length from the ends' velocities (v = w x r), in the same axes as the positions.
+        const FVector Along = UB - UA;
+        const FVector Spin = ToWorld.TransformVectorNoScale(FVector::CrossProduct(Along, VB - VA) / Along.SizeSquared());
+        SpawnDebris(FTransform(Q, Mid, FVector(L, S.depth, S.width)) * ToWorld, S.massPerLength * L, Vel, bConcrete, Spin);
+        return;
+    }
+    const FVector Off = Q.RotateVector(FVector(L * 25.0, 0, 0));
     for (int Side : {-1, 1}) {
         const FTransform Piece(Q, Mid + Side * Off, FVector(0.5 * L, S.depth, S.width));
-        SpawnDebris(Piece * ToWorld, Mass, Vel, false);
+        SpawnDebris(Piece * ToWorld, 0.5 * S.massPerLength * L, Vel, bConcrete);
     }
 }
 
-void ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, bool bConcrete) {
+void ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, bool bConcrete,
+                                    const FVector& Spin) {
     ADestructDebris* D = Debris();
     if (!D) return;
     const FLook& L = bConcrete ? kConcrete : kSteel;
     const float Look[kCustomFloats] = {L.R, L.G, L.B, L.Metallic, L.Roughness};
-    D->AddPiece(World, MassKg, Velocity, MakeArrayView(Look, kCustomFloats));
+    D->AddPiece(World, MassKg, Velocity, MakeArrayView(Look, kCustomFloats), Spin);
 }
 
 void ADestructBuilding::SetDebrisLoads(TArrayView<const FDebrisLoad> Loads, double Seconds) {
@@ -512,8 +551,8 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     int32 Pieces = 0;
     for (const DynamicEvent& Ev : Frame->takeEvents()) {
         ++EventCount;
-        if (Ev.kind == DynamicEvent::Kind::Removed) {
-            SpawnMemberDebris(static_cast<int32>(Ev.member));
+        if (Ev.kind == DynamicEvent::Kind::Removed || Ev.kind == DynamicEvent::Kind::Detached) {
+            SpawnMemberDebris(static_cast<int32>(Ev.member), Ev);
             ++Pieces;
         }
     }
@@ -607,14 +646,29 @@ FString ADestructBuilding::DescribeMotion() const {
         if (Frame->velocity(N).norm() > Fastest) Fastest = Frame->velocity(N).norm(), FastNode = N;
         Highest = FMath::Max(Highest, Frame->position(N).z());
     }
-    if (Fastest > 20.0) {
+    if (Fastest > 20.0 || (Fastest > 0 && !Frame->atRest())) {
         const Eigen::Vector3d V = Frame->velocity(FastNode), X = Frame->position(FastNode);
-        UE_LOG(LogDestructBuilding, Log, TEXT("%s: fastest node %u: v (%.1f %.1f %.1f) at z %.1f, mass %.0f kg + %.0f kg debris"),
-               *GetName(), FastNode, V.x(), V.y(), V.z(), X.z(), Frame->nodeMass(FastNode), Frame->nodeAddedMass(FastNode));
+        FString On;
+        for (uint32 I = 0; I < Frame->memberCount(); ++I) {
+            const DynamicMemberState& St = Frame->member(I);
+            if (St.failed || (Frame->memberNode(I, 0) != FastNode && Frame->memberNode(I, 1) != FastNode)) continue;
+            const int End = Frame->memberNode(I, 0) == FastNode ? 0 : 1;
+            On += FString::Printf(TEXT(" [member %u %s, N %.0f kN, hinge %.3f rad%s%s]"), I,
+                                  Frame->model().members[I].role == MemberRole::Column ? TEXT("column") : TEXT("beam"),
+                                  St.axial / 1e3, FMath::Sqrt(St.hinge[End].y * St.hinge[End].y + St.hinge[End].z * St.hinge[End].z),
+                                  St.released[1 - End] ? TEXT(", far end free") : TEXT(""), St.buckled ? TEXT(", buckled") : TEXT(""));
+        }
+        UE_LOG(LogDestructBuilding, Log,
+               TEXT("%s: fastest node %u: v (%.3f %.3f %.3f) at (%.2f %.2f %.2f), mass %.0f kg + %.0f kg debris, %s;%s"),
+               *GetName(), FastNode, V.x(), V.y(), V.z(), X.x(), X.y(), X.z(), Frame->nodeMass(FastNode),
+               Frame->nodeAddedMass(FastNode), Frame->nodeSupported(FastNode) ? TEXT("supported") : TEXT("loose"), *On);
     }
-    return FString::Printf(TEXT("%s: fastest node %.2f m/s, highest %.1f m, %.1f t of debris on %d nodes%s"),
+    const DynamicFrame::WakeStats& WS = Frame->wakeStats();
+    return FString::Printf(TEXT("%s: fastest node %.2f m/s, highest %.1f m, %.1f t of debris on %d nodes%s (woken by debris force %llu, "
+                                "mass %llu, blows %llu; quiet broken %llu times, last node %u at %.4f m/s)"),
                            *GetName(), Fastest, Highest, DebrisMass / 1000.0, DebrisNodes.Num(),
-                           Frame->atRest() ? TEXT(", at rest") : TEXT(""));
+                           Frame->atRest() ? TEXT(", at rest") : TEXT(""), WS.force, WS.mass, WS.impulse, WS.quietBroken,
+                           WS.lastNode, WS.lastSpeed);
 }
 
 FString ADestructBuilding::DescribeMember(int32 Member) const {

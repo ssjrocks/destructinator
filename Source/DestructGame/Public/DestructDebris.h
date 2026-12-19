@@ -40,7 +40,10 @@ public:
 
     // A falling box: World's scale is its size in metres along its own axes (the engine's 1 m cube, scaled).
     // Look: base colour RGB, metallic, roughness, as M_Structure reads from instance data.
-    void AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look);
+    // SpinRadS: angular velocity, rad/s, in world axes.
+    void AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
+                  const FVector& SpinRadS = FVector::ZeroVector);
+    FString DescribeAwake(int32 N) const;  // up to N awake pieces, one per line (diagnostics)
     void Clear();  // removes every piece
 
     // Boxes the debris lands on and is pushed by: World as for AddPiece. INDEX_NONE when full. An owner gets

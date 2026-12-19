@@ -1,0 +1,11 @@
+# Concrete tower (building 2): one interior ground column cut. The bays around it come down, the rest of
+# the frame holds and everything comes to rest.
+wait 1
+cut 2 2 2 0
+wait 1
+debrisinfo
+wait 4
+debrisinfo
+waitrest 120
+debrisinfo
+quit

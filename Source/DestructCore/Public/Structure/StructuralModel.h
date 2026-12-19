@@ -14,6 +14,7 @@
 
 #include "DcEigen.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -30,6 +31,15 @@ struct Material {
     double fy = 0;       // steel or rebar yield strength, Pa
     double fc = 0;       // concrete or masonry compressive strength, Pa
     double ft = 0;       // tensile strength of the matrix (concrete, masonry, timber), Pa
+    // How a member of it fails in the dynamic solver; 0 takes DynamicSettings' value (set for steel).
+    double rotationCapacity = 0;     // rad of plastic hinge rotation at which the member end lets go
+    // Past softeningRotation (rad, 0 = never) a hinge keeps only residualMoment of its plastic moment, but
+    // holds on (the bars still tie it) until rotationCapacity.
+    double softeningRotation = 0;
+    double residualMoment = 1;
+    double tensionDuctility = 0;     // plastic stretch, share of the length, at which it tears
+    double residualCompression = 0;  // share of its buckling or crushing load it keeps while it shortens
+    double crushStrain = 0;          // shortening, share of the length, at which it is crushed and lets go
 };
 
 // Structural steel, e.g. A992 / S355 (fy 345 MPa).
@@ -57,16 +67,45 @@ struct Section {
     double Mz = 0;  // moment capacity about local z, N m
     double Vy = 0;  // shear capacity along local y, N
     double Vz = 0;  // shear capacity along local z, N
+    // Axial-bending interaction. Zero (steel): the plastic moment falls linearly with the axial force. Reinforced
+    // concrete: compression first raises the moment capacity, up to the balance point (Nby, Mby about local y;
+    // Nbz, Mbz about z), and only then lowers it to zero at the squash load.
+    double Nby = 0, Mby = 0, Nbz = 0, Mbz = 0;
+    // The concrete's share of Vy and Vz with no axial force (0 for steel); axial force changes it (shearCapacity).
+    double Vcy = 0, Vcz = 0;
     double massPerLength = 0;  // kg/m
 };
+
+// Shear capacity under axial force N (tension positive) from the capacity V without axial force, of which the
+// concrete carries Vc, on gross area A. ACI 318-19 22.5.6.1 and 22.5.7.1: compression raises the concrete's
+// share by 1 + Nu / (14 Ag) (MPa), at most to 0.42 / 0.17 of it; tension lowers it by 1 - 0.29 Nu / Ag.
+inline double shearCapacity(double V, double Vc, double A, double N) {
+    if (Vc <= 0 || A <= 0) return V;
+    const double stress = std::abs(N) / A / 1e6;
+    const double factor = N < 0 ? std::min(1.0 + stress / 14.0, 0.42 / 0.17) : std::max(0.0, 1.0 - 0.29 * stress);
+    return V + Vc * (factor - 1.0);
+}
+
+// Moment capacity under axial force N (tension positive) from the pure-bending moment M0, the balance point
+// (Nb compression, Mb; Nb = 0 for a linear interaction), squash load Nc and tension capacity Nt. All
+// capacities positive.
+inline double momentCapacity(double M0, double Mb, double Nb, double Nc, double Nt, double N) {
+    if (N >= 0) return Nt > 0 ? M0 * std::max(0.0, 1.0 - N / Nt) : 0.0;
+    const double C = -N;
+    if (Nb <= 0) return M0 * std::max(0.0, 1.0 - C / Nc);
+    if (C <= Nb) return M0 + (Mb - M0) * C / Nb;
+    return Mb * std::max(0.0, (Nc - C) / (Nc - Nb));
+}
 
 // Steel I-section: depth h along local y, flange width b along local z.
 DC_API Section makeSteelI(const Material& steel, double h, double b, double tw, double tf);
 // Square hollow steel box, outer width b, wall thickness t.
 DC_API Section makeSteelBox(const Material& steel, double b, double t);
 // Rectangular RC section: width b along local z, depth h along local y, total rebar ratio
-// rho = As / Ag split equally between the four faces, cover to the bar centres.
-DC_API Section makeConcreteRect(const Material& concrete, double b, double h, double rho, double cover);
+// rho = As / Ag split equally between the four faces, cover to the bar centres. Bending stiffness is the
+// gross section's times `cracked` (ACI 318-19 6.6.3.1.1: 0.7 for columns, 0.35 for beams).
+DC_API Section makeConcreteRect(const Material& concrete, double b, double h, double rho, double cover,
+                                double cracked = 0.7);
 
 enum class MemberRole : std::uint8_t { Column, Beam, Brace, SlabStrip, Wall };
 

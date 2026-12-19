@@ -2,6 +2,22 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-19: reinforced concrete in the frame solver
+
+- **Concrete is a material of the same beam elements, not a separate model.** Its differences are in the
+  section's capacities (a P-M curve through the balance point, shear with an axial-force term) and the
+  material's failure limits (hinges that soften to 20 % past 0.04 rad and break at 0.1 rad, 2 % stretch,
+  crushed columns keeping 20 % of their load). One solver keeps steel and concrete buildings, and mixed ones
+  later, in the same step and the same tests. The bars aren't modelled separately yet: that costs a hanging
+  column on its bars and tools that tell bars from concrete, and is the next step if play shows it matters.
+- **Buildings are designed by code rules, so how they fail comes from their design.** The concrete tower is
+  sized by ACI 318 for gravity, as the steel one is by AISC, and loses the bays round a cut interior column,
+  as a gravity-only frame would. We don't tune capacities to make collapses look right; when a collapse looked
+  wrong (one column bringing the whole tower down), the cause was a missing piece of the code rules (the
+  axial-force term in concrete shear), and that is what was added.
+- **Single loose members leave the frame for Jolt.** They set the explicit solver's step and need proper
+  rigid-body contact; the frame keeps loose pieces of several members, which can still bend and break.
+
 ## 2026-12-19: debris loads the structure as added mass and landing blows
 
 - **Resting debris becomes mass on the frame's nodes; landing debris gives a blow once.** The two solvers

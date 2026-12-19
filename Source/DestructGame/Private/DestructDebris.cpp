@@ -89,8 +89,12 @@ ADestructDebris* ADestructDebris::Get(UWorld* World) {
     return World->SpawnActor<ADestructDebris>(FVector::ZeroVector, FRotator::ZeroRotator, P);
 }
 
+FString ADestructDebris::DescribeAwake(int32 N) const {
+    return Sim ? FString(UTF8_TO_TCHAR(Sim->describeAwake(N).c_str())) : FString();
+}
+
 void ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS,
-                               TArrayView<const float> Look) {
+                               TArrayView<const float> Look, const FVector& SpinRadS) {
     while (W().pieceCount() >= static_cast<uint32>(FMath::Max(1, MaxPieces)) && OrderHead < Order.Num()) {
         const uint32 Old = Order[OrderHead++];
         if (W().hasPiece(Old)) {
@@ -98,7 +102,7 @@ void ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVe
             Changed.Add(static_cast<int32>(Old));
         }
     }
-    if (!Finite(World) || VelocityCmS.ContainsNaN()) return;
+    if (!Finite(World) || VelocityCmS.ContainsNaN() || SpinRadS.ContainsNaN()) return;
     if (OrderHead > 4096 && OrderHead * 2 > Order.Num()) {
         Order.RemoveAt(0, OrderHead);
         OrderHead = 0;
@@ -107,7 +111,8 @@ void ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVe
     Eigen::Quaterniond R;
     ToBox(World, C, R, H);
     const FVector V = VelocityCmS / 100.0;
-    const uint32 Slot = W().addPiece(C, R, H, MassKg, Eigen::Vector3d(V.X, V.Y, V.Z));
+    const uint32 Slot = W().addPiece(C, R, H, MassKg, Eigen::Vector3d(V.X, V.Y, V.Z),
+                                     Eigen::Vector3d(SpinRadS.X, SpinRadS.Y, SpinRadS.Z));
     if (Slot == UINT32_MAX) return;
     const int32 S = static_cast<int32>(Slot);
     if (S >= Pieces->GetInstanceCount()) {

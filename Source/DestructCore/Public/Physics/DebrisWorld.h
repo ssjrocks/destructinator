@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace dc::physics {
@@ -51,6 +52,10 @@ struct DebrisSettings {
     std::uint32_t maxPieces = 32768;
     std::uint32_t maxSolids = 65536;  // boxes the debris lands on: ground, building members, slabs
     double friction = 0.7, restitution = 0.3;
+    // Jolt's solver iterations per step and sleep rule: a body (with all it touches) sleeps once no point of it
+    // has moved faster than sleepSpeed for sleepTime.
+    int velocitySteps = 10, positionSteps = 2;
+    double sleepSpeed = 0.03, sleepTime = 0.5;
 };
 
 class DC_API DebrisWorld {
@@ -104,6 +109,8 @@ public:
     // Lowest and highest piece centre (z) and the fastest piece's speed (m/s); all 0 without pieces.
     void stats(float& minZ, float& maxZ, float& maxSpeed) const;
     double lastAdvanceMs() const;        // wall time of the last advance()
+    // Up to n awake pieces, one per line: slot, centre, half extents, velocity, spin, solids passed through.
+    std::string describeAwake(int n) const;
 
 private:
     struct Impl;

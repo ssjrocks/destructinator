@@ -455,6 +455,104 @@ TEST(dynamic_fallen_slab_takes_its_load_off_the_beams) {
     CHECK_REL(f.totalMass(), steel, 1e-9);
 }
 
+TEST(a_concrete_hinge_softens_but_holds_until_its_bars_break) {
+    // RC cantilever loaded past its plastic moment: the root hinge turns at Mp, then past the softening
+    // rotation at the residual moment only, and lets go once it reaches its rotation capacity, not before.
+    Model m;
+    m.selfWeight = false;
+    const Material c = makeConcrete();
+    const auto mat = m.addMaterial(c);
+    const Section s = makeConcreteRect(c, 0.3, 0.5, 0.02, 0.05, 0.35);
+    const auto sec = m.addSection(s);
+    const double L = 3.0;
+    const auto a = m.addNode({0, 0, 0}, kFixAll), b = m.addNode({L / 2, 0, 0}), tip = m.addNode({L, 0, 0});
+    m.addMember(a, b, sec, mat, MemberRole::Beam);
+    m.addMember(b, tip, sec, mat, MemberRole::Beam);
+    DynamicSettings ds;
+    ds.massDamping = 200;
+    DynamicFrame f(m, ds);
+    f.setNodeForce(tip, {0, 0, -1.1 * s.Mz / L});
+    double softMoment = -1, letGoAt = -1, mostHeld = 0;
+    for (int k = 0; k < 20000 && letGoAt < 0; ++k) {
+        f.step(f.stableStep());
+        const DynamicMemberState& st = f.member(0);
+        const double rot = std::hypot(st.hinge[0].y, st.hinge[0].z);
+        if (st.released[0]) letGoAt = rot;
+        else mostHeld = std::max(mostHeld, rot);
+        if (!st.released[0] && rot > 0.06 && rot < 0.09) softMoment = std::abs(st.mz[0]);
+    }
+    CHECK(letGoAt > 0);
+    CHECK(mostHeld > 0.09);  // held on well past the softening rotation
+    CHECK(letGoAt >= c.rotationCapacity);
+    // (a little below: the sagging cantilever carries some axial force)
+    CHECK_REL(softMoment, c.residualMoment * s.Mz, 2e-2);
+    std::printf("    softened to %.0f kN m (Mp %.0f), let go at %.3f rad\n", softMoment / 1e3, s.Mz / 1e3, letGoAt);
+}
+
+TEST(a_node_left_without_members_carries_nothing) {
+    // One bay, one storey: the slab falls, then everything at one top corner goes. The corner node is left
+    // with no members; it must hold no crumbs of mass or force and stay where it is.
+    TowerSpec spec;
+    spec.baysX = spec.baysY = 1;
+    spec.floors = 1;
+    const Tower t = designSteelTower(spec);
+    DynamicFrame f(t.model);
+    const std::uint32_t corner = t.node(0, 0, 1);
+    f.breakMember(t.beams[1]);
+    f.breakMember(t.beams[3]);
+    f.step(f.stableStep());
+    for (std::uint32_t i = 0; i < t.model.members.size(); ++i)
+        if (t.model.members[i].n0 == corner || t.model.members[i].n1 == corner) f.breakMember(i);
+    const Eigen::Vector3d at = f.position(corner);
+    for (int k = 0; k < 200; ++k) f.step(f.stableStep());
+    CHECK(f.nodeMass(corner) == 0.0);
+    CHECK((f.position(corner) - at).norm() == 0.0);
+}
+
+TEST(a_loose_member_leaves_the_frame_whole_with_its_velocity) {
+    // A two-member cantilever. With detachLoosePieces, the tip member let go at its root end leaves the frame
+    // whole (a Detached event carrying its ends' velocities); a loose piece of two members stays.
+    auto build = [](Model& m) {
+        m.selfWeight = false;
+        const Material st = makeSteel();
+        const auto mat = m.addMaterial(st);
+        const auto sec = m.addSection(makeSteelBox(st, 0.2, 0.01));
+        const auto a = m.addNode({0, 0, 10}, kFixAll), b = m.addNode({3, 0, 10}), c = m.addNode({6, 0, 10});
+        m.addMember(a, b, sec, mat, MemberRole::Beam);
+        m.addMember(b, c, sec, mat, MemberRole::Beam);
+    };
+    DynamicSettings ds;
+    ds.detachLoosePieces = true;
+    {
+        Model m;
+        build(m);
+        DynamicFrame f(m, ds);
+        f.applyImpulse(2, {0, 0, 500.0});  // the tip node moves up
+        const Eigen::Vector3d v = f.velocity(2);
+        f.releaseEnd(1, 0);
+        f.step(f.stableStep());
+        bool detached = false;
+        for (const DynamicEvent& ev : f.takeEvents()) {
+            if (ev.kind != DynamicEvent::Kind::Detached) continue;
+            detached = true;
+            CHECK(ev.member == 1);
+            CHECK((ev.velocity[1] - v).norm() < 0.05 * v.norm());
+        }
+        CHECK(detached);
+        CHECK(f.member(1).failed);
+        CHECK(!f.member(0).failed);
+    }
+    {
+        Model m;
+        build(m);
+        DynamicFrame f(m, ds);
+        f.releaseEnd(0, 0);  // both members come away together
+        f.step(f.stableStep());
+        for (const DynamicEvent& ev : f.takeEvents()) CHECK(ev.kind != DynamicEvent::Kind::Detached);
+        CHECK(!f.member(0).failed && !f.member(1).failed);
+    }
+}
+
 TEST(dynamic_results_do_not_depend_on_the_thread_count) {
     TowerSpec spec;
     spec.floors = 10;

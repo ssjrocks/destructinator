@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 //
-// Designs the structure of a regular steel-frame tower: a rectangular grid of box columns and
-// I-section floor beams forming rigid (moment) frames, sized from the gravity loads the way an engineer
-// would for strength (LRFD: 1.2 D + 1.6 L, resistance factor 0.9). Slabs are not modelled as members
-// yet; their weight and the floor loads reach the beams as line loads by tributary width.
+// Designs the structure of a regular tower: a rectangular grid of columns and floor beams forming rigid
+// (moment) frames, steel (box columns, I-beams) or reinforced concrete, sized from the gravity loads the way
+// an engineer would for strength (LRFD: 1.2 D + 1.6 L). Slabs are not modelled as members yet; their
+// weight and the floor loads reach the beams as line loads by tributary width.
 //
 // This is the first, simplest archetype of DESIGN.md section 3.3. It has no wind design, so its
 // lateral stiffness comes only from the moment frames.
@@ -31,7 +31,14 @@ struct TowerSpec {
     double liveFraction = 0.5;
     double fy = 345e6;         // steel yield strength
     double columnReserve = 0.85; // columns are sized to this share of capacity, leaving room for moments
+    // Concrete towers: concrete cylinder strength, rebar yield, and the slab cast with the beams.
+    double fc = 40e6;
+    double fyRebar = 420e6;
+    double slabThickness = 0.15; // m
 };
+
+// A concrete tower's usual spec: a 200 mm slab (4.7 kPa) plus 1.5 kPa of finishes, services and partitions.
+DC_API TowerSpec concreteTowerSpec();
 
 struct DC_API Tower {
     Model model;
@@ -47,5 +54,8 @@ struct DC_API Tower {
 };
 
 DC_API Tower designSteelTower(const TowerSpec& spec);
+// The same grid as a reinforced-concrete moment frame (ACI 318-19): square tied columns, rectangular beams
+// cast with the slab, sized for 1.2 D + 1.6 L with phi 0.65 (columns), 0.9 (bending), 0.75 (shear).
+DC_API Tower designConcreteTower(const TowerSpec& spec);
 
 }  // namespace dc::structure

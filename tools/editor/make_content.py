@@ -158,9 +158,14 @@ def test_block():
     smc.set_static_mesh(cube)
     smc.set_material(0, unreal.load_asset("/Game/Destruct/M_Ground"))
 
-    # The test block: a 10-storey 4x4-bay and a 30-storey 6x6-bay steel tower, 100 m apart.
-    for x, floors, bays, label in ((0, 10, 4, "Tower10"), (10000, 30, 6, "Tower30")):
-        b = spawn(unreal.DestructBuilding, x=x, label=label)
+    # The test block: a 10-storey 4x4-bay and a 30-storey 6x6-bay steel tower, 100 m apart, and a 10-storey
+    # 4x4-bay concrete tower 80 m from the first. (Scripts number buildings in this order.)
+    for x, y, floors, bays, system, label in (
+            (0, 0, 10, 4, unreal.DestructSystem.STEEL_FRAME, "Tower10"),
+            (10000, 0, 30, 6, unreal.DestructSystem.STEEL_FRAME, "Tower30"),
+            (0, 8000, 10, 4, unreal.DestructSystem.CONCRETE_FRAME, "Concrete10")):
+        b = spawn(unreal.DestructBuilding, x=x, y=y, label=label)
+        b.set_editor_property("system", system)
         b.set_editor_property("floors", floors)
         b.set_editor_property("bays_x", bays)
         b.set_editor_property("bays_y", bays)

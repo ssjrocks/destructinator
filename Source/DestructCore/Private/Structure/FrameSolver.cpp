@@ -167,11 +167,24 @@ void checkMember(const Model& model, const Member& m, const LocalFrame& lf,
 
     const double uT = r.maxTension / (s.Nt * rem);
     const double uC = r.maxCompression / NcEff;
-    const double uB = r.maxMy / (s.My * rem) + r.maxMz / (s.Mz * rem);
-    const double uV = std::max(r.maxVy / (s.Vy * rem), r.maxVz / (s.Vz * rem));
+    double uB = r.maxMy / (s.My * rem) + r.maxMz / (s.Mz * rem);
+    double uV = std::max(r.maxVy / (s.Vy * rem), r.maxVz / (s.Vz * rem));
 
-    // Linear axial-bending interaction (conservative against AISC H1-1); shear checked separately.
-    r.utilisation = std::max({uT + uB, uC + uB, uV});
+    if (s.Nbz > 0) {
+        // Reinforced concrete: bending against the moment capacity at the member's axial force (the
+        // interaction curve), buckling against the axial force alone; shear capacity at the axial force too.
+        const double N = r.maxCompression > 0 ? -r.maxCompression : r.maxTension;
+        uV = std::max(r.maxVy / (shearCapacity(s.Vy, s.Vcy, s.A, N / rem) * rem),
+                      r.maxVz / (shearCapacity(s.Vz, s.Vcz, s.A, N / rem) * rem));
+        auto cap = [&](double M0, double Mb, double Nb) {
+            return std::max(0.05 * M0 * rem, momentCapacity(M0 * rem, Mb * rem, Nb * rem, Nc, s.Nt * rem, N));
+        };
+        uB = r.maxMy / cap(s.My, s.Mby, s.Nby) + r.maxMz / cap(s.Mz, s.Mbz, s.Nbz);
+        r.utilisation = std::max({uT, uC, uB, uV});
+    } else {
+        // Linear axial-bending interaction (conservative against AISC H1-1); shear checked separately.
+        r.utilisation = std::max({uT + uB, uC + uB, uV});
+    }
     if (r.utilisation <= 0) {
         r.governing = FailureMode::None;
     } else if (uV >= std::max(uT + uB, uC + uB)) {

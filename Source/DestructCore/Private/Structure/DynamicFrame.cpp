@@ -191,8 +191,22 @@ void DynamicFrame::setElementProperties(std::size_t i) {
     e.NcEff = 1.0 / (1.0 / e.Nsquash + 1.0 / Ncr);
     e.Mpy = s.My * r;
     e.Mpz = s.Mz * r;
+    e.Nby = s.Nby * r;
+    e.Mby = s.Mby * r;
+    e.Nbz = s.Nbz * r;
+    e.Mbz = s.Mbz * r;
     e.Vy = s.Vy * r;
     e.Vz = s.Vz * r;
+    e.Vcy = s.Vcy * r;
+    e.Vcz = s.Vcz * r;
+    e.A = s.A * r;
+    auto pick = [](double own, double fallback) { return own > 0 ? own : fallback; };
+    e.rotCap = pick(mat.rotationCapacity, settings_.rotationCapacity);
+    e.ductility = pick(mat.tensionDuctility, settings_.tensionDuctility);
+    e.residual = pick(mat.residualCompression, settings_.residualBuckling);
+    e.crush = pick(mat.crushStrain, settings_.crushStrain);
+    e.softRot = mat.softeningRotation > 0 ? mat.softeningRotation : std::numeric_limits<double>::infinity();
+    e.softMoment = mat.residualMoment;
 }
 
 void DynamicFrame::rebuildTopology() {
@@ -210,6 +224,13 @@ void DynamicFrame::rebuildTopology() {
         if (state_[i].failed) continue;
         nodeAdj_[fill[el_[i].n0]++] = i << 1;
         nodeAdj_[fill[el_[i].n1]++] = (i << 1) | 1u;
+    }
+    // A node whose members have all gone carries nothing. (Taking their shares off one by one leaves
+    // rounding crumbs of mass and force, which would accelerate it off into the sky.)
+    for (std::size_t n = 0; n < nN; ++n) {
+        if (nodeAdjStart_[n + 1] != nodeAdjStart_[n]) continue;
+        m_[n] = physicalJ_[n] = 0;
+        fext_[n].setZero();
     }
     if (!panelActive_.empty()) updatePanels();
     updateStability();
@@ -375,7 +396,10 @@ void DynamicFrame::setNodeForce(std::uint32_t node, const Eigen::Vector3d& f) {
     fuser_[node] = f;
     const bool big = (f - fwake_[node]).norm() > std::max(1.0, 0.02 * m_[node] * 9.81);
     if (big || !atRest()) fwake_[node] = f;  // moving, the frame follows every change anyway
-    if (big) wake();
+    if (big) {
+        ++wakeStats_.force;
+        wake();
+    }
 }
 
 void DynamicFrame::setMemberRemaining(std::uint32_t i, double remaining) {
@@ -434,6 +458,8 @@ void DynamicFrame::releaseEnd(std::uint32_t i, int end, FailureMode why) {
         if (other != i && !state_[other].failed && (el_[other].n0 == n || el_[other].n1 == n)) shared = true;
     }
     st.released[end] = true;
+    if (st.released[1 - end])
+        st.looseRotation = std::max(std::hypot(st.hinge[0].y, st.hinge[0].z), std::hypot(st.hinge[1].y, st.hinge[1].z));
     if (st.failure == FailureMode::None) st.failure = why;
     if (shared) {
         const std::uint32_t nn = addNodeCopy(n);
@@ -455,7 +481,26 @@ void DynamicFrame::releaseEnd(std::uint32_t i, int end, FailureMode why) {
     wake();
 }
 
-void DynamicFrame::breakMember(std::uint32_t i, FailureMode why) {
+void DynamicFrame::breakMember(std::uint32_t i, FailureMode why) { removeMember(i, why, DynamicEvent::Kind::Removed); }
+
+void DynamicFrame::detachLoosePieces() {
+    // Pieces (by their root node) with exactly one member, not held by a support.
+    const std::size_t nN = x_.size();
+    std::vector<std::uint32_t> count(nN, 0);
+    for (std::size_t i = 0; i < el_.size(); ++i)
+        if (!state_[i].failed) ++count[piece_[el_[i].n0]];
+    bool any = false;
+    for (std::uint32_t i = 0; i < el_.size(); ++i) {
+        if (state_[i].failed) continue;
+        const std::uint32_t n = el_[i].n0;
+        if (supported_[n] || count[piece_[n]] != 1) continue;
+        removeMember(i, FailureMode::None, DynamicEvent::Kind::Detached);
+        any = true;
+    }
+    if (any) rebuildTopology();
+}
+
+void DynamicFrame::removeMember(std::uint32_t i, FailureMode why, DynamicEvent::Kind kind) {
     if (state_[i].failed) return;
     state_[i].failed = true;
     if (state_[i].failure == FailureMode::None) state_[i].failure = why;
@@ -467,7 +512,10 @@ void DynamicFrame::breakMember(std::uint32_t i, FailureMode why) {
         physicalJ_[n] = std::max(0.0, physicalJ_[n] - half * e.L0 * e.L0 / 12.0);
         fext_[n] -= 0.5 * e.L0 * e.wDist;
     }
-    events_.push_back({time_, i, DynamicEvent::Kind::Removed, why, -1});
+    DynamicEvent ev{time_, i, kind, why, -1};
+    ev.velocity[0] = v_[e.n0];
+    ev.velocity[1] = v_[e.n1];
+    events_.push_back(ev);
     topologyDirty_ = true;
     wake();
 }
@@ -479,7 +527,10 @@ void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
     // what it came to rest with.
     const bool big = std::abs(kg - massWake_[node]) > std::max(1.0, 0.02 * m_[node]);
     if (big || !atRest()) massWake_[node] = kg;
-    if (big) wake();
+    if (big) {
+        ++wakeStats_.mass;
+        wake();
+    }
 }
 
 void DynamicFrame::applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse) {
@@ -487,6 +538,7 @@ void DynamicFrame::applyImpulse(std::uint32_t node, const Eigen::Vector3d& impul
     v_[node] += impulse / (m_[node] + addedMass_[node]);
     for (int k = 0; k < 3; ++k)
         if (fixed_[node] & (1u << k)) v_[node][k] = 0;
+    ++wakeStats_.impulse;
     wake();
 }
 
@@ -554,7 +606,7 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
 
     // Axial: elastic-perfectly-plastic. In tension it yields at Nt and stretches; in compression it
     // squashes at the squash load, or once buckled, folds at its residual buckling load.
-    const double residual = settings_.residualBuckling * e.NcEff;
+    const double residual = e.residual * e.NcEff;
     const double compCap = st.buckled ? residual : e.Nsquash;
     double N = e.EA / L * (def[0] - st.plasticStretch);
     if (settings_.plasticHinges) {
@@ -570,16 +622,18 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     bending(m1y, m1z, m2y, m2z);
 
     if (settings_.plasticHinges) {
-        // Plastic moment, reduced by the axial force (linear interaction, as in the static check).
-        const double nCap = N >= 0 ? e.Nt : e.Nsquash;
-        const double nf = std::clamp(1.0 - std::abs(N) / nCap, 0.05, 1.0);
-        const double mpy = e.Mpy * nf, mpz = e.Mpz * nf;
+        // Plastic moment under the axial force (the section's interaction, as in the static check).
+        const double mpy = std::max(0.05 * e.Mpy, momentCapacity(e.Mpy, e.Mby, e.Nby, e.Nsquash, e.Nt, N));
+        const double mpz = std::max(0.05 * e.Mpz, momentCapacity(e.Mpz, e.Mbz, e.Nbz, e.Nsquash, e.Nt, N));
+        // A hinge past its softening rotation keeps only its residual moment.
+        const double soft[2] = {std::hypot(h[0].y, h[0].z) > e.softRot ? e.softMoment : 1.0,
+                                std::hypot(h[1].y, h[1].z) > e.softRot ? e.softMoment : 1.0};
         h[0].yielding = h[1].yielding = false;
         for (int iter = 0; iter < 4; ++iter) {
             bool changed = false;
             // Member end moments = deformation moments minus the fixed-end moments of the load.
             const double act[4] = {m1y - meq1y, m1z - meq1z, m2y - meq2y, m2z - meq2z};
-            const double cap[4] = {mpy, mpz, mpy, mpz};
+            const double cap[4] = {mpy * soft[0], mpz * soft[0], mpy * soft[1], mpz * soft[1]};
             const double kRot[4] = {4 * e.EIy / L, 4 * e.EIz / L, 4 * e.EIy / L, 4 * e.EIz / L};
             double* plastic[4] = {&h[0].y, &h[0].z, &h[1].y, &h[1].z};
             for (int k = 0; k < 4; ++k) {
@@ -609,7 +663,8 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
         double mU = 0;
         for (int k = 0; k < 2; ++k) mU = std::max({mU, std::abs(st.my[k]) / e.Mpy, std::abs(st.mz[k]) / e.Mpz});
         const double bU = N < 0 ? -N / (st.buckled ? residual : e.NcEff) : 0.0;
-        st.utilisation = std::max({nU + mU, bU, vy / e.Vy, vz / e.Vz});
+        st.utilisation = std::max({nU + mU, bU, vy / shearCapacity(e.Vy, e.Vcy, e.A, N),
+                                   vz / shearCapacity(e.Vz, e.Vcz, e.A, N)});
     }
 
     if (settings_.fracture) {
@@ -633,18 +688,23 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
                 pd.actions |= kBuckled;
                 pd.mode = FailureMode::Buckling;
             }
-            if (st.buckled && (!settings_.plasticHinges || -st.plasticStretch > settings_.crushStrain * L)) {
+            if (st.buckled && (!settings_.plasticHinges || -st.plasticStretch > e.crush * L)) {
                 pd.actions |= kRelease0 | kRelease1 | kCrushed;
                 pd.mode = FailureMode::Buckling;
-            } else if (settings_.plasticHinges ? st.plasticStretch > settings_.tensionDuctility * L
+            } else if (settings_.plasticHinges ? st.plasticStretch > e.ductility * L
                                                : N > e.Nt) {
                 release(worseEnd(), FailureMode::Tension);
-            } else if (vy > e.Vy || vz > e.Vz) {
+            } else if (vy > shearCapacity(e.Vy, e.Vcy, e.A, N) || vz > shearCapacity(e.Vz, e.Vcz, e.A, N)) {
                 release(worseEnd(), FailureMode::Shear);
             } else if (settings_.plasticHinges) {
-                if (!free0 && rot0 > settings_.rotationCapacity) release(0, FailureMode::Bending);
-                if (!free1 && rot1 > settings_.rotationCapacity) release(1, FailureMode::Bending);
+                if (!free0 && rot0 > e.rotCap) release(0, FailureMode::Bending);
+                if (!free1 && rot1 > e.rotCap) release(1, FailureMode::Bending);
             }
+        } else if (settings_.plasticHinges && std::max(rot0, rot1) > st.looseRotation + e.rotCap) {
+            // A loose piece bent on past its fracture rotation (knocked about on the ground or on the pile) has
+            // broken; it becomes debris. Left in the frame, its hinges would bend on without limit.
+            pd.actions |= kRemove;
+            pd.mode = FailureMode::Bending;
         }
         if (pd.actions & (kRelease0 | kRelease1 | kRemove)) {
             // Applied after the parallel pass (it changes the nodes). It carries nothing this step.
@@ -911,12 +971,14 @@ void DynamicFrame::step(double dt) {
         if (found) anyPending.store(true, std::memory_order_relaxed);
     });
     if (anyPending.load(std::memory_order_relaxed)) applyPending();
+    const bool changed = topologyDirty_ || stabilityDirty_;
     if (topologyDirty_) {
         rebuildTopology();
     } else if (stabilityDirty_) {
         updateStability();
         stabilityDirty_ = false;
     }
+    if (changed && settings_.detachLoosePieces) detachLoosePieces();
     const bool panels = settings_.contact && !model_.panels.empty();
     if (panels) findPanelContacts(dt);
     const std::size_t nN = x_.size();
@@ -935,9 +997,19 @@ void DynamicFrame::step(double dt) {
                 [&](std::size_t b, std::size_t e) { moveNodes(b, e, dt); });
     time_ += dt;
     double v2 = 0;
+    std::uint32_t fastest = 0;
     for (std::size_t n = 0; n < nN; ++n)
-        if (fixed_[n] != kFixAll) v2 = std::max(v2, v_[n].squaredNorm());
-    quietTime_ = v2 < settings_.restSpeed * settings_.restSpeed ? quietTime_ + dt : 0.0;
+        if (fixed_[n] != kFixAll && v_[n].squaredNorm() > v2) v2 = v_[n].squaredNorm(), fastest = std::uint32_t(n);
+    if (v2 < settings_.restSpeed * settings_.restSpeed) {
+        quietTime_ += dt;
+    } else {
+        if (quietTime_ > 0.25) {  // it had been quiet a while
+            ++wakeStats_.quietBroken;
+            wakeStats_.lastNode = fastest;
+            wakeStats_.lastSpeed = std::sqrt(v2);
+        }
+        quietTime_ = 0.0;
+    }
 }
 
 int DynamicFrame::advance(double seconds) {

@@ -15,11 +15,19 @@ class UStaticMesh;
 
 namespace dc::structure {
 class DynamicFrame;
+struct DynamicEvent;
 struct Tower;
 }  // namespace dc::structure
 
 UENUM(BlueprintType)
 enum class EDestructMaterial : uint8 { Steel, Concrete, Masonry, Timber };
+
+// The structural system DestructCore designs for the building.
+UENUM(BlueprintType)
+enum class EDestructSystem : uint8 {
+    SteelFrame,     // box columns and I-beams, composite slabs (1930s-1980s office towers)
+    ConcreteFrame,  // reinforced-concrete columns and beams cast with the slabs (modern mid-rise)
+};
 
 UCLASS()
 class DESTRUCTGAME_API ADestructBuilding : public AActor {
@@ -28,7 +36,9 @@ class DESTRUCTGAME_API ADestructBuilding : public AActor {
 public:
     ADestructBuilding();
 
-    // The tower to design (DestructCore's steel moment-frame designer).
+    // The tower to design (DestructCore's moment-frame designers).
+    UPROPERTY(EditAnywhere, Category = "Building")
+    EDestructSystem System = EDestructSystem::SteelFrame;
     UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 1, ClampMax = 20))
     int32 BaysX = 4;
     UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 1, ClampMax = 20))
@@ -103,8 +113,9 @@ private:
     FVector NodeLocal(uint32 Node) const;  // component space, cm
     FVector NodeVelocity(uint32 Node) const;  // component space, cm/s
     void UpdateColours();
-    void SpawnMemberDebris(int32 Member);
-    void SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, bool bConcrete);
+    void SpawnMemberDebris(int32 Member, const dc::structure::DynamicEvent& Ev);
+    void SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, bool bConcrete,
+                     const FVector& Spin = FVector::ZeroVector);
 
     // Shared pointers: they destroy the solver with its full type known, wherever the last one goes.
     TSharedPtr<dc::structure::Tower> Tower;
@@ -117,6 +128,9 @@ private:
     TArray<FVector3f> SyncedEnds;  // per member, both ends' positions at the last instance update
     TArray<uint8> MemberHidden;
     TArray<uint8> SlabShown;
+    // Per model node: the widest column there, m (0 without one). A beam's concrete or steel inside that width
+    // belongs to the column, and a slab breaks at the column's faces: debris is cut to the clear size.
+    TArray<float> JointWidth;
     TArray<FVector3f> SlabSynced;  // slab centre at the last instance update
     bool bShowUtilisation = false;
     bool bColoursDirty = true;

@@ -66,6 +66,10 @@ struct DynamicSettings {
     // At rest: every node slower than restSpeed for restTime. A frame at rest isn't stepped until something
     // changes (a force, damage, a release).
     double restSpeed = 5e-3;
+    // A member left loose on its own (both ends let go, nothing else attached) leaves the frame whole: a
+    // Detached event, for a rigid-body simulation to carry on with. Off: it stays in the frame, falling and
+    // landing on its end nodes only.
+    bool detachLoosePieces = false;
     double restTime = 1.0;
 };
 
@@ -81,6 +85,7 @@ struct DynamicMemberState {
     bool buckled = false;
     double remaining = 1.0;                    // share of the cross-section left
     HingeState hinge[2];
+    double looseRotation = 0;   // its larger hinge rotation when it came loose (both ends let go), rad
     double plasticStretch = 0;  // m of permanent elongation from yielding (or shortening, < 0)
     // Latest internal actions (local, on the member): axial force (+ tension), end moments.
     double axial = 0, torsion = 0;
@@ -90,12 +95,16 @@ struct DynamicMemberState {
 };
 
 struct DynamicEvent {
-    enum class Kind : std::uint8_t { Released, Buckled, Crushed, Removed };
+    // Removed: broken out of the frame (cut through, blown, shattered). Detached: a loose member that has left
+    // the frame whole (DynamicSettings::detachLoosePieces), to go on as a rigid body.
+    enum class Kind : std::uint8_t { Released, Buckled, Crushed, Removed, Detached };
     double time = 0;
     std::uint32_t member = 0;
     Kind kind = Kind::Released;
     FailureMode mode = FailureMode::None;
     int end = -1;  // for Released: which end
+    // For Removed and Detached: the velocity of each end as it left, m/s (its nodes may stop afterwards).
+    Eigen::Vector3d velocity[2] = {Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()};
 };
 
 class DC_API DynamicFrame {
@@ -114,6 +123,14 @@ public:
     double stableStep() const { return stableDt_; }
     double time() const { return time_; }
     bool atRest() const { return quietTime_ >= settings_.restTime; }
+    // Diagnostics: what woke the frame (debris force, debris mass, blows) and how often a node broke the quiet,
+    // the last such node and its speed.
+    struct WakeStats {
+        std::uint64_t force = 0, mass = 0, impulse = 0, quietBroken = 0;
+        std::uint32_t lastNode = 0;
+        double lastSpeed = 0;
+    };
+    const WakeStats& wakeStats() const { return wakeStats_; }
     void wake() { quietTime_ = 0; }
 
     // Nodes: the model's, then one more for every connection that has let go.
@@ -167,6 +184,10 @@ private:
         Eigen::Matrix3d E0;  // initial frame, columns = local x, y, z
         double EA = 0, GJ = 0, EIy = 0, EIz = 0;
         double Nt = 0, NcEff = 0, Mpy = 0, Mpz = 0, Vy = 0, Vz = 0, Nsquash = 0;
+        double rotCap = 0, ductility = 0, residual = 0, crush = 0;  // failure limits (material or settings)
+        double softRot = 0, softMoment = 1;                          // hinge softening (material)
+        double Nby = 0, Mby = 0, Nbz = 0, Mbz = 0;                   // interaction balance points (concrete)
+        double Vcy = 0, Vcz = 0, A = 0;                              // concrete's shear share, area (concrete)
         Eigen::Vector3d wDist = Eigen::Vector3d::Zero();  // distributed gravity load, global N/m
         double prevDef[7] = {0, 0, 0, 0, 0, 0, 0};       // deformations last step (for damping)
         bool hasPrev = false;
@@ -196,6 +217,8 @@ private:
     void moveNodes(std::size_t begin, std::size_t end, double dt);
     void rebuildTopology();
     void updateStability();
+    void detachLoosePieces();
+    void removeMember(std::uint32_t i, FailureMode why, DynamicEvent::Kind kind);
     std::uint32_t addNodeCopy(std::uint32_t from);
     void updatePanels();
     void dropFloorLoad(std::uint32_t member, double share);
@@ -239,6 +262,7 @@ private:
     std::vector<std::pair<std::uint64_t, std::uint32_t>> panelCells_;  // (cell key, panel), sorted
     double cellSize_ = 10.0;
     double stableDt_ = 0, beta_ = 0, wMax_ = 0, time_ = 0, quietTime_ = 0;
+    WakeStats wakeStats_;
     bool stabilityDirty_ = false, topologyDirty_ = false;
 };
 
