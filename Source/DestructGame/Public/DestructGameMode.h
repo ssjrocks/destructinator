@@ -17,6 +17,7 @@
 //   alt                   the tool's second action (C4: detonate)
 //   exec CMD...           run a console command
 //   report 1|0            open / close the "Report a problem" dialog
+//   debris N X Y          drop N test debris pieces over world (X, Y) m (docs/spikes/debris.md); 0 clears
 //   sendreport S TEXT...  send TEXT as a problem report and wait (at most S seconds) for the server's answer
 // The update check runs only without a script, or with -DcUpdateCheck.
 //   bench S NAME          record frame times for S seconds into Saved/Bench/NAME.csv and the log

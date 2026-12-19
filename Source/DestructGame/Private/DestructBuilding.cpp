@@ -14,6 +14,8 @@
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Math/RandomStream.h"
+#include "Misc/ScopeExit.h"
 #include "UObject/ConstructorHelpers.h"
 
 using namespace dc::structure;
@@ -25,7 +27,6 @@ namespace {
 
 // Per-instance data the structure material reads: base colour (linear RGB), metallic, roughness.
 constexpr int32 kCustomFloats = 5;
-constexpr int32 kMaxDebris = 600;
 constexpr const TCHAR* kStructureMaterialPath = TEXT("/Game/Destruct/M_Structure.M_Structure");
 constexpr double kConcreteDensity = 2400.0;  // kg/m^3, normal-weight reinforced concrete
 
@@ -351,9 +352,36 @@ void ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, cons
     C->SetMassOverrideInKg(NAME_None, static_cast<float>(MassKg), true);
     C->SetPhysicsLinearVelocity(Velocity);
     Debris.Add(A);
-    while (Debris.Num() > kMaxDebris) {
+    while (Debris.Num() > MaxDebris) {
         if (AActor* Old = Debris[0].Get()) Old->Destroy();
         Debris.RemoveAt(0);
+    }
+}
+
+void ADestructBuilding::DropTestDebris(int32 N, const FVector& Where) {
+    for (const TWeakObjectPtr<AActor>& D : Debris)
+        if (AActor* P = D.Get()) P->Destroy();
+    Debris.Reset();
+    if (N <= 0) return;
+    MaxDebris = FMath::Max(MaxDebris, N);
+    // Ten layers 0.6 m apart; in each, columns 1.8 m apart along X and rows 0.6 m apart along Y, as square as
+    // that allows. Small random tilts so the pile doesn't stack perfectly.
+    constexpr int32 Layers = 10;
+    const int32 PerLayer = FMath::DivideAndRoundUp(N, Layers);
+    const int32 Cols = FMath::Max(1, FMath::CeilToInt(FMath::Sqrt(PerLayer / 3.0)));
+    const int32 Rows = FMath::DivideAndRoundUp(PerLayer, Cols);
+    FRandomStream Rng(1234);
+    const double T0 = FPlatformTime::Seconds();
+    ON_SCOPE_EXIT {
+        UE_LOG(LogDestructBuilding, Log, TEXT("Test debris: %d pieces spawned in %.1f ms"), N,
+               (FPlatformTime::Seconds() - T0) * 1e3);
+    };
+    for (int32 I = 0; I < N; ++I) {
+        const int32 Layer = I / PerLayer, K = I % PerLayer, Col = K % Cols, Row = K / Cols;
+        const FVector P = Where + FVector((Col - 0.5 * (Cols - 1)) * 180.0, (Row - 0.5 * (Rows - 1)) * 60.0,
+                                          200.0 + Layer * 60.0);
+        const FRotator R(Rng.FRandRange(-10.0, 10.0), Rng.FRandRange(-10.0, 10.0), Rng.FRandRange(-10.0, 10.0));
+        SpawnDebris(FTransform(R, P, FVector(1.5, 0.3, 0.3)), 100.0, FVector::ZeroVector, false);
     }
 }
 

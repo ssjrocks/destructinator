@@ -40,8 +40,13 @@ The core loop: walk up to a building, damage its structure, watch it respond.
       shortfall written down.
       *Packaged build: 6.0 ms p50, 7.9 ms p99 for a cut column on the test block (docs/game.md); the 30-storey
       drop and jackhammer runs are still to do.*
-- [ ] Spike, early in M1: how many Chaos debris bodies hold 120 fps. If too few, evaluate moving rigid bodies
+- [x] Spike, early in M1: how many Chaos debris bodies hold 120 fps. If too few, evaluate moving rigid bodies
       to Jolt (MIT) before building more on Chaos.
+      *About 500 with one actor per piece; Jolt is 3-5x faster on a large pile, and the per-actor overhead
+      must go either way (docs/spikes/debris.md). Decision: debris in Jolt, drawn as instances.*
+- [ ] Debris on Jolt: a DestructPhysics module (Jolt as a third-party library), pieces as instances updated in
+      one batch, members and slabs as kinematic bodies that debris lands on, impacts passed to the structure
+      solver, the player's capsule pushing debris. Benchmark: a collapse's debris at 120 fps.
 
 ## M2: Midtown Manhattan
 

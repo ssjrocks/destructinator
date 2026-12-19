@@ -7,6 +7,7 @@
 #include "DestructReportDialog.h"
 #include "DestructReports.h"
 #include "DestructUpdateCheck.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 
 #include "Engine/GameViewportClient.h"
 #include "EngineUtils.h"
@@ -224,11 +225,18 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         BenchName = A[2];
         BenchFrameMs.Reset();
         BenchSimMs.Reset();
+        // Marks for tools/csv_summary.py --benches, when a CSV capture runs across the bench.
+        CSV_EVENT_GLOBAL(TEXT("bench %s start"), *BenchName);
     } else if (Cmd == TEXT("report") && A.Num() == 2) {
         if (FCString::Atoi(*A[1]))
             OpenReportDialog();
         else
             CloseReportDialog();
+    } else if (Cmd == TEXT("debris") && A.Num() == 4) {
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        if (Bs.Num() == 0) return false;
+        Bs[0]->DropTestDebris(FCString::Atoi(*A[1]), FVector(F(2), F(3), 0) * 100.0);
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: %d debris pieces"), Bs[0]->NumDebris());
     } else if (Cmd == TEXT("sendreport") && A.Num() >= 3) {
         const FString Note = FString::Join(TArrayView<const FString>(A).RightChop(2), TEXT(" "));
         bReportAnswered = false;
@@ -248,6 +256,7 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
 }
 
 void ADestructGameMode::FinishBench() {
+    CSV_EVENT_GLOBAL(TEXT("bench %s end"), *BenchName);
     bBench = false;
     if (BenchFrameMs.Num() < 2) return;
     TArray<float> Sorted = BenchFrameMs, SimSorted = BenchSimMs;

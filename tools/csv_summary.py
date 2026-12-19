@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 """Summarise Unreal CSV profiler captures (Saved/Profiling/CSV/*.csv): median and 99th percentile of the
 frame, the game/render/RHI threads and the GPU, then the costliest other stats by median.
-    tools/csv_summary.py FILE.csv [FILE.csv ...] [--top 15] [--worst]
+    tools/csv_summary.py FILE.csv [FILE.csv ...] [--top 15] [--worst] [--benches]
 --worst also lists the costliest stats of the slowest frame (a hitch).
+--benches summarises each script bench separately: the frames between the game's "bench NAME start" and
+"bench NAME end" events. Run one capture across all of a script's benches (starting and stopping the profiler
+costs ~50 ms in one frame, and a capture started right after another can miss frames).
 """
 import csv
 import statistics
@@ -15,26 +18,58 @@ def pct(values, p):
     return v[min(len(v) - 1, int(p * (len(v) - 1)))]
 
 
-def summarise(path, top, worst=False):
+def read(path):
+    """The header and the frame rows, each with the events that happened in it (as a list of texts).
+    New stats add columns during a capture, so the full header is the one written at the end
+    ([HasHeaderRowAtEnd]); earlier rows are shorter and their missing stats count as 0."""
     with open(path, newline="") as f:
         rows = list(csv.reader(f))
-    header = rows[0]
-    data = []
-    for r in rows[1:]:
-        if len(r) != len(header):  # the trailing header copy and metadata rows
+    end = next((i for i in range(len(rows) - 1, 0, -1) if rows[i] and rows[i][0] == "EVENTS"), None)
+    header = rows[end] if end else rows[0]
+    out = []
+    for r in rows[1:end] if end else rows[1:]:
+        if not r or r[0].startswith("["):  # metadata
             continue
+        events = [e.split("##")[0] for e in r[0].split(";")] if r[0] else []
+        if len(r) > len(header):
+            continue
+        r = r + ["0"] * (len(header) - len(r))
         try:
             float(r[header.index("FrameTime")])
         except ValueError:
             continue
-        data.append(r)
+        out.append((r, events))
+    return header, out
+
+
+def summarise(path, top, worst=False, benches=False):
+    header, frames = read(path)
+    if not benches:
+        report(path, header, [r for r, _ in frames], top, worst)
+        return
+    name, seg = None, []
+    for r, events in frames:
+        for e in events:
+            if e.startswith("bench ") and e.endswith(" start"):
+                name, seg = e[6:-6], []
+            elif e.startswith("bench ") and e.endswith(" end") and name:
+                report(f"{path} [{name}]", header, seg, top, worst)
+                name = None
+        if name:
+            seg.append(r)
+
+
+def report(title, header, data, top, worst):
+    if not data:
+        print(f"{title}: no frames")
+        return
     cols = {}
     for i, name in enumerate(header):
         try:
             cols[name] = [float(r[i]) for r in data]
         except ValueError:
             pass
-    print(f"{path}: {len(data)} frames")
+    print(f"{title}: {len(data)} frames")
     main = ["FrameTime", "GameThreadTime", "RenderThreadTime", "RHIThreadTime", "GPUTime"]
     for name in main:
         if name in cols:
@@ -63,9 +98,10 @@ def main():
         top = int(args[i + 1])
         del args[i:i + 2]
     worst = "--worst" in args
-    args = [a for a in args if a != "--worst"]
+    benches = "--benches" in args
+    args = [a for a in args if a not in ("--worst", "--benches")]
     for p in args:
-        summarise(p, top, worst)
+        summarise(p, top, worst, benches)
 
 
 if __name__ == "__main__":

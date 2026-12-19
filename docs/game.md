@@ -106,11 +106,12 @@ column of the 10-storey tower is cut.
 | Build | | frame p50 | frame p99 | worst | solver p50 / p99 | GPU p50 |
 |---|---|---|---|---|---|---|
 | Packaged (Development) | at rest | 4.7 ms (212 fps) | 6.3 ms (158 fps) | 8.4 ms | 0 | 4.4 ms |
-| Packaged (Development) | collapse | 6.0 ms (167 fps) | 7.9 ms (126 fps) | 10.5 ms | 1.4 / 2.3 ms | |
+| Packaged (Development) | collapse | 6.0 ms (167 fps) | 7.9 ms (126 fps) | 10.5 ms | 1.4 / 2.3 ms | 5.4 ms |
 | Editor binary, `-game` | at rest | 5.9 ms (170 fps) | 8.5 ms (117 fps) | 9.8 ms | 0 | 5.4 ms |
 | Editor binary, `-game` | collapse | 7.6 ms (131 fps) | 10.1 ms (99 fps) | | 1.8 / 3.0 ms | 7.2 ms |
 
-So the packaged game holds 120 fps through a collapse, at the 99th percentile, on this PC. The worst frame
+So the packaged game holds 120 fps through a collapse, at the 99th percentile, on this PC (a second run:
+5.8 ms p50, 7.3 ms p99). The worst frame
 (10.5 ms) is the one in which the column goes.
 
 The first run of a fresh install is slower for its first 10-20 s: the graphics driver compiles a few hundred

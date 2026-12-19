@@ -79,6 +79,12 @@ public:
     int32 LastSteps = 0;
     int32 EventCount = 0;
 
+    // Debris spike (docs/spikes/debris.md): removes this building's debris, then drops N steel pieces
+    // (1.5 x 0.3 x 0.3 m, 100 kg) as a ten-layer block centred over Where (world cm), through the game's own
+    // debris path. N = 0 only clears.
+    void DropTestDebris(int32 N, const FVector& Where);
+    int32 NumDebris() const { return Debris.Num(); }
+
 protected:
     virtual void OnConstruction(const FTransform& Transform) override;
     virtual void BeginPlay() override;
@@ -113,6 +119,7 @@ private:
     bool bColoursDirty = true;
     double ColourTimer = 0;
     TArray<TWeakObjectPtr<AActor>> Debris;
+    int32 MaxDebris = 600;  // the oldest pieces go beyond this
 
     UPROPERTY()
     TObjectPtr<UStaticMesh> Cube;

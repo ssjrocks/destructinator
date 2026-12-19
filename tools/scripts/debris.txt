@@ -1,0 +1,36 @@
+# Debris spike (docs/spikes/debris.md): frame time while N debris pieces fall, pile up and settle, for
+# N = 250 to 4000. Run uncapped: tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/debris.txt
+# then: tools/csv_summary.py --benches Saved/Profiling/CSV/<newest>.csv
+waitshaders 600
+cam 28 -82 14 -22 45
+wait 3
+exec csvprofile start
+wait 1
+debris 250 50 -60
+bench 6 debris_250
+shot debris_250
+debris 0 50 -60
+wait 1
+debris 500 50 -60
+bench 6 debris_500
+shot debris_500
+debris 0 50 -60
+wait 1
+debris 1000 50 -60
+bench 6 debris_1000
+shot debris_1000
+debris 0 50 -60
+wait 1
+debris 2000 50 -60
+bench 6 debris_2000
+shot debris_2000
+debris 0 50 -60
+wait 1
+debris 4000 50 -60
+bench 6 debris_4000
+shot debris_4000
+debris 0 50 -60
+wait 1
+exec csvprofile stop
+wait 2
+quit

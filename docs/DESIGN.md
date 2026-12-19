@@ -41,8 +41,9 @@ Rules that follow from this:
 ## 2. Engine and code layout
 
 Unreal Engine 5.9, C++. Rendering is Nanite (city geometry and fragments), Lumen GI (needed because
-everything can move, so nothing can be baked), Virtual Shadow Maps and TSR upscaling. Rigid bodies use
-Chaos. Everything that decides what breaks and how is our own code.
+everything can move, so nothing can be baked), Virtual Shadow Maps and TSR upscaling. Debris rigid bodies use
+Jolt Physics, drawn as instances (decision of 2026-12-19, docs/spikes/debris.md); Chaos handles the player
+and world queries. Everything that decides what breaks and how is our own code.
 
 ```
 Source/
@@ -107,7 +108,7 @@ Materials and their temperature behaviour come from the design codes:
   stretches past its ductility ruptures. Concrete crushes and shears in a brittle way.
 - Every step checks shear and buckling. When a part loses every path to the ground, it falls.
 
-**Falling parts** hand over to rigid-body physics (Chaos). Each separated piece becomes a rigid cluster of
+**Falling parts** hand over to rigid-body physics (Jolt). Each separated piece becomes a rigid cluster of
 its members, whose bonds keep their strengths. Impacts (a falling floor landing on the one below, a tower
 toppling onto its neighbour) are applied as loads on whatever is hit, and our structural check decides
 whether that slab, beam or roof holds. Progressive collapse (pancaking, a tower leaning and tearing its

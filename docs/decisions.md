@@ -2,6 +2,16 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-19: debris rigid bodies in Jolt Physics, drawn as instances
+
+- **Falling debris is simulated in Jolt Physics (MIT) inside our own module and drawn as instanced meshes,
+  not as Chaos actors.** Measured in docs/spikes/debris.md: with one actor per piece, 120 fps holds to about
+  500 pieces. Unreal's per-body overhead (copying transforms to components, updating render proxies) costs as
+  much as Chaos itself, so pieces must be instances whatever the solver. Chaos solved a 4000-piece pile in
+  14-21 ms per step; Jolt took 0.8 ms at 1/120 s, by spreading one large island over every thread (one thread
+  against one, they are within 1.5x). A building collapse makes thousands of pieces. Jolt also brings soft
+  bodies and vehicle constraints for M4. Chaos stays for the player's movement and world queries for now.
+
 ## 2026-12-19: art is our own or CC0
 
 - **Every asset is generated in code or CC0 (such as Poly Haven textures); no Fab or Megascans.** The user's
