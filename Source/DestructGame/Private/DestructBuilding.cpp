@@ -2,6 +2,7 @@
 #include "DestructBuilding.h"
 
 #include "DcConvert.h"
+#include "DestructDebris.h"
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
@@ -238,10 +239,40 @@ void ADestructBuilding::CreateInstances() {
     Slabs->MarkRenderStateDirty();
     bColoursDirty = true;
     UpdateColours();
+
+    // Every member plate and slab becomes a box that falling debris lands on.
+    if (ADestructDebris* D = Debris()) {
+        RemoveSolids();
+        const FTransform& MW = Members->GetComponentTransform();
+        InstanceSolid.SetNum(All.Num());
+        for (int32 K = 0; K < All.Num(); ++K) InstanceSolid[K] = D->AddSolid(All[K] * MW);
+        const FTransform& SW = Slabs->GetComponentTransform();
+        SlabSolid.Init(INDEX_NONE, NP);
+        for (int32 P = 0; P < NP; ++P)
+            if (SlabShown[P] && !SlabXf[P].Equals(kHidden)) SlabSolid[P] = D->AddSolid(SlabXf[P] * SW);
+        D->Optimize();
+    }
+}
+
+ADestructDebris* ADestructBuilding::Debris() const {
+    UWorld* W = GetWorld();
+    return W && W->IsGameWorld() ? ADestructDebris::Get(W) : nullptr;
+}
+
+void ADestructBuilding::RemoveSolids() {
+    if (ADestructDebris* D = Debris()) {
+        for (const int32 Id : InstanceSolid) D->RemoveSolid(Id);
+        for (const int32 Id : SlabSolid) D->RemoveSolid(Id);
+    }
+    InstanceSolid.Reset();
+    SlabSolid.Reset();
 }
 
 void ADestructBuilding::SyncInstances(bool bAll) {
     TArray<FTransform, TInlineAllocator<3>> X;
+    ADestructDebris* D = InstanceSolid.Num() ? Debris() : nullptr;
+    const FTransform& MW = Members->GetComponentTransform();
+    const FTransform& SW = Slabs->GetComponentTransform();
     bool bMembersMoved = false, bSlabsMoved = false;
     const int32 NM = MemberFirst.Num();
     constexpr float MinMove2 = 0.3f * 0.3f;  // cm^2: closer than 3 mm isn't worth a transform update
@@ -249,8 +280,13 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         if (MemberHidden[I]) continue;
         const DynamicMemberState& St = Frame->member(static_cast<uint32>(I));
         if (St.failed) {
-            for (int32 K = 0; K < MemberCount[I]; ++K)
+            for (int32 K = 0; K < MemberCount[I]; ++K) {
                 Members->UpdateInstanceTransform(MemberFirst[I] + K, kHidden, false, false, true);
+                if (D) {
+                    D->RemoveSolid(InstanceSolid[MemberFirst[I] + K]);
+                    InstanceSolid[MemberFirst[I] + K] = INDEX_NONE;
+                }
+            }
             MemberHidden[I] = 1;
             bMembersMoved = true;
             continue;
@@ -259,7 +295,10 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         if (!bAll && (A - SyncedEnds[2 * I]).SizeSquared() < MinMove2 && (B - SyncedEnds[2 * I + 1]).SizeSquared() < MinMove2)
             continue;
         MemberTransforms(I, X);
-        for (int32 K = 0; K < X.Num(); ++K) Members->UpdateInstanceTransform(MemberFirst[I] + K, X[K], false, false, true);
+        for (int32 K = 0; K < X.Num(); ++K) {
+            Members->UpdateInstanceTransform(MemberFirst[I] + K, X[K], false, false, true);
+            if (D) D->MoveSolid(InstanceSolid[MemberFirst[I] + K], X[K] * MW);
+        }
         SyncedEnds[2 * I] = A;
         SyncedEnds[2 * I + 1] = B;
         bMembersMoved = true;
@@ -276,6 +315,7 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         const FVector3f L(T.GetLocation());
         if (!bAll && (L - SlabSynced[P]).SizeSquared() < MinMove2) continue;
         Slabs->UpdateInstanceTransform(P, T, false, false, true);
+        if (D && SlabSolid.IsValidIndex(P)) D->MoveSolid(SlabSolid[P], T * SW);
         SlabSynced[P] = L;
         bSlabsMoved = true;
     }
@@ -288,6 +328,10 @@ void ADestructBuilding::BreakSlab(int32 Panel) {
     FTransform T;
     const bool bOk = SlabTransform(Panel, T);
     Slabs->UpdateInstanceTransform(Panel, kHidden, false, false, true);
+    if (SlabSolid.IsValidIndex(Panel)) {
+        if (ADestructDebris* D = Debris()) D->RemoveSolid(SlabSolid[Panel]);
+        SlabSolid[Panel] = INDEX_NONE;
+    }
     if (!bOk) return;
     // The slab cracks along its middle both ways (where its sagging moment peaks) and falls as four
     // pieces with the speed its corners had.
@@ -331,39 +375,19 @@ void ADestructBuilding::SpawnMemberDebris(int32 Member) {
 }
 
 void ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, bool bConcrete) {
-    UWorld* W = GetWorld();
-    if (!W || !Cube) return;
-    FActorSpawnParameters Params;
-    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    AStaticMeshActor* A = W->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), World, Params);
-    if (!A) return;
-    A->SetMobility(EComponentMobility::Movable);
-    UStaticMeshComponent* C = A->GetStaticMeshComponent();
-    C->SetStaticMesh(Cube);
+    ADestructDebris* D = Debris();
+    if (!D) return;
     const FLook& L = bConcrete ? kConcrete : kSteel;
-    if (UMaterialInstanceDynamic* Mat = UMaterialInstanceDynamic::Create(StructureMaterial, A)) {
-        Mat->SetVectorParameterValue(TEXT("BaseColor"), FLinearColor(L.R, L.G, L.B));
-        Mat->SetScalarParameterValue(TEXT("Metallic"), L.Metallic);
-        Mat->SetScalarParameterValue(TEXT("Roughness"), L.Roughness);
-        C->SetMaterial(0, Mat);
-    }
-    C->SetCollisionProfileName(UCollisionProfile::PhysicsActor_ProfileName);
-    C->SetSimulatePhysics(true);
-    C->SetMassOverrideInKg(NAME_None, static_cast<float>(MassKg), true);
-    C->SetPhysicsLinearVelocity(Velocity);
-    Debris.Add(A);
-    while (Debris.Num() > MaxDebris) {
-        if (AActor* Old = Debris[0].Get()) Old->Destroy();
-        Debris.RemoveAt(0);
-    }
+    const float Look[kCustomFloats] = {L.R, L.G, L.B, L.Metallic, L.Roughness};
+    D->AddPiece(World, MassKg, Velocity, MakeArrayView(Look, kCustomFloats));
 }
 
 void ADestructBuilding::DropTestDebris(int32 N, const FVector& Where) {
-    for (const TWeakObjectPtr<AActor>& D : Debris)
-        if (AActor* P = D.Get()) P->Destroy();
-    Debris.Reset();
+    ADestructDebris* D = Debris();
+    if (!D) return;
+    D->Clear();
+    D->MaxPieces = FMath::Max(D->MaxPieces, N);
     if (N <= 0) return;
-    MaxDebris = FMath::Max(MaxDebris, N);
     // Ten layers 0.6 m apart; in each, columns 1.8 m apart along X and rows 0.6 m apart along Y, as square as
     // that allows. Small random tilts so the pile doesn't stack perfectly.
     constexpr int32 Layers = 10;

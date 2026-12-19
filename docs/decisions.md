@@ -11,6 +11,9 @@ Settled choices, newest first, with the reasons. Change one only with a new entr
   14-21 ms per step; Jolt took 0.8 ms at 1/120 s, by spreading one large island over every thread (one thread
   against one, they are within 1.5x). A building collapse makes thousands of pieces. Jolt also brings soft
   bodies and vehicle constraints for M4. Chaos stays for the player's movement and world queries for now.
+- **Debris is left out of Lumen's scene.** Lumen updated its surface cache for every moving piece: 9 ms of
+  GPU time at 4000 pieces. Without it the frame holds 7.0 ms p99 at 4000; pieces are still lit and shadowed,
+  and only lose their own bounce light (compared side by side).
 
 ## 2026-12-19: art is our own or CC0
 

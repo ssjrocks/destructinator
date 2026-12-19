@@ -16,5 +16,8 @@ public class DestructCore : ModuleRules
 		// is a public dependency.
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "Eigen" });
 		PublicDefinitions.Add("DC_UNREAL=1");
+		// Jolt Physics, compiled as part of this module (Private/ThirdParty/JoltPhysics/README.md). Its types
+		// stay inside: the game uses Public/Physics/DebrisWorld.h.
+		PrivateIncludePaths.Add(System.IO.Path.Combine(ModuleDirectory, "Private", "ThirdParty", "JoltPhysics"));
 	}
 }

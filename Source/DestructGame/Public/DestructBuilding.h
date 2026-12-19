@@ -83,7 +83,6 @@ public:
     // (1.5 x 0.3 x 0.3 m, 100 kg) as a ten-layer block centred over Where (world cm), through the game's own
     // debris path. N = 0 only clears.
     void DropTestDebris(int32 N, const FVector& Where);
-    int32 NumDebris() const { return Debris.Num(); }
 
 protected:
     virtual void OnConstruction(const FTransform& Transform) override;
@@ -118,8 +117,11 @@ private:
     bool bShowUtilisation = false;
     bool bColoursDirty = true;
     double ColourTimer = 0;
-    TArray<TWeakObjectPtr<AActor>> Debris;
-    int32 MaxDebris = 600;  // the oldest pieces go beyond this
+    // Members' and slabs' boxes in the debris world (what falling pieces land on), per instance.
+    class ADestructDebris* Debris() const;
+    void RemoveSolids();
+    TArray<int32> InstanceSolid;
+    TArray<int32> SlabSolid;
 
     UPROPERTY()
     TObjectPtr<UStaticMesh> Cube;

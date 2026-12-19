@@ -124,6 +124,8 @@ stopped and restarted it in the frame of the cut and measured that as a 59 ms hi
 ## Known problems
 
 - The first 10-20 s of the first run stutter while the driver compiles pipelines (no bundled pipeline cache yet).
-- Debris is one actor per piece with its own material instance; it should be pooled and instanced.
+- Debris doesn't load the structure it lands on yet, and the player walks through it.
+- Debris pieces are left out of Lumen's scene (`dc.Debris.Lumen 0`): lit and shadowed, but they don't bounce
+  light (docs/spikes/debris.md).
 - Members draw as plain boxes and plates; the modular Nanite kit is still to do.
 - The structure solver slows when debris piles up on slabs (docs/structure-solver.md).

@@ -6,6 +6,7 @@
 #include "DestructHUD.h"
 #include "DestructReportDialog.h"
 #include "DestructReports.h"
+#include "DestructDebris.h"
 #include "DestructUpdateCheck.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 
@@ -236,7 +237,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         const TArray<ADestructBuilding*> Bs = Buildings();
         if (Bs.Num() == 0) return false;
         Bs[0]->DropTestDebris(FCString::Atoi(*A[1]), FVector(F(2), F(3), 0) * 100.0);
-        UE_LOG(LogDestructScript, Log, TEXT("DcScript: %d debris pieces"), Bs[0]->NumDebris());
+        const ADestructDebris* D = ADestructDebris::Get(GetWorld());
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: %d debris pieces"), D ? D->NumPieces() : 0);
     } else if (Cmd == TEXT("sendreport") && A.Num() >= 3) {
         const FString Note = FString::Join(TArrayView<const FString>(A).RightChop(2), TEXT(" "));
         bReportAnswered = false;

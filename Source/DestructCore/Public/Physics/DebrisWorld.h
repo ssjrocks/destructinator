@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+//
+// Rigid-body debris (falling pieces of structure) in Jolt Physics: decision of 2026-12-19,
+// docs/spikes/debris.md. Pieces live in slots that keep their number until the piece is removed, so a renderer
+// can map them one to one onto mesh instances. The world steps at a fixed rate and keeps each moving piece's
+// pose before and after the last step, for interpolation at any frame rate.
+//
+// Units: metres, kilograms, seconds; Z up, gravity -Z. Rigid-body motion is the same in a mirrored frame, so the
+// game passes Unreal's (left-handed) world coordinates in metres directly.
+#pragma once
+
+#include "Core/Api.h"
+#include "DcEigen.h"
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace dc::physics {
+
+struct Pose {
+    Eigen::Vector3f p = Eigen::Vector3f::Zero();
+    Eigen::Quaternionf q = Eigen::Quaternionf::Identity();
+};
+
+struct DebrisSettings {
+    double stepHz = 120.0;       // fixed simulation rate
+    int maxStepsPerAdvance = 4;  // a slower frame drops the rest of its time: the debris runs slow, not unstable
+    int threads = 8;             // Jolt worker threads, including the caller (8 does a 4000-piece pile in 0.9 ms)
+    std::uint32_t maxPieces = 32768;
+    std::uint32_t maxSolids = 65536;  // boxes the debris lands on: ground, building members, slabs
+    double friction = 0.7, restitution = 0.3;
+};
+
+class DC_API DebrisWorld {
+public:
+    explicit DebrisWorld(const DebrisSettings& s = {});
+    ~DebrisWorld();
+    DebrisWorld(const DebrisWorld&) = delete;
+    DebrisWorld& operator=(const DebrisWorld&) = delete;
+
+    // A falling box, half extents in metres. Returns its slot, or UINT32_MAX when maxPieces are in use.
+    std::uint32_t addPiece(const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot, const Eigen::Vector3d& half,
+                           double massKg, const Eigen::Vector3d& velocity = Eigen::Vector3d::Zero(),
+                           const Eigen::Vector3d& angularVelocity = Eigen::Vector3d::Zero());
+    void removePiece(std::uint32_t slot);
+    bool hasPiece(std::uint32_t slot) const;
+    std::uint32_t pieceCount() const;
+    std::uint32_t slotCount() const;  // highest slot in use + 1
+
+    // A box the debris lands on and is pushed by, moved only by the caller (kinematic). Returns its id, or
+    // UINT32_MAX when maxSolids are in use.
+    std::uint32_t addSolid(const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot, const Eigen::Vector3d& half);
+    // Moves it there over the next advance(), so what it hits is pushed with its speed (a teleport when
+    // nothing is stepped before the next move).
+    void moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot);
+    void removeSolid(std::uint32_t id);
+    std::uint32_t solidCount() const;
+
+    // After adding many bodies at once (a building's members): rebuilds the broad phase for fast queries.
+    void optimize();
+
+    // Advances time by dt seconds in fixed steps; returns the number of steps taken.
+    int advance(double dt);
+
+    // Slots whose piece moved in the last advance() that stepped: the instances to redraw.
+    const std::vector<std::uint32_t>& movedSlots() const;
+    // A slot's pose between the last two steps, by how far the clock is into the next one.
+    Pose pose(std::uint32_t slot) const;
+    std::uint32_t activePieces() const;  // pieces awake (not asleep at rest)
+    double lastAdvanceMs() const;        // wall time of the last advance()
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m;
+};
+
+}  // namespace dc::physics

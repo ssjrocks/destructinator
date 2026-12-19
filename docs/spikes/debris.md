@@ -73,6 +73,24 @@ Longer steps cost far more in both engines. A pile stepped at 1/23 s sinks into 
 **Decision: debris rigid bodies move to Jolt** (docs/decisions.md). Chaos stays for the player's movement and
 world queries until that has a reason to move.
 
+## Afterwards: Jolt in the game
+
+Debris now runs in Jolt inside DestructCore (`dc::physics::DebrisWorld`, fixed 1/120 s steps, 8 threads),
+drawn as one instanced mesh, with the buildings' members and slabs as kinematic boxes it lands on. The same
+script, same settings:
+
+| Pieces | frame p50 | frame p99 | game thread p50 | spawning |
+|---|---|---|---|---|
+| 250 | 5.5 ms | 7.5 ms | 1.9 ms | 0.6 ms |
+| 1000 | 5.4 ms | 7.1 ms | 2.1 ms | 1.3 ms |
+| 2000 | 5.3 ms | 6.9 ms | 2.5 ms | 3.4 ms |
+| 4000 | 5.4 ms | 7.0 ms | 3.3 ms | 6.8 ms |
+
+With the pieces in Lumen's scene, 4000 of them cost 9 ms of GPU time in `LumenSceneUpdate` (12.9 ms frames):
+Lumen updates its surface cache for every moving instance. They are left out by default (`dc.Debris.Lumen 0`).
+Side by side, the only difference is slightly lighter gaps inside a pile; screen-space traces still shade most
+of them. A later step could put pieces back once they come to rest, when they cost Lumen nothing per frame.
+
 ## Not covered
 
 - Chaos at a fixed 1/120 s step (its async physics mode); compared instead with Jolt at Chaos's step lengths.

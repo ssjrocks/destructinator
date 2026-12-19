@@ -20,12 +20,13 @@ file(GLOB_RECURSE DC_SOURCES CONFIGURE_DEPENDS ${DC_SOURCE}/Private/*.cpp)
 list(FILTER DC_SOURCES EXCLUDE REGEX ".*/Private/Unreal/.*")
 
 add_library(DestructCore STATIC ${DC_SOURCES})
-target_include_directories(DestructCore PUBLIC ${DC_SOURCE}/Public PRIVATE ${DC_SOURCE}/Private)
+target_include_directories(DestructCore PUBLIC ${DC_SOURCE}/Public PRIVATE ${DC_SOURCE}/Private
+                           ${DC_SOURCE}/Private/ThirdParty/JoltPhysics)
 target_link_libraries(DestructCore PUBLIC Eigen3::Eigen)
 target_compile_options(DestructCore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_compile_definitions(DestructCore PUBLIC EIGEN_MPL2_ONLY)
 
-add_executable(dc_tests tests/TestMain.cpp tests/StructureTests.cpp tests/DynamicTests.cpp)
+add_executable(dc_tests tests/TestMain.cpp tests/StructureTests.cpp tests/DynamicTests.cpp tests/DebrisTests.cpp)
 target_link_libraries(dc_tests PRIVATE DestructCore)
 
 add_executable(dc_bench bench/BenchMain.cpp)
