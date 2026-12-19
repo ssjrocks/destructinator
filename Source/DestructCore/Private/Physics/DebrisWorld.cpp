@@ -19,6 +19,7 @@ THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/TransformedShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 #if defined(DC_UNREAL) && DC_UNREAL
@@ -27,6 +28,7 @@ THIRD_PARTY_INCLUDES_END
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <array>
 #include <chrono>
 #include <numeric>
@@ -44,6 +46,12 @@ constexpr JPH::BroadPhaseLayer kBpSolid(0), kBpMoving(1);
 constexpr std::uint32_t kNone = UINT32_MAX;
 // Bodies' user data: a piece's slot, or a solid's id with this bit set.
 constexpr std::uint64_t kSolidBit = std::uint64_t(1) << 40;
+// Structure driving into a piece faster than this (m/s) passes through it: see OnContactValidate.
+constexpr float kSweepSpeed = 3.0f;
+// A piece held deeper than this (m) in a structure solid, and no less deep, for kPinchSteps steps in a row is
+// pinched (between that solid and the ground or other structure) and passes through it.
+constexpr float kPinchDepth = 0.03f;
+constexpr int kPinchSteps = 3;
 constexpr std::size_t kThreadSlots = 256;
 
 // A small index per thread, reused after the thread ends, for per-thread buffers without locks.
@@ -157,6 +165,7 @@ struct DebrisWorld::Impl {
     struct Rec {
         std::uint64_t a, b;
         Eigen::Vector3f p;
+        float depth;
     };
     std::vector<std::vector<Rec>> recs = std::vector<std::vector<Rec>>(kThreadSlots);
     std::mutex overflowMtx;
@@ -190,14 +199,59 @@ struct DebrisWorld::Impl {
     };
     std::vector<Ignore> ignore;
     std::vector<std::uint32_t> ignoring;
+    // Piece and solid pairs a fast-moving solid swept through this step (per thread), to be passed through.
+    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> swept =
+        std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>>(kThreadSlots);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> sweptOverflow;
+    // Piece and solid contacts deeper than kPinchDepth this step (per thread), and per piece its deepest one
+    // in the steps before.
+    std::vector<std::vector<Rec>> deep = std::vector<std::vector<Rec>>(kThreadSlots);
+    std::vector<Rec> deepOverflow;
+    struct Pinch {
+        std::uint32_t solid = 0, step = 0;
+        float depth = 0;
+        int steps = 0;
+    };
+    std::vector<Pinch> pinch;
+    std::uint32_t stepNo = 0;
+    std::uint64_t sweptCount = 0, pinchedCount = 0;
+    void passSwept();
 
     class Listener final : public JPH::ContactListener {
     public:
         Impl* w = nullptr;
-        JPH::ValidateResult OnContactValidate(const JPH::Body& b1, const JPH::Body& b2, JPH::RVec3Arg,
-                                              const JPH::CollideShapeResult&) override {
+        JPH::ValidateResult OnContactValidate(const JPH::Body& b1, const JPH::Body& b2, JPH::RVec3Arg base,
+                                              const JPH::CollideShapeResult& hit) override {
             std::uint64_t a = b1.GetUserData(), b = b2.GetUserData();
             if (((a & kSolidBit) != 0) == ((b & kSolidBit) != 0)) return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+            // Structure driving into a piece fast (over kSweepSpeed, and faster than the piece moves away) passes
+            // through it. The structure is moved by its own solver and debris can't hold it back: a falling floor
+            // would sweep what lies below at its full speed and pin it against the ground or the floor below,
+            // and Jolt, made to keep two immovable bodies apart, throws the piece out at many times that speed.
+            // A piece falling onto structure, or riding on a floor that falls or swings, still rests on it.
+            // The piece goes on passing until it is clear, so a floor that stops with pieces inside keeps them.
+            const bool solid1 = (a & kSolidBit) != 0;
+            const JPH::Body& sb = solid1 ? b1 : b2;
+            const JPH::Body& pb = solid1 ? b2 : b1;
+            const JPH::RVec3 at = base + hit.mContactPointOn1;
+            const JPH::Vec3 axis = hit.mPenetrationAxis;  // body 2 moves along it to get out
+            const float al = axis.Length();
+            const JPH::Vec3 out = al > 1e-6f ? (solid1 ? axis : -axis) / al : JPH::Vec3::sZero();  // solid to piece
+            const float drive = sb.GetPointVelocity(at).Dot(out);
+            const std::uint64_t sid = (solid1 ? a : b) & ~kSolidBit;
+            const bool body = sid < w->solid.size() && w->solid[sid].kind == SolidKind::Body;
+            if (!body && drive > kSweepSpeed && drive - pb.GetPointVelocity(at).Dot(out) > kSweepSpeed) {
+                const std::uint64_t pc = (a & kSolidBit) ? b : a, so = (a & kSolidBit) ? a : b;
+                const std::size_t t = std::size_t(threadSlot());
+                const std::pair<std::uint32_t, std::uint32_t> pr{std::uint32_t(pc), std::uint32_t(so & ~kSolidBit)};
+                if (t < kThreadSlots) {
+                    w->swept[t].push_back(pr);
+                } else {
+                    std::lock_guard<std::mutex> l(w->overflowMtx);
+                    w->sweptOverflow.push_back(pr);
+                }
+                return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+            }
             if (a & kSolidBit) std::swap(a, b);
             const Ignore& ig = w->ignore[a];
             for (int k = 0; k < ig.n; ++k)
@@ -221,13 +275,16 @@ struct DebrisWorld::Impl {
             for (JPH::uint k = 0; k < n; ++k) sum += mf.GetWorldSpaceContactPointOn2(k);
             sum /= JPH::Real(n);
             const Rec r{b1.GetUserData(), b2.GetUserData(),
-                        Eigen::Vector3f(float(sum.GetX()), float(sum.GetY()), float(sum.GetZ()))};
+                        Eigen::Vector3f(float(sum.GetX()), float(sum.GetY()), float(sum.GetZ())), mf.mPenetrationDepth};
+            const bool isDeep = mf.mPenetrationDepth > kPinchDepth && ((r.a & kSolidBit) != 0) != ((r.b & kSolidBit) != 0);
             const std::size_t t = std::size_t(threadSlot());
             if (t < kThreadSlots) {
                 w->recs[t].push_back(r);
+                if (isDeep) w->deep[t].push_back(r);
             } else {
                 std::lock_guard<std::mutex> l(w->overflowMtx);
                 w->overflow.push_back(r);
+                if (isDeep) w->deepOverflow.push_back(r);
             }
         }
     };
@@ -238,6 +295,10 @@ struct DebrisWorld::Impl {
     std::uint32_t addSolidShape(const JPH::RefConst<JPH::Shape>& shape, const Eigen::Vector3d& centre,
                                 const Eigen::Quaterniond& rot, SolidKind kind);
     void dropClearIgnores();
+    // Diagnostics (DC_DEBRIS_KICKS): pieces that just went past 25 m/s, with what they touch.
+    std::vector<float> kickSpeed;
+    int kickStep = 0;
+    void reportKicks();
 
     // Jolt doesn't wake what rests on a body when it is removed: wake everything near it first, or pieces
     // asleep on a slab that breaks would stay floating where it was.
@@ -304,6 +365,66 @@ std::uint32_t DebrisWorld::Impl::addSolidShape(const JPH::RefConst<JPH::Shape>& 
     bi.AddBody(b->GetID(), JPH::EActivation::DontActivate);
     ++solids;
     return id;
+}
+
+void DebrisWorld::Impl::reportKicks() {
+    ++kickStep;
+    const JPH::BodyInterface& nl = sys.GetBodyInterfaceNoLock();
+    if (kickSpeed.size() < piece.size()) kickSpeed.resize(piece.size(), 0.f);
+    for (const JPH::BodyID id : active) {
+        const JPH::uint64 slot = nl.GetUserData(id);
+        if (nl.GetMotionType(id) != JPH::EMotionType::Dynamic || slot >= piece.size()) continue;
+        const JPH::Vec3 v = nl.GetLinearVelocity(id);
+        const float sp = v.Length(), before = kickSpeed[slot];
+        kickSpeed[slot] = sp;
+        if (sp < 25.f || before >= 25.f) continue;
+        const JPH::RVec3 c = nl.GetCenterOfMassPosition(id);
+        const JPH::Vec3 hx = nl.GetShape(id)->GetLocalBounds().GetExtent();
+        std::fprintf(stderr, "DC kick: step %d: piece %u %.1f -> %.1f m/s at (%.2f %.2f %.2f) half (%.2f %.2f %.2f) v (%.1f %.1f %.1f) "
+                     "mass %.0f kg, w %.1f rad/s\n",
+                     kickStep, unsigned(slot), double(before), double(sp), double(c.GetX()), double(c.GetY()), double(c.GetZ()),
+                     double(hx.GetX()), double(hx.GetY()), double(hx.GetZ()), double(v.GetX()), double(v.GetY()), double(v.GetZ()),
+                     [&] {
+                         JPH::BodyLockRead lock(sys.GetBodyLockInterfaceNoLock(), id);
+                         return lock.Succeeded() ? 1.0 / std::max(1e-9, double(lock.GetBody().GetMotionProperties()->GetInverseMass())) : 0.0;
+                     }(),
+                     double(nl.GetAngularVelocity(id).Length()));
+        std::vector<std::uint64_t> seen;
+        auto show = [&](const Rec& r) {
+            std::uint64_t other;
+            if (r.a == slot) other = r.b;
+            else if (r.b == slot) other = r.a;
+            else return;
+            if (std::find(seen.begin(), seen.end(), other) != seen.end() || seen.size() >= 16) return;
+            seen.push_back(other);
+            if (other & kSolidBit) {
+                const std::uint32_t sid = std::uint32_t(other & ~kSolidBit);
+                if (sid < solid.size() && !solid[sid].body.IsInvalid()) {
+                    const JPH::Vec3 sv = nl.GetLinearVelocity(solid[sid].body);
+                    const JPH::Vec3 sh = nl.GetShape(solid[sid].body)->GetLocalBounds().GetExtent();
+                    std::fprintf(stderr, "    touches solid %u half (%.2f %.2f %.2f) v (%.1f %.1f %.1f) w %.1f at (%.2f %.2f %.2f) depth %.3f%s\n",
+                                 sid, double(sh.GetX()), double(sh.GetY()), double(sh.GetZ()), double(sv.GetX()),
+                                 double(sv.GetY()), double(sv.GetZ()), double(nl.GetAngularVelocity(solid[sid].body).Length()),
+                                 double(r.p.x()), double(r.p.y()), double(r.p.z()), double(r.depth),
+                                 solid[sid].kind == SolidKind::Ground ? " ground" : "");
+                    for (int k = 0; k < ignore[slot].n; ++k)
+                        if (ignore[slot].solid[std::size_t(k)] == sid) std::fprintf(stderr, "      (passing it now)\n");
+                }
+            } else if (other < piece.size() && !piece[other].IsInvalid()) {
+                const JPH::Vec3 pv = nl.GetLinearVelocity(piece[other]);
+                const JPH::Vec3 ph = nl.GetShape(piece[other])->GetLocalBounds().GetExtent();
+                const JPH::RVec3 pc = nl.GetCenterOfMassPosition(piece[other]);
+                std::fprintf(stderr, "    touches piece %u half (%.2f %.2f %.2f) at (%.2f %.2f %.2f) v (%.1f %.1f %.1f) w %.1f contact (%.2f %.2f %.2f) depth %.3f%s\n",
+                             unsigned(other), double(ph.GetX()), double(ph.GetY()), double(ph.GetZ()), double(pc.GetX()),
+                             double(pc.GetY()), double(pc.GetZ()), double(pv.GetX()), double(pv.GetY()), double(pv.GetZ()),
+                             double(nl.GetAngularVelocity(piece[other]).Length()),
+                             double(r.p.x()), double(r.p.y()), double(r.p.z()), double(r.depth), nl.IsActive(piece[other]) ? "" : " asleep");
+            }
+        };
+        for (const std::vector<Rec>& rv : recs)
+            for (const Rec& r : rv) show(r);
+        for (const Rec& r : overflow) show(r);
+    }
 }
 
 void DebrisWorld::Impl::computeLoads(int steps) {
@@ -432,16 +553,78 @@ void DebrisWorld::Impl::computeLoads(int steps) {
     for (std::size_t i = 0; i < loads.size(); ++i) loads[i].point /= loadWeight[i];
 }
 
+void DebrisWorld::Impl::passSwept() {
+    ++stepNo;
+    auto add = [&](std::uint32_t sl, std::uint32_t id) {
+        if (sl >= ignore.size() || piece[sl].IsInvalid()) return false;
+        Ignore& ig = ignore[sl];
+        for (int k = 0; k < ig.n; ++k)
+            if (ig.solid[std::size_t(k)] == id) return false;
+        if (ig.n == int(ig.solid.size())) return false;
+        if (ig.n == 0) ignoring.push_back(sl);
+        ig.solid[std::size_t(ig.n++)] = id;
+        return true;
+    };
+    for (auto& v : swept) {
+        for (const auto& [sl, id] : v) sweptCount += add(sl, id);
+        v.clear();
+    }
+    for (const auto& [sl, id] : sweptOverflow) sweptCount += add(sl, id);
+    sweptOverflow.clear();
+
+    // Pinches: a piece held deep in a solid that the position solver doesn't get it out of. Landing on a floor
+    // also goes deep for a step or two, but each step leaves it less deep.
+    if (pinch.size() < piece.size()) pinch.resize(piece.size());
+    auto take = [&](const Rec& r) {
+        const bool solidA = (r.a & kSolidBit) != 0;
+        const std::uint64_t sl = solidA ? r.b : r.a;
+        const std::uint32_t id = std::uint32_t((solidA ? r.a : r.b) & ~kSolidBit);
+        if (sl >= pinch.size() || id >= solid.size() || solid[id].kind == SolidKind::Ground) return;
+        Pinch& p = pinch[sl];
+        if (p.step == stepNo) {  // a second contact this step: follows the solid it follows
+            if (p.solid == id) p.depth = std::max(p.depth, r.depth);
+            return;
+        }
+        const bool held = p.step + 1 == stepNo && p.solid == id && r.depth > p.depth - 0.001f;
+        p.steps = held ? p.steps + 1 : 1;
+        p.solid = id;
+        p.depth = r.depth;
+        p.step = stepNo;
+        if (p.steps >= kPinchSteps) {
+            pinchedCount += add(std::uint32_t(sl), id);
+            p.steps = 0;
+        }
+    };
+    for (auto& v : deep) {
+        for (const Rec& r : v) take(r);
+        v.clear();
+    }
+    for (const Rec& r : deepOverflow) take(r);
+    deepOverflow.clear();
+}
+
 void DebrisWorld::Impl::dropClearIgnores() {
+    const JPH::BodyInterface& nl = sys.GetBodyInterfaceNoLock();
     for (std::size_t i = 0; i < ignoring.size();) {
         const std::uint32_t sl = ignoring[i];
         Ignore& ig = ignore[sl];
         if (!piece[sl].IsInvalid()) {
             JPH::AABox pb = bounds(piece[sl]);
             pb.ExpandBy(JPH::Vec3::sReplicate(0.02f));
+            // Clear once their boxes are apart, or overlap by no more than a resting contact does.
+            auto inside = [&](JPH::BodyID sb) {
+                if (!pb.Overlaps(bounds(sb))) return false;
+                JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+                const JPH::TransformedShape ps = nl.GetTransformedShape(piece[sl]);
+                nl.GetTransformedShape(sb).CollideShape(ps.mShape.GetPtr(), ps.GetShapeScale(), ps.GetCenterOfMassTransform(),
+                                                         JPH::CollideShapeSettings(), JPH::RVec3::sZero(), hits);
+                for (const JPH::CollideShapeResult& r : hits.mHits)
+                    if (r.mPenetrationDepth > 0.03f) return true;
+                return false;
+            };
             for (int k = 0; k < ig.n;) {
                 const std::uint32_t id = ig.solid[std::size_t(k)];
-                if (id < solid.size() && !solid[id].body.IsInvalid() && pb.Overlaps(bounds(solid[id].body))) {
+                if (id < solid.size() && !solid[id].body.IsInvalid() && inside(solid[id].body)) {
                     ++k;
                 } else {
                     ig.solid[std::size_t(k)] = ig.solid[std::size_t(ig.n - 1)];
@@ -508,6 +691,9 @@ std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::
     bs.mRestitution = float(m->s.restitution);
     bs.mLinearDamping = 0.0f;  // Jolt's default 0.05 /s slows a fall by about 1 %; air drag on steel is far less
     bs.mMaxLinearVelocity = 150.0f;  // a fall from 1 km; Jolt's default is 500 m/s
+    // Boards and flanges are a few cm thick: at 120 steps a second a falling one would go through a floor
+    // (or into the ground) between steps. Jolt casts only those moving more than 3/4 of their thickness a step.
+    bs.mMotionQuality = JPH::EMotionQuality::LinearCast;
     bs.mLinearVelocity = toJ(velocity);
     bs.mAngularVelocity = toJ(angularVelocity);
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
@@ -536,6 +722,7 @@ std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::
     m->links[slot] = Impl::Links{};
     // Structure it appears inside of (it was part of the same joint) is passed through until it is clear.
     m->ignore[slot] = Impl::Ignore{};
+    if (slot < m->pinch.size()) m->pinch[slot] = Impl::Pinch{};
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings cs;
     m->sys.GetNarrowPhaseQuery().CollideShape(
@@ -592,7 +779,7 @@ std::uint32_t DebrisWorld::addCapsuleSolid(const Eigen::Vector3d& centre, double
                                             new JPH::CapsuleShapeSettings(float(halfHeight), float(radius)))
             .Create();
     if (made.HasError()) return kNone;
-    return m->addSolidShape(made.Get(), centre, Eigen::Quaterniond::Identity(), SolidKind::Structure);
+    return m->addSolidShape(made.Get(), centre, Eigen::Quaterniond::Identity(), SolidKind::Body);
 }
 
 void DebrisWorld::moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot) {
@@ -665,6 +852,8 @@ int DebrisWorld::advance(double dt) {
         m->sys.Update(float(m->h), 1, m->temp.get(), m->jobs.get());
         m->active.clear();
         m->sys.GetActiveBodies(JPH::EBodyType::RigidBody, m->active);
+        m->passSwept();
+        if (static const bool kicks = std::getenv("DC_DEBRIS_KICKS") != nullptr; kicks) m->reportKicks();
         for (const JPH::BodyID id : m->active) {
             const JPH::uint64 slot = nl.GetUserData(id);
             if (nl.GetMotionType(id) != JPH::EMotionType::Dynamic || slot >= m->cur.size()) continue;
@@ -710,8 +899,38 @@ const std::vector<SolidLoad>& DebrisWorld::solidLoads() const { return m->loads;
 double DebrisWorld::lastAdvanceSeconds() const { return m->lastSeconds; }
 double DebrisWorld::lastAdvanceMs() const { return m->lastMs; }
 
+std::string DebrisWorld::describeFar(double x, double y, double radius, int n) const {
+    const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();
+    std::vector<std::pair<double, std::uint32_t>> far;
+    double kg = 0;
+    for (std::uint32_t s = 0; s < m->piece.size(); ++s) {
+        if (m->piece[s].IsInvalid()) continue;
+        const JPH::RVec3 c = nl.GetCenterOfMassPosition(m->piece[s]);
+        const double d = std::hypot(double(c.GetX()) - x, double(c.GetY()) - y);
+        if (d <= radius) continue;
+        far.push_back({d, s});
+        kg += m->mass[s];
+    }
+    std::sort(far.begin(), far.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    char line[300];
+    std::snprintf(line, sizeof line, "%zu pieces beyond %.1f m, %.0f kg\n", far.size(), radius, kg);
+    std::string out = line;
+    for (std::size_t k = 0; k < far.size() && int(k) < n; ++k) {
+        const std::uint32_t s = far[k].second;
+        const JPH::RVec3 c = nl.GetCenterOfMassPosition(m->piece[s]);
+        const JPH::Vec3 h = nl.GetShape(m->piece[s])->GetLocalBounds().GetExtent();
+        std::snprintf(line, sizeof line, "piece %u at %.1f m: (%.2f %.2f %.2f) half (%.2f %.2f %.2f) %.0f kg\n", s,
+                      far[k].first, double(c.GetX()), double(c.GetY()), double(c.GetZ()), double(h.GetX()),
+                      double(h.GetY()), double(h.GetZ()), double(m->mass[s]));
+        out += line;
+    }
+    return out;
+}
+
 std::string DebrisWorld::describeAwake(int n) const {
-    std::string out = "wakes " + std::to_string(m->wakes) + ", widest " + std::to_string(m->widestWake) + " m\n";
+    std::string out = "wakes " + std::to_string(m->wakes) + ", widest " + std::to_string(m->widestWake) + " m; " +
+                      std::to_string(m->sweptCount) + " pieces swept by structure, " + std::to_string(m->pinchedCount) +
+                      " pinched, " + std::to_string(m->ignoring.size()) + " passing now\n";
     const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();
     // The fastest awake pieces first (speed of the point furthest from the centre, as Jolt judges sleep).
     std::vector<std::pair<float, std::uint32_t>> awake;

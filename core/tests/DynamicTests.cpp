@@ -84,6 +84,28 @@ TEST(dynamic_cantilever_settles_to_the_static_deflection) {
     std::printf("    stable step %.2g s\n", f.stableStep());
 }
 
+TEST(dynamic_deep_cantilever_settles_to_the_timoshenko_deflection) {
+    Model m;
+    m.selfWeight = false;
+    const Material st = makeSteel();
+    const auto mat = m.addMaterial(st);
+    Section s = makeSteelI(st, 1.0, 0.25, 0.25, 0.02);  // a solid 1 m x 0.25 m rectangle
+    s.Asy = s.Asz = 5.0 / 6.0 * s.A;
+    const auto sec = m.addSection(s);
+    const double L = 2.0, P = 1e6;
+    std::vector<std::uint32_t> ids;
+    for (int k = 0; k <= 4; ++k) ids.push_back(m.addNode({L * k / 4, 0, 0}, k == 0 ? kFixAll : 0));
+    for (int k = 0; k < 4; ++k) m.addMember(ids[k], ids[k + 1], sec, mat, MemberRole::Beam);
+    DynamicSettings ds;
+    ds.massDamping = 200;
+    DynamicFrame f(m, ds);
+    f.setNodeForce(ids.back(), {0, 0, -P});
+    f.advance(1.0);
+    const double bend = P * L * L * L / (3 * st.E * s.Iz), shear = P * L / (st.G * s.Asy);
+    CHECK_REL(f.displacement(ids.back()).z(), -(bend + shear), 5e-3);
+    CHECK(f.kineticEnergy() < 1e-6);
+}
+
 TEST(dynamic_added_mass_weighs_and_slows) {
     // Debris resting on the tip as added mass: the same deflection as its weight as a force, and a blow on the
     // tip moves node and debris together.
@@ -487,6 +509,71 @@ TEST(a_concrete_hinge_softens_but_holds_until_its_bars_break) {
     // (a little below: the sagging cantilever carries some axial force)
     CHECK_REL(softMoment, c.residualMoment * s.Mz, 2e-2);
     std::printf("    softened to %.0f kN m (Mp %.0f), let go at %.3f rad\n", softMoment / 1e3, s.Mz / 1e3, letGoAt);
+}
+
+TEST(a_pinned_beam_settles_as_simply_supported) {
+    Model m;
+    m.selfWeight = false;
+    const Material st = makeSteel();
+    const auto mat = m.addMaterial(st);
+    const Section s = makeSteelI(st, 0.5, 0.25, 0.010, 0.016);
+    const auto sec = m.addSection(s);
+    const double L = 10.0, w = 20e3;
+    const auto a = m.addNode({0, 0, 0}, kFixAll), mid = m.addNode({L / 2, 0, 0}), b = m.addNode({L, 0, 0}, kFixAll);
+    m.members.reserve(2);
+    m.addMember(a, mid, sec, mat, MemberRole::Beam);
+    m.addMember(mid, b, sec, mat, MemberRole::Beam);
+    m.members[0].pinned = 1;
+    m.members[1].pinned = 2;
+    for (Member& mem : m.members) mem.lineLoad = {0, 0, -w};
+    DynamicSettings ds;
+    ds.massDamping = 20;
+    DynamicFrame f(m, ds);
+    for (int k = 0; k < 200000 && !f.atRest(); ++k) f.step(f.stableStep());
+    CHECK(f.atRest());
+    const double expect = 5 * w * L * L * L * L / (384 * st.E * s.Iz);
+    CHECK_REL(-(f.position(mid).z()), expect, 1e-2);
+    CHECK(std::abs(f.member(0).mz[0]) < 1e-3 * w * L * L && std::abs(f.member(0).my[0]) < 1e-3 * w * L * L);
+    std::printf("    midspan %.2f mm (5wL^4/384EI %.2f mm)\n", -f.position(mid).z() * 1e3, expect * 1e3);
+}
+
+TEST(a_masonry_pier_holds_below_its_rocking_moment_and_topples_above) {
+    // A 3 m brick pier, 1.5 m long and 0.3 m thick, carrying 300 kN, pushed sideways along its length at the
+    // top: it holds at 0.8 times the force that rocks it (H h = P d/2 (1 - P/Nc)) and turns over at 1.2 times.
+    const Material brick = makeMasonry();
+    const Section s = makeMasonryRect(brick, 1.5, 0.3);
+    const double h = 3.0, P = 300e3;
+    const double rockH = P * 0.75 * (1 - P / s.Nc) / h;
+    for (const double share : {0.8, 1.2}) {
+        Model m;
+        m.selfWeight = false;
+        const auto mat = m.addMaterial(brick);
+        const auto sec = m.addSection(s);
+        const auto base = m.addNode({0, 0, 0}, kFixAll), top = m.addNode({0, 0, h});
+        m.addMember(base, top, sec, mat, MemberRole::Wall, Eigen::Vector3d::UnitY());
+        DynamicSettings ds;
+        ds.massDamping = 30;
+        DynamicFrame f(m, ds);
+        // Loaded over 3 s, slowly enough not to overshoot.
+        bool released = false;
+        double rot = 0, t = 0;
+        for (int k = 0; k < 400000 && !released && !(t > 3 && f.atRest()); ++k) {
+            const double ramp = std::min(t / 3.0, 1.0);
+            f.setNodeForce(top, {0, ramp * share * rockH, -ramp * P});
+            t += f.stableStep();
+            f.step(f.stableStep());
+            released = f.member(0).released[0] || f.member(0).released[1];
+            rot = std::max(rot, std::hypot(f.member(0).hinge[0].y, f.member(0).hinge[0].z));
+        }
+        if (share < 1) {
+            CHECK(!released);
+            CHECK(rot < 1e-3);
+        } else {
+            CHECK(released);
+        }
+        std::printf("    %.1f x the rocking force (%.0f kN): %s, hinge %.4f rad\n", share, rockH / 1e3,
+                    released ? "turned over" : "holds", rot);
+    }
 }
 
 TEST(a_node_left_without_members_carries_nothing) {

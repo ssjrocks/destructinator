@@ -44,6 +44,7 @@ public:
     void AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
                   const FVector& SpinRadS = FVector::ZeroVector);
     FString DescribeAwake(int32 N) const;  // up to N awake pieces, one per line (diagnostics)
+    FString DescribeFar(const FVector& Centre, double RadiusM, int32 N) const;  // pieces far from Centre (cm)
     void Clear();  // removes every piece
 
     // Boxes the debris lands on and is pushed by: World as for AddPiece. INDEX_NONE when full. An owner gets

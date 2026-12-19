@@ -29,7 +29,7 @@ realistic yet. Design: [DESIGN.md](DESIGN.md) section 3.
   until it settles. 4x4 bays, 10 storeys: 0.75 m ground columns with about 4 % bars, 0.60 x 0.45 m beams,
   0.2 m slabs, 1988 t of frame.
 
-## Checked against textbook results (`core/tests/StructureTests.cpp`, 16 tests, all passing)
+## Checked against textbook results (`core/tests/StructureTests.cpp`, all passing)
 
 Cantilever tip deflection and rotation on both axes (PL³/3EI, PL²/2EI), a cantilever rotated in plan,
 axial shortening (PL/EA), torsion (TL/GJ), fixed-fixed and simply supported beams under uniform load
@@ -122,7 +122,7 @@ weight or mass).
 **At rest.** When every node has been slower than 5 mm/s for a second, the frame stops stepping until
 something changes it (a force, a cut, a release).
 
-Checked (`DynamicTests.cpp`, 19 tests): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
+Checked (`DynamicTests.cpp`, 22 tests, the masonry and Timoshenko ones above among them): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
 0.3018 L vs 0.30174 L); first natural frequency of a cantilever (5.896 Hz vs 5.916 Hz Euler-Bernoulli); a
 large rigid rotation gives no force; elastic below 8 Mp/L (PL³/192EI); a three-hinge mechanism runs away
 when the beam can't develop axial tension; with ends held, the beam carries 1.5x its plastic collapse load in
@@ -171,6 +171,66 @@ rad, more than the 0.1 rad their bars take. Steel results didn't change with any
 Before slab contact was capped at punching shear, beam ends landing on the floor below hit like steel on
 steel (tens of MN against columns good for 10 MN), the neighbouring columns buckled and the collapse
 spread through most of the building. Real slabs punch through first.
+
+### Brick walk-up: masonry and timber
+
+`designWalkup` (`WalkupDesigner.h`) designs a New York brick walk-up of about 1900 on a 25 x 60 ft lot: five
+storeys (12 ft at the ground, 10 ft 6 in above), load-bearing brick walls with three windows a storey in the
+front and rear, and timber joists spanning the 7.6 m between the party walls. Wall thicknesses follow the 1901
+Building Code of the City of New York (section 31), the joists its safe-load rule for yellow pine (section 59)
+under its dwelling floor load (section 130): 3 x 14 in joists, four to each 1.5 m of wall, safe for 3430 lb
+each against 3023 lb of load. 480 members, 759 t; under everyday load the most used member is at 0.32
+(`designed_walkup_stands_within_the_1901_code`).
+
+The walls are an *equivalent frame*, the usual way of analysing masonry buildings: the front and rear walls as
+piers between the windows and spandrels over them, the party walls (no windows) as upright strips tied at
+every floor by a band. Each member stands for its share of the brickwork and its mass, so strips and bands
+together are the whole wall.
+
+- **Brick in lime mortar** (`makeMasonry`): ASCE 41-17 chapter 11's default strength for solid-unit masonry,
+  expected value f'm 5.4 MPa; E = 550 f'm, G = 0.4 E, 1920 kg/m³. Flexural tension 0.1 MPa across the bed
+  joints and 0.4 MPa along them (EN 1996-1-1 table 3.5).
+- **Rocking.** Under compression a pier or strip rocks on its toe: its moment capacity is the axial load times
+  half its depth (as thin as the wall is the other way), it keeps that moment as it tilts, and past 0.05 rad it
+  is falling. Checked: 0.8 x the rocking force holds, 1.2 x turns it over.
+- **Bed-joint sliding** (Mohr-Coulomb, EN 1996-1-1 3.6.2): 0.1 MPa plus 0.4 times the compression across the
+  joint. A band lies along the bed joints, so the compression that resists its shear is the upright wall's at
+  its ends, not the band's own axial force (none). Before, a two-strip cut sheared every band at once (134-148
+  kN against 139 kN) and the whole building came down.
+- **Timber** (`makeTimber`): longleaf pine, the code's "yellow pine", from the USDA Wood Handbook for clear wood,
+  kept at 0.9 of its stiffness and 0.4 of its strength for knots and grain (our estimate inside the range of
+  grading rules): E 12.3 GPa, 40 MPa bending, 30 MPa compression, 2.5 MPa shear. A joist member carries a
+  group of joists, drawn (and broken into debris) one by one.
+- **Pinned ends.** Joists sit in pockets in the wall, and anchors tie them in at the wall end only: no moment
+  at a pinned end, in both solvers. A pinned end on a node left with only that member (not a support) loses its
+  pin and takes the rotation the member's own bending gives it, without a jump. Twist at pinned ends is the
+  exact swing-twist angle. Before, the old twist formula mixed in swing, torsion grew at a pinned end whose
+  free node turned, and it pushed a joist's mid node up 40 s into a collapse.
+- **Shear deformation** (Timoshenko) for sections with shear areas, in both solvers: walls are deep and short.
+  Checked: a 2 m cantilever 1 m deep deflects PL³/3EI + PL/(G As) to 1e-9 static, 5e-3 dynamic.
+- **Slab contact crushes.** Past the punching cap a slab's contact gives way plastically: the extra overlap is
+  crushed, not stored, so a piece is not pushed back out of the slab as it leaves. A 1356 kg band piece was
+  thrown at 21 m/s that way.
+- **A node's contact size follows its live members.** It shrinks to the largest section still on it: a node
+  that kept a failed wall strip's 0.76 m radius held a joist end deep in a floor and threw it at 30 m/s.
+
+Cuts in the ground storey, 60 s each (`dc_collapse 60 WALL FIRST walkup width=N`: N members of the wall from
+the FIRST, loose pieces detached as in the game), worst speed after the first 0.5 s:
+
+| Cut | At rest after | Slabs left of 130 | Worst speed |
+|---|---|---|---|
+| front wall, pier 1 | 7.5 s | 130 | 0 |
+| left party wall, 2 strips from 6 | 7.5 s | 130 | 0 |
+| left party wall, 4 strips from 5 | 8.5 s | 130 | 0 |
+| left party wall, 6 strips from 3 | 33.5 s | 23 | 17.1 m/s |
+| left party wall, all 12 | not in 60 s (one node moving) | 34 | 15.7 m/s |
+| front wall, piers 1-2 | 9.0 s | 130 | 0 |
+| front wall, piers 0-3 | 23.5 s | 120 | 14.2 m/s |
+| right party wall, all 12 | not in 60 s (two nodes moving) | 28 | 15.7 m/s |
+
+Nothing goes above the 16.5 m roof in any of them, and free fall from the roof is 18 m/s. Small cuts arch over:
+the wall above a cut pier or a few strips carries itself across the gap. Longer cuts bring down the floors
+on that side, and the walls left standing stand.
 
 ### Threads
 

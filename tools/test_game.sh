@@ -4,7 +4,9 @@
 # Headless game test (no rendering, no GPU): runs tools/scripts/tools.txt in the game with -nullrhi and
 # checks by effect, from the log, that each tool did what it should and the frame settled afterwards; then
 # tools/scripts/push_debris.txt, that the player's capsule pushes a debris pile; then tools/scripts/concrete.txt,
-# that the concrete tower loses only the bays round a cut column and comes to rest.
+# that the concrete tower loses only the bays round a cut column and comes to rest; then tools/scripts/walkup.txt,
+# that the brick walk-up arches over a cut pier, and after a long cut in a party wall loses the floors on that
+# side, keeps the rest of its walls, throws nothing far and comes to rest.
 # Exit 0 if every check passes. Log: build/logs/game.log. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -55,5 +57,24 @@ check2() {  # check2 DESCRIPTION CONDITION DETAIL
 check2 "nothing is thrown above its roof"       "$(echo "$high" | awk '$1 > 41 {f=1} END {print 1 - f}')" "highest: $(echo $high)"
 check2 "the rest of its frame stands"           "$(echo "$high" | tail -1 | awk '{print ($1 >= 39.9)}')" "highest: $(echo $high)"
 check2 "only the bays round the column fall"    "$([ "${pieces:-0}" -gt 100 ] && [ "${pieces:-0}" -lt 320 ] && echo 1 || echo 0)" "$pieces debris pieces"
+errors
+
+"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/walkup.txt" || { echo "test_game: the walk-up run failed" >&2; exit 1; }
+expect "walk-up script ran to the end"         'DcScript: quit'
+# Building 3 is the five-storey brick walk-up (16.5 m). One "building 3:" line per debrisinfo: before the cuts,
+# after the pier cut has settled, 1 s and 5 s into the big cut, and at rest.
+w3=$(grep -oE 'building 3: .*highest [0-9.]+ m, [0-9.]+ t' "$log" | sed -E 's/.*fastest node ([0-9.]+) m\/s, highest ([0-9.]+) m.*/\1 \2/')
+counts=$(grep -oE 'DcScript: [0-9]+ debris pieces' "$log" | grep -oE '[0-9]+')
+rests=$(grep -c 'DcScript: all buildings at rest' "$log")
+far=$(grep -oE '[0-9]+ pieces beyond 30.0 m' "$log" | tail -1 | grep -oE '^[0-9]+')
+others=$(grep -oE 'building [012]: .* [0-9.]+ t of debris' "$log" | tail -3 | sed -E 's/.* ([0-9.]+) t of debris/\1/')
+check2 "the pier cut and the big cut both come to rest" "$([ "$rests" -ge 2 ] && echo 1 || echo 0)" "$rests rests"
+check2 "the wall arches over the cut pier"      "$(echo "$counts" | sed -n 2p | awk '{print ($1 <= 30)}')" "debris after the pier cut: $(echo $counts | cut -d' ' -f2)"
+check2 "nothing is thrown above its roof"       "$(echo "$w3" | awk '$2 > 17.5 {f=1} END {print 1 - f}')" "highest: $(echo "$w3" | awk '{print $2}' | tr '\n' ' ')"
+check2 "the rest of its walls stand"            "$(echo "$w3" | tail -1 | awk '{print ($2 >= 16.4)}')" "highest: $(echo "$w3" | tail -1)"
+check2 "the floors on the cut side come down"   "$(echo "$counts" | tail -1 | awk '{print ($1 >= 1200 && $1 <= 3000)}')" "$(echo $counts | awk '{print $NF}') debris pieces"
+check2 "debris lands near the building"         "$(echo "${far:-999} $(echo $counts | awk '{print $NF}')" | awk '{print ($1 <= 0.01 * $2)}')" "${far:-?} pieces beyond 30 m"
+check2 "no debris rests on the other buildings" "$(echo "$others" | awk '$1 > 0.5 {f=1} END {print 1 - f}')" "t of debris on buildings 0-2: $(echo $others)"
+grep -oE 'DcBench walkup_rubble: .*structure ms p50 [0-9.]+ p99 [0-9.]+' "$log" | sed 's/^/info /'
 errors
 exit $fail

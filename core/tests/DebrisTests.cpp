@@ -98,6 +98,67 @@ TEST(debris_pushed_by_moving_solid) {
     CHECK(w.pose(s).p.x() > 1.1);  // shoved ahead of the wall's face (at x = 1.0), not passed through
 }
 
+namespace {
+
+// Lowers a slab from z0 to z1 at `speed` over a piece lying on the ground, then holds it there for a second.
+// Returns the piece's fastest speed between frames.
+double lowerSlabOver(DebrisWorld& w, std::uint32_t piece, double z0, double z1, double speed) {
+    const std::uint32_t slab = w.addSolid(Vector3d(0, 0, z0), Quaterniond::Identity(), Vector3d(2, 2, 0.1));
+    const double frame = 1.0 / 60.0;
+    const int frames = int(std::ceil((z0 - z1) / speed / frame));
+    double fastest = 0;
+    Vector3d last = w.pose(piece).p.cast<double>();
+    for (int i = 1; i <= frames + 60; ++i) {
+        w.moveSolid(slab, Vector3d(0, 0, std::max(z1, z0 - speed * frame * i)), Quaterniond::Identity());
+        w.advance(frame);
+        const Vector3d p = w.pose(piece).p.cast<double>();
+        fastest = std::max(fastest, (p - last).norm() / frame);
+        last = p;
+    }
+    return fastest;
+}
+
+}  // namespace
+
+TEST(debris_under_a_falling_floor_is_passed_through_not_thrown) {
+    // A floor coming down at 10 m/s onto a piece on the ground (down to 0.1 m, through the piece's 0.3 m) can't
+    // be held back by it: it passes through, and the piece is left where it lay.
+    DebrisWorld w(settings());
+    ground(w);
+    const std::uint32_t s = w.addPiece(Vector3d(0, 0, 0.15), Quaterniond::Identity(), kPieceHalf, 100);
+    run(w, 1.0);
+    const double fastest = lowerSlabOver(w, s, 3.0, 0.1, 10.0);
+    CHECK(fastest < 1.0);
+    CHECK_NEAR(w.pose(s).p.z(), 0.15, 0.02);
+}
+
+TEST(debris_pinched_by_a_slow_floor_is_let_through_not_thrown) {
+    // At 1 m/s the floor pushes the piece, until it pins it against the ground: then it passes through it.
+    DebrisWorld w(settings());
+    ground(w);
+    const std::uint32_t s = w.addPiece(Vector3d(0, 0, 0.15), Quaterniond::Identity(), kPieceHalf, 100);
+    run(w, 1.0);
+    const double fastest = lowerSlabOver(w, s, 0.5, 0.1, 1.0);
+    CHECK(fastest < 3.0);
+    CHECK_NEAR(w.pose(s).p.z(), 0.15, 0.05);
+}
+
+TEST(debris_rides_on_a_falling_floor) {
+    // A floor falling at 5 m/s carries what lies on it down with it (the piece falls after it), and the piece
+    // rests on it where it stops.
+    DebrisWorld w(settings());
+    ground(w);
+    const std::uint32_t slab = w.addSolid(Vector3d(0, 0, 3), Quaterniond::Identity(), Vector3d(2, 2, 0.1));
+    const std::uint32_t s = w.addPiece(Vector3d(0, 0, 3.25), Quaterniond::Identity(), kPieceHalf, 100);
+    run(w, 1.0);
+    for (int i = 1; i <= 24; ++i) {  // 2 m down at 5 m/s
+        w.moveSolid(slab, Vector3d(0, 0, std::max(1.0, 3.0 - 5.0 / 60.0 * i)), Quaterniond::Identity());
+        w.advance(1.0 / 60.0);
+    }
+    run(w, 2.0);
+    CHECK_NEAR(w.pose(s).p.z(), 1.25, 0.02);
+}
+
 TEST(debris_falls_when_its_support_goes) {
     DebrisWorld w(settings());
     ground(w);

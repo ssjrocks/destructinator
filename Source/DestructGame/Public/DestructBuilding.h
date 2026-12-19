@@ -17,6 +17,7 @@ namespace dc::structure {
 class DynamicFrame;
 struct DynamicEvent;
 struct Tower;
+struct Walkup;
 }  // namespace dc::structure
 
 UENUM(BlueprintType)
@@ -27,6 +28,7 @@ UENUM(BlueprintType)
 enum class EDestructSystem : uint8 {
     SteelFrame,     // box columns and I-beams, composite slabs (1930s-1980s office towers)
     ConcreteFrame,  // reinforced-concrete columns and beams cast with the slabs (modern mid-rise)
+    BrickWalkup,    // load-bearing brick walls and timber joist floors (New York walk-ups of about 1900)
 };
 
 UCLASS()
@@ -36,7 +38,8 @@ class DESTRUCTGAME_API ADestructBuilding : public AActor {
 public:
     ADestructBuilding();
 
-    // The tower to design (DestructCore's moment-frame designers).
+    // The building to design (DestructCore's designers). A walk-up is a 25 x 60 ft lot of Floors storeys: the
+    // bays, span and storey height are for the towers.
     UPROPERTY(EditAnywhere, Category = "Building")
     EDestructSystem System = EDestructSystem::SteelFrame;
     UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 1, ClampMax = 20))
@@ -71,12 +74,14 @@ public:
     double MemberRemaining(int32 Member) const;
     double MemberArea(int32 Member) const;
     double MemberDepth(int32 Member) const;  // m
+    double MemberWidth(int32 Member) const;  // m
     EDestructMaterial MemberMaterial(int32 Member) const;
     // Take section away (tools); at zero the member is gone.
     void SetMemberRemaining(int32 Member, double Remaining);
     // A blow at a world location (N s, Unreal axes) on the nearest node.
     void ApplyImpulse(const FVector& WorldLocation, const FVector& Impulse);
-    // Column (i, j) of storey s (0 = ground storey), or INDEX_NONE.
+    // Column (i, j) of storey s (0 = ground storey), or INDEX_NONE. In a walk-up: wall i (0 front, 1 right, 2 rear,
+    // 3 left), pier or strip j.
     int32 Column(int32 I, int32 J, int32 Storey) const;
     FVector MemberCentre(int32 Member) const;  // world, cm
     // Inspect text: what the member is and what it's carrying.
@@ -107,23 +112,27 @@ private:
     void Design();
     void CreateInstances();
     void SyncInstances(bool bAll);
-    void MemberTransforms(int32 Member, TArray<FTransform, TInlineAllocator<3>>& Out) const;
+    void MemberTransforms(int32 Member, TArray<FTransform, TInlineAllocator<4>>& Out) const;
+    // The member's drawn ends (component space, cm): an upright piece of wall stops at the bands across it.
+    void DrawnEnds(int32 Member, FVector& A, FVector& B) const;
     bool SlabTransform(int32 Panel, FTransform& Out) const;
     void BreakSlab(int32 Panel);
     FVector NodeLocal(uint32 Node) const;  // component space, cm
     FVector NodeVelocity(uint32 Node) const;  // component space, cm/s
     void UpdateColours();
     void SpawnMemberDebris(int32 Member, const dc::structure::DynamicEvent& Ev);
-    void SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, bool bConcrete,
+    void SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, EDestructMaterial Material,
                      const FVector& Spin = FVector::ZeroVector);
+    int32 LevelOf(double Z) const;  // floor level at height Z (m): 0 the ground
 
     // Shared pointers: they destroy the solver with its full type known, wherever the last one goes.
-    TSharedPtr<dc::structure::Tower> Tower;
+    TSharedPtr<dc::structure::Tower> Tower;          // one of these two
+    TSharedPtr<dc::structure::Walkup> WalkupDesign;
     TSharedPtr<dc::structure::DynamicFrame> Frame;
     FVector Centre = FVector::ZeroVector;  // core coordinates of the building's centre, m
 
     TArray<int32> MemberFirst;     // first instance of each member
-    TArray<uint8> MemberCount;     // its instance count (I: 3 plates, box and rectangle: 1)
+    TArray<uint8> MemberCount;     // its instance count (I: 3 plates, box and rectangle: 1, joists: one each)
     TArray<int32> InstanceMember;  // instance -> member
     TArray<FVector3f> SyncedEnds;  // per member, both ends' positions at the last instance update
     TArray<uint8> MemberHidden;
@@ -131,6 +140,8 @@ private:
     // Per model node: the widest column there, m (0 without one). A beam's concrete or steel inside that width
     // belongs to the column, and a slab breaks at the column's faces: debris is cut to the clear size.
     TArray<float> JointWidth;
+    // Per model node: the deepest band of wall lying across it, m. Upright wall is drawn between the bands.
+    TArray<float> BandDepth;
     TArray<FVector3f> SlabSynced;  // slab centre at the last instance update
     bool bShowUtilisation = false;
     bool bColoursDirty = true;

@@ -5,6 +5,7 @@
 
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
+#include "Structure/WalkupDesigner.h"
 
 #include <cmath>
 #include <cstdio>
@@ -84,6 +85,29 @@ TEST(cantilever_tip_load_strong_axis) {
     }
 }
 
+TEST(deep_cantilever_deflects_in_shear_too) {
+    // Timoshenko: a 2 m cantilever 1 m deep deflects PL^3/3EI + PL/(G As), the shear part a fifth of the
+    // bending part, whatever the number of elements.
+    for (int n : {1, 4}) {
+        Beam b;
+        b.m.selfWeight = false;
+        b.steel = makeSteel();
+        b.mat = b.m.addMaterial(b.steel);
+        b.s = makeSteelI(b.steel, 1.0, 0.25, 0.25, 0.02);  // a solid 1 m x 0.25 m rectangle
+        b.s.Asy = b.s.Asz = 5.0 / 6.0 * b.s.A;
+        b.sec = b.m.addSection(b.s);
+        const double L = 2.0, P = 1e6;
+        auto ids = run(b, {0, 0, 0}, {L, 0, 0}, n, kFixAll, 0);
+        b.m.loads.push_back({ids.back(), {0, 0, -P}, {0, 0, 0}});
+        const SolveResult r = solveStatic(b.m);
+        CHECK(r.ok);
+        const double bend = P * L * L * L / (3 * b.steel.E * b.s.Iz), shear = P * L / (b.steel.G * b.s.Asy);
+        CHECK_REL(r.displacement(ids.back()).z(), -(bend + shear), 1e-9);
+        CHECK(shear > 0.15 * bend);
+        CHECK_REL(r.members[0].maxMz, P * L, 1e-9);  // shear deformation doesn't change the moments here
+    }
+}
+
 TEST(cantilever_tip_load_weak_axis) {
     Beam b = beamSetup();
     const double L = 3.0, P = 2e3;
@@ -155,6 +179,51 @@ TEST(simply_supported_beam_uniform_load) {
     for (const MemberResult& mr : r.members) mMax = std::max(mMax, mr.maxMz);
     CHECK_REL(mMax, w * L * L / 8, 1e-9);
     CHECK_REL(r.members[0].end0[1], w * L / 2, 1e-9);  // support reaction
+}
+
+TEST(pinned_ends_carry_no_moment) {
+    // Pins at both ends of a run between fixed supports make it simply supported; a pin at one end, a propped
+    // cantilever (fixed-end moment wL^2/8).
+    const double L = 10.0, w = 20e3;
+    {
+        Beam b = beamSetup();
+        auto ids = run(b, {0, 0, 0}, {L, 0, 0}, 2, kFixAll, kFixAll);
+        b.m.members[0].pinned = 1;
+        b.m.members[1].pinned = 2;
+        for (Member& mem : b.m.members) mem.lineLoad = {0, 0, -w};
+        const SolveResult r = solveStatic(b.m);
+        CHECK(r.ok);
+        const double EI = b.steel.E * b.s.Iz;
+        CHECK_REL(r.displacement(ids[1]).z(), -5 * w * L * L * L * L / (384 * EI), 1e-9);
+        CHECK(std::abs(r.members[0].end0[5]) < 1e-6 * w * L * L && std::abs(r.members[1].end1[5]) < 1e-6 * w * L * L);
+        CHECK_REL(std::abs(r.members[0].end1[5]), w * L * L / 8, 1e-9);  // midspan
+        CHECK_REL(r.members[0].end0[2] == 0 ? r.members[0].end0[1] : std::hypot(r.members[0].end0[1], r.members[0].end0[2]),
+                  w * L / 2, 1e-9);
+    }
+    {
+        Beam b = beamSetup();
+        run(b, {0, 0, 0}, {L, 0, 0}, 2, kFixAll, kFixAll);
+        b.m.members[1].pinned = 2;
+        for (Member& mem : b.m.members) mem.lineLoad = {0, 0, -w};
+        const SolveResult r = solveStatic(b.m);
+        CHECK(r.ok);
+        CHECK_REL(std::abs(r.members[0].end0[5]), w * L * L / 8, 1e-9);
+        CHECK(std::abs(r.members[1].end1[5]) < 1e-6 * w * L * L);
+    }
+}
+
+TEST(a_masonry_pier_rocks_at_its_toe) {
+    // Moment capacity of a no-tension pier under compression C: C d/2 (1 - C/Nc), most at half the squash load.
+    const Material brick = makeMasonry();
+    const Section s = makeMasonryRect(brick, 1.5, 0.3);
+    const double Nc = s.Nc, d = 1.5;
+    CHECK_REL(s.Nc, 5.4e6 * 0.45, 1e-12);
+    CHECK_REL(momentCapacity(s.Mz, s.Mbz, s.Nbz, s.Nc, s.Nt, -0.1 * Nc, s.rockZ), 0.1 * Nc * d / 2 * 0.9, 1e-12);
+    CHECK_REL(momentCapacity(s.Mz, s.Mbz, s.Nbz, s.Nc, s.Nt, -0.5 * Nc, s.rockZ), Nc * d / 8, 1e-12);
+    CHECK(momentCapacity(s.Mz, s.Mbz, s.Nbz, s.Nc, s.Nt, -Nc, s.rockZ) == s.Mz);  // crushed: only the bond
+    // Bed joints slide at 0.1 MPa plus 0.4 times the compression.
+    CHECK_REL(shearCapacity(s.Vy, s.Vcy, s.A, -300e3, s.shearFriction), 0.1e6 * 0.45 + 0.4 * 300e3, 1e-12);
+    CHECK_REL(shearCapacity(s.Vy, s.Vcy, s.A, 10e3, s.shearFriction), 0.1e6 * 0.45, 1e-12);
 }
 
 TEST(slender_column_buckles_before_squashing) {
@@ -253,6 +322,40 @@ TEST(designed_concrete_tower_stands_with_room_to_spare) {
     CHECK(beam.depth >= spec.span / 18 && beam.depth <= spec.span / 12);
     std::printf("    10-storey concrete tower: column %.2f m, beam %.2f x %.2f m, max utilisation %.2f\n", col.depth,
                 beam.depth, beam.width, uMax);
+}
+
+TEST(designed_walkup_stands_within_the_1901_code) {
+    // A five-storey walk-up on a 25 x 60 ft lot: 16 in walls in the ground storey and 12 in above (it is over
+    // 50 ft to the parapet), joists sized by the 1901 rule, brickwork under the code's 8 tons/ft^2 for lime
+    // mortar, and every member within its capacity.
+    const WalkupSpec spec;
+    const Walkup w = designWalkup(spec);
+    CHECK_REL(w.thickness[0], 16 * 0.0254, 1e-12);
+    CHECK_REL(w.thickness[1], 12 * 0.0254, 1e-12);
+    CHECK(w.joistSafeLoad >= w.joistLoad);
+    const SolveResult r = solveStatic(w.model);
+    CHECK(r.ok);
+    double base = 0, stress = 0;
+    for (int side = 0; side < 4; ++side)
+        for (int k = 0; k < w.wallCount(side); ++k) {
+            const std::uint32_t id = w.wall(side, k, 0);
+            const MemberResult& mr = r.members[id];
+            const double n = std::abs(mr.end0[0]);
+            base += mr.end0[0];
+            stress = std::max(stress, n / w.model.sections[w.model.members[id].section].A);
+        }
+    CHECK_REL(base, totalGravityLoad(w.model), 1e-8);
+    CHECK(stress < 8 * 2000 * 4.448222 / (0.3048 * 0.3048));  // 8 short tons per square foot
+    double uMax = 0;
+    std::uint32_t worst = 0;
+    for (std::uint32_t i = 0; i < r.members.size(); ++i)
+        if (r.members[i].utilisation > uMax) uMax = r.members[i].utilisation, worst = i;
+    CHECK(uMax < 1.0);
+    std::printf("    walk-up: %zu members, %.0f t, joists %.0f x %.0f in x %d per strip (safe %.0f lb, load %.0f lb), "
+                "wall stress %.2f MPa, max utilisation %.2f (member %u, role %d)\n",
+                w.model.members.size(), totalGravityLoad(w.model) / 9.81 / 1000, w.joistWidth / 0.0254,
+                w.joistDepth / 0.0254, w.joistsPerStrip, w.joistSafeLoad, w.joistLoad, stress / 1e6, uMax, worst,
+                int(w.model.members[worst].role));
 }
 
 TEST(removed_column_load_moves_to_its_neighbours) {

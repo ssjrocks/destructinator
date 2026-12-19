@@ -328,7 +328,8 @@ void ADestructCharacter::PlaceCharge() {
             }
     }
     Charges.Add({B, TargetMember, Mesh});
-    const double Need = C4ToCut(B->MemberMaterial(TargetMember), B->MemberArea(TargetMember), B->MemberDepth(TargetMember));
+    const double Need = C4ToCut(B->MemberMaterial(TargetMember), B->MemberArea(TargetMember), B->MemberDepth(TargetMember),
+                                B->MemberWidth(TargetMember));
     double OnThis = 0;
     for (const FCharge& Ch : Charges)
         if (Ch.Building == TargetBuilding && Ch.Member == TargetMember) OnThis += kC4BlockKg;
@@ -351,7 +352,7 @@ void ADestructCharacter::Detonate() {
         ADestructBuilding* B = Key.Key;
         const int32 M = Key.Value;
         if (B->IsMemberGone(M)) continue;
-        const double Need = C4ToCut(B->MemberMaterial(M), B->MemberArea(M), B->MemberDepth(M));
+        const double Need = C4ToCut(B->MemberMaterial(M), B->MemberArea(M), B->MemberDepth(M), B->MemberWidth(M));
         const double Left = B->MemberRemaining(M) - Mass / Need;
         B->SetMemberRemaining(M, Left);
         if (Left <= 0) ++Cut;

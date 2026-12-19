@@ -25,6 +25,6 @@ const FDestructToolSpec& DestructToolSpec(EDestructTool Tool);
 // One M112 block of C4 (1.25 lb).
 constexpr double kC4BlockKg = 0.57;
 
-// C4 (kg) that cuts a member of this material, section area (m^2) and depth (m) right through when
+// C4 (kg) that cuts a member of this material, section area (m^2), depth and width (m) right through when
 // placed against it.
-double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM);
+double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM, double WidthM = 0.0);

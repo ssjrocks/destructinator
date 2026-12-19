@@ -142,6 +142,11 @@ public:
     double nodeMass(std::uint32_t node) const { return m_[node]; }
     double nodeAddedMass(std::uint32_t node) const { return addedMass_[node]; }
     bool nodeSupported(std::uint32_t node) const { return supported_[node] != 0; }
+    // Diagnostics: the node's contact radius, and the force floor panels put on it this step.
+    double nodeRadius(std::uint32_t node) const { return radius_[node]; }
+    Eigen::Vector3d panelContactForce(std::uint32_t node) const {
+        return node < fcontact_.size() ? fcontact_[node] : Eigen::Vector3d::Zero();
+    }
     double kineticEnergy() const;
     double totalMass() const;
 
@@ -188,6 +193,12 @@ private:
         double softRot = 0, softMoment = 1;                          // hinge softening (material)
         double Nby = 0, Mby = 0, Nbz = 0, Mbz = 0;                   // interaction balance points (concrete)
         double Vcy = 0, Vcz = 0, A = 0;                              // concrete's shear share, area (concrete)
+        double rockY = 0, rockZ = 0, friction = 0;                   // masonry: rocking levers, joint friction
+        std::uint8_t pinned = 0;                                     // Member::pinned
+        // Masonry, by how it lies in the wall: 1 upright (a pier: its bed joints cross its axis and carry its
+        // load), 2 lying (a band: the shear it carries runs along the bed joints of the wall around it).
+        std::uint8_t bed = 0;
+        double phiY = 0, phiZ = 0;                                   // shear deformation (Timoshenko) per plane
         Eigen::Vector3d wDist = Eigen::Vector3d::Zero();  // distributed gravity load, global N/m
         double prevDef[7] = {0, 0, 0, 0, 0, 0, 0};       // deformations last step (for damping)
         bool hasPrev = false;
@@ -211,6 +222,12 @@ private:
     };
 
     void setElementProperties(std::size_t i);
+    // The member's current axes (x along it), from its ends' frames t1, t2 and its direction e1.
+    Eigen::Matrix3d elementAxes(const Element& e, const Eigen::Matrix3d& t1, const Eigen::Matrix3d& t2,
+                                const Eigen::Vector3d& e1) const;
+    // A pinned end left alone on its node becomes a plain free end: the node is turned to where the pin had
+    // the end (no moment there), so nothing jumps.
+    void unpinEnd(std::uint32_t i, int end);
     void elementForces(std::size_t e, double dt);
     void applyPending();
     void findPanelContacts(double dt);
@@ -239,6 +256,10 @@ private:
     std::vector<double> addedMass_, massWake_;  // per node: mass resting on it, and what the frame last moved with
     std::vector<Eigen::Quaterniond> q_;
     std::vector<double> m_, J_, physicalJ_, radius_;
+    // Per node, the compression across the bed joints of the upright masonry there (Pa, last step), and whether
+    // any band needs it.
+    std::vector<double> bedStress_;
+    bool bands_ = false;
     // Per node, what contact may add without leaving the explicit step's stability region: contact
     // frequency (rad/s) and the largest share of the sliding / spinning speed friction may take per step.
     std::vector<double> contactW_, slideStop_, spinStop_;
@@ -258,6 +279,8 @@ private:
     std::vector<std::uint8_t> floorPanels_; // per member: panels it edged at the start (shares of its floor load)
     double punchStress_ = 0, punchDepth_ = 0;
     std::vector<std::uint8_t> hasContact_;
+    // Per node, how far it has crushed into the slab it rests on (m): crushed boards don't push back.
+    std::vector<double> crush_;
     std::vector<PanelContact> contact_;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> panelCells_;  // (cell key, panel), sorted
     double cellSize_ = 10.0;

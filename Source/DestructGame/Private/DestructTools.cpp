@@ -37,7 +37,7 @@ constexpr double kC4PerTnt = 1.0 / 1.34;  // relative effectiveness of C4
 
 const FDestructToolSpec& DestructToolSpec(EDestructTool Tool) { return kTools[static_cast<int>(Tool)]; }
 
-double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM) {
+double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM, double WidthM) {
     double TntLb = 0;
     switch (Material) {
         case EDestructMaterial::Steel:
@@ -50,13 +50,20 @@ double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM) {
             TntLb = D * D / 40.0;
             break;
         }
-        case EDestructMaterial::Concrete:
-        case EDestructMaterial::Masonry: {
+        case EDestructMaterial::Concrete: {
             // Breaching charge P = R^3 K C (R breaching radius in ft = the member's depth; K material factor,
-            // about 0.7 for reinforced concrete and 0.35 for masonry; C = 1.8 for an untamped charge).
+            // about 0.7 for reinforced concrete; C = 1.8 for an untamped charge).
             const double R = FMath::Max(DepthM * 3.28084, 1.0);
-            const double K = Material == EDestructMaterial::Concrete ? 0.7 : 0.35;
-            TntLb = R * R * R * K * 1.8;
+            TntLb = R * R * R * 0.7 * 1.8;
+            break;
+        }
+        case EDestructMaterial::Masonry: {
+            // A wall is breached through its thickness (K about 0.35 for masonry), one charge for every
+            // breach width (2 R) along the piece of wall.
+            const double T = WidthM > 0 ? FMath::Min(DepthM, WidthM) : DepthM;
+            const double R = FMath::Max(T * 3.28084, 1.0);
+            const double Charges = FMath::Max(1.0, FMath::CeilToDouble(FMath::Max(DepthM, WidthM) / (2.0 * R / 3.28084)));
+            TntLb = R * R * R * 0.35 * 1.8 * Charges;
             break;
         }
     }

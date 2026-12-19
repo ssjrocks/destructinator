@@ -46,27 +46,29 @@ LocalFrame localFrame(const Model& model, const Member& m) {
 }
 
 struct EffectiveSection {
-    double E, G, A, Iy, Iz, J;
+    double E, G, A, Iy, Iz, J, Asy, Asz;
 };
 
 EffectiveSection effective(const Model& model, const Member& m) {
     const Section& s = model.sections[m.section];
     const Material& mat = model.materials[m.material];
     const double r = std::clamp(m.remaining, 1e-3, 1.0);
-    return {mat.E, mat.G, s.A * r, s.Iy * r, s.Iz * r, s.J * r};
+    return {mat.E, mat.G, s.A * r, s.Iy * r, s.Iz * r, s.J * r, s.Asy * r, s.Asz * r};
 }
 
-// 12x12 local stiffness of a 3D Euler-Bernoulli frame element.
-// DOF order per node: ux uy uz rx ry rz.
+// 12x12 local stiffness of a 3D frame element: Euler-Bernoulli, or Timoshenko where the section has shear areas
+// (shear deformation parameter phi = 12 EI / (G As L^2)). DOF order per node: ux uy uz rx ry rz.
 Mat12 localStiffness(const EffectiveSection& p, double L) {
     Mat12 k = Mat12::Zero();
     const double L2 = L * L, L3 = L2 * L;
     const double EA = p.E * p.A / L;
     const double GJ = p.G * p.J / L;
-    const double z12 = 12 * p.E * p.Iz / L3, z6 = 6 * p.E * p.Iz / L2;
-    const double z4 = 4 * p.E * p.Iz / L, z2 = 2 * p.E * p.Iz / L;
-    const double y12 = 12 * p.E * p.Iy / L3, y6 = 6 * p.E * p.Iy / L2;
-    const double y4 = 4 * p.E * p.Iy / L, y2 = 2 * p.E * p.Iy / L;
+    const double pz = p.Asy > 0 ? 12 * p.E * p.Iz / (p.G * p.Asy * L2) : 0.0;
+    const double py = p.Asz > 0 ? 12 * p.E * p.Iy / (p.G * p.Asz * L2) : 0.0;
+    const double z12 = 12 * p.E * p.Iz / (L3 * (1 + pz)), z6 = 6 * p.E * p.Iz / (L2 * (1 + pz));
+    const double z4 = (4 + pz) * p.E * p.Iz / (L * (1 + pz)), z2 = (2 - pz) * p.E * p.Iz / (L * (1 + pz));
+    const double y12 = 12 * p.E * p.Iy / (L3 * (1 + py)), y6 = 6 * p.E * p.Iy / (L2 * (1 + py));
+    const double y4 = (4 + py) * p.E * p.Iy / (L * (1 + py)), y2 = (2 - py) * p.E * p.Iy / (L * (1 + py));
 
     auto set = [&k](int i, int j, double v) { k(i, j) = v; k(j, i) = v; };
 
@@ -95,6 +97,31 @@ Vec12 equivalentLoads(const Eigen::Vector3d& wl, double L) {
     f[5] = wl.y() * m;  f[11] = -wl.y() * m;
     f[4] = -wl.z() * m; f[10] = wl.z() * m;
     return f;
+}
+
+// A pinned end can't carry bending moment: condense its two bending rotations out of the element (static
+// condensation of the stiffness and of the load's equivalent nodal forces). Their rows end up zero, so the
+// end moments come out zero; the node's rotation is held by its other members.
+void releasePinnedEnds(std::uint8_t pinned, Mat12& k, Vec12& f) {
+    int b[4], nb = 0;
+    if (pinned & 1) b[nb++] = 4, b[nb++] = 5;
+    if (pinned & 2) b[nb++] = 10, b[nb++] = 11;
+    if (!nb) return;
+    Eigen::MatrixXd Kbb(nb, nb), Kab(12, nb);
+    Eigen::VectorXd fb(nb);
+    for (int i = 0; i < nb; ++i) {
+        fb[i] = f[b[i]];
+        for (int j = 0; j < nb; ++j) Kbb(i, j) = k(b[i], b[j]);
+        for (int a = 0; a < 12; ++a) Kab(a, i) = k(a, b[i]);
+    }
+    const Eigen::LDLT<Eigen::MatrixXd> solver(Kbb);
+    k -= Kab * solver.solve(Kab.transpose());
+    f -= Kab * solver.solve(fb);
+    for (int i = 0; i < nb; ++i) {
+        k.row(b[i]).setZero();
+        k.col(b[i]).setZero();
+        f[b[i]] = 0;
+    }
 }
 
 Mat12 blockRotation(const Eigen::Matrix3d& R) {
@@ -170,16 +197,19 @@ void checkMember(const Model& model, const Member& m, const LocalFrame& lf,
     double uB = r.maxMy / (s.My * rem) + r.maxMz / (s.Mz * rem);
     double uV = std::max(r.maxVy / (s.Vy * rem), r.maxVz / (s.Vz * rem));
 
-    if (s.Nbz > 0) {
-        // Reinforced concrete: bending against the moment capacity at the member's axial force (the
-        // interaction curve), buckling against the axial force alone; shear capacity at the axial force too.
-        const double N = r.maxCompression > 0 ? -r.maxCompression : r.maxTension;
-        uV = std::max(r.maxVy / (shearCapacity(s.Vy, s.Vcy, s.A, N / rem) * rem),
-                      r.maxVz / (shearCapacity(s.Vz, s.Vcz, s.A, N / rem) * rem));
-        auto cap = [&](double M0, double Mb, double Nb) {
-            return std::max(0.05 * M0 * rem, momentCapacity(M0 * rem, Mb * rem, Nb * rem, Nc, s.Nt * rem, N));
+    if (s.Nbz > 0 || s.rockZ > 0) {
+        // Reinforced concrete and masonry: bending against the moment capacity at the member's axial force
+        // (the interaction curve, or rocking), buckling against the axial force alone; shear capacity at the
+        // axial force too. Masonry piers are checked at their least compression (their top), where they rock
+        // most easily.
+        const double C = s.rockZ > 0 ? std::min(-N0, -N1) : r.maxCompression;
+        const double N = C > 0 ? -C : r.maxTension;
+        uV = std::max(r.maxVy / (shearCapacity(s.Vy, s.Vcy, s.A, N / rem, s.shearFriction) * rem),
+                      r.maxVz / (shearCapacity(s.Vz, s.Vcz, s.A, N / rem, s.shearFriction) * rem));
+        auto cap = [&](double M0, double Mb, double Nb, double rock) {
+            return std::max(0.05 * M0 * rem, momentCapacity(M0 * rem, Mb * rem, Nb * rem, Nc, s.Nt * rem, N, rock));
         };
-        uB = r.maxMy / cap(s.My, s.Mby, s.Nby) + r.maxMz / cap(s.Mz, s.Mbz, s.Nbz);
+        uB = r.maxMy / cap(s.My, s.Mby, s.Nby, s.rockY) + r.maxMz / cap(s.Mz, s.Mbz, s.Nbz, s.rockZ);
         r.utilisation = std::max({uT, uC, uB, uV});
     } else {
         // Linear axial-bending interaction (conservative against AISC H1-1); shear checked separately.
@@ -272,6 +302,7 @@ SolveResult solveStatic(const Model& model) {
         kLocal[i] = localStiffness(effective(model, m), lf.L);
         wLocal[i] = lf.R * memberLineLoad(model, m);
         feqLocal[i] = equivalentLoads(wLocal[i], lf.L);
+        releasePinnedEnds(m.pinned, kLocal[i], feqLocal[i]);
 
         const Mat12 T = blockRotation(lf.R);
         const Mat12 kg = T.transpose() * kLocal[i] * T;

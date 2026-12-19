@@ -2,6 +2,21 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-20: brick walk-up, and debris against moving structure
+
+- **Masonry walls as an equivalent frame of the same beam elements.** Piers and spandrels in the walls with
+  windows, upright strips tied by bands in the party walls, each member its share of the wall. Masonry differs
+  in its section (rocking under compression, Mohr-Coulomb bed-joint sliding, shear deformation) and timber in
+  its material; pinned ends cover joists in wall pockets. One solver and one set of tests again, at the cost of
+  walls that crack only where members meet (a finer mesh of strips is the way to more cracks if play wants it).
+- **Debris passes through structure that drives into it or pinches it, instead of being pushed by it.** The
+  structure solver moves its parts and feels debris only as loads, a step behind; Jolt sees those parts as
+  immovable, and a piece caught between one and the ground came out at up to 150 m/s. Two-way coupling inside
+  one solve would be the exact answer and costs a joint solve of frame and debris every step. Instead: structure
+  driving into a piece faster than 3 m/s (and faster than the piece moves away) passes through it, and so does
+  structure that holds a piece over 3 cm deep for three steps. Debris falling onto structure, or riding on it,
+  still rests on it. Revisit if play shows floors visibly passing through rubble.
+
 ## 2026-12-19: reinforced concrete in the frame solver
 
 - **Concrete is a material of the same beam elements, not a separate model.** Its differences are in the

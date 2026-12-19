@@ -89,6 +89,10 @@ ADestructDebris* ADestructDebris::Get(UWorld* World) {
     return World->SpawnActor<ADestructDebris>(FVector::ZeroVector, FRotator::ZeroRotator, P);
 }
 
+FString ADestructDebris::DescribeFar(const FVector& Centre, double RadiusM, int32 N) const {
+    return Sim ? FString(UTF8_TO_TCHAR(Sim->describeFar(Centre.X / 100.0, Centre.Y / 100.0, RadiusM, N).c_str())) : FString();
+}
+
 FString ADestructDebris::DescribeAwake(int32 N) const {
     return Sim ? FString(UTF8_TO_TCHAR(Sim->describeAwake(N).c_str())) : FString();
 }

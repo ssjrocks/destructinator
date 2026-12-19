@@ -46,6 +46,51 @@ Material makeConcrete(double fc, double fyRebar) {
     return m;
 }
 
+Material makeMasonry(double fm) {
+    Material m;
+    m.kind = MaterialKind::Masonry;
+    // ASCE 41-17 chapter 11: default lower-bound compressive strength of solid-unit masonry 600 psi, expected
+    // 1.3 times that (5.4 MPa); modulus 550 f'm, shear modulus 0.4 E. Solid brickwork about 120 lb/ft^3.
+    m.fc = fm;
+    m.E = 550.0 * fm;
+    m.G = 0.4 * m.E;
+    m.density = 1920.0;
+    // Flexural tension across the bed joints, lime mortar: EN 1996-1-1 table 3.5 gives 0.1 MPa for clay units in
+    // mortar weaker than M5 (lime mortar is weaker still; an estimate).
+    m.ft = 0.1e6;
+    // A rocking pier holds its moment as it tilts (the toe carries it); much past 0.05 rad it is falling and
+    // the bricks at its toe have crushed (an estimate). It cracks open at once in tension, and crushing is
+    // brittle.
+    m.rotationCapacity = 0.05;
+    m.tensionDuctility = 0.001;
+    m.residualCompression = 0.1;
+    m.crushStrain = 0.02;
+    return m;
+}
+
+Material makeTimber() {
+    Material m;
+    m.kind = MaterialKind::Timber;
+    // Longleaf pine, the "yellow pine" of the 1901 New York code. USDA Wood Handbook (FPL-GTR-282), clear
+    // wood at 12 % moisture: modulus of elasticity 13.7 GPa, rupture 100 MPa, crushing parallel to grain
+    // 58 MPa, shear 10.4 MPa, specific gravity 0.59. Structural joists with knots, checks and slope of grain
+    // keep about 0.9 of the stiffness and 0.4 of the strength (an estimate in the range of grading rules).
+    m.E = 12.3e9;
+    m.G = m.E / 16.0;
+    m.density = 650.0;
+    m.fy = 40e6;  // bending and tension along the grain
+    m.fc = 30e6;  // compression along the grain
+    m.ft = 2.5e6; // shear
+    // Timber breaks in bending with little warning: the tension side snaps soon after the compression side
+    // starts to crush (an estimate). A joist sits 4 in deep in its wall pocket (1901 code section 59): pulled
+    // along, it slides out over that much, about 3 % of a half joist.
+    m.rotationCapacity = 0.02;
+    m.tensionDuctility = 0.03;
+    m.residualCompression = 0.3;
+    m.crushStrain = 0.1;
+    return m;
+}
+
 Section makeSteelI(const Material& steel, double h, double b, double tw, double tf) {
     Section s;
     const double hw = h - 2.0 * tf;  // clear web height
@@ -127,6 +172,55 @@ Section makeConcreteRect(const Material& c, double b, double h, double rho, doub
     s.shape = SectionShape::Rectangle;
     s.depth = h;
     s.width = b;
+    return s;
+}
+
+Section makeMasonryRect(const Material& mat, double d, double t, bool horizontal, double massPerLength) {
+    Section s;
+    s.A = d * t;
+    s.Iz = t * d * d * d / 12.0;
+    s.Iy = d * t * t * t / 12.0;
+    const double a = std::max(d, t), b = std::min(d, t);
+    s.J = a * b * b * b * (1.0 / 3.0 - 0.21 * b / a);
+    s.Nc = mat.fc * s.A;
+    s.Nt = mat.ft * s.A;
+    // Without compression it holds only what the mortar's bond gives; with it, it rocks (rockY, rockZ).
+    const double ft = horizontal ? 4.0 * mat.ft : mat.ft;  // EN 1996-1-1 table 3.5: 0.4 MPa along the bed joints
+    s.Mz = ft * t * d * d / 6.0;
+    s.My = ft * d * t * t / 6.0;
+    s.rockZ = d;
+    s.rockY = t;
+    // Bed-joint sliding, EN 1996-1-1 3.6.2: fvk = fvk0 + 0.4 sigma, fvk0 = 0.1 MPa for clay units in M1-M2 mortar.
+    s.Vy = s.Vz = 0.1e6 * s.A;
+    s.shearFriction = 0.4;
+    s.Asy = s.Asz = 5.0 / 6.0 * s.A;  // rectangle
+    s.massPerLength = massPerLength >= 0 ? massPerLength : s.A * mat.density;
+    s.shape = SectionShape::Rectangle;
+    s.depth = d;
+    s.width = t;
+    return s;
+}
+
+Section makeTimberRect(const Material& mat, double b, double h, int pieces, double pitch) {
+    Section s;
+    const double n = std::max(pieces, 1);
+    s.A = n * b * h;
+    s.Iz = n * b * h * h * h / 12.0;
+    s.Iy = n * h * b * b * b / 12.0;
+    const double a = std::max(b, h), c = std::min(b, h);
+    s.J = n * a * c * c * c * (1.0 / 3.0 - 0.21 * c / a);
+    s.Nc = mat.fc * s.A;
+    s.Nt = mat.fy * s.A;
+    // Elastic section moduli: timber breaks at its first fibre's strength rather than going fully plastic.
+    s.Mz = mat.fy * n * b * h * h / 6.0;
+    s.My = mat.fy * n * h * b * b / 6.0;
+    s.Vy = s.Vz = mat.ft * s.A / 1.5;  // parabolic shear stress: peak 1.5 V / A
+    s.massPerLength = s.A * mat.density;
+    s.shape = SectionShape::Rectangle;
+    s.depth = h;
+    s.width = b;
+    s.pieces = static_cast<int>(n);
+    s.pitch = pitch;
     return s;
 }
 

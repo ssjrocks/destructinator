@@ -94,6 +94,7 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     on_.assign(nN, {kNone, kNone, kNone, kNone});
     for (std::uint32_t n = 0; n < nN; ++n) origin_[n] = n;
     hasContact_.assign(nN, 0);
+    crush_.assign(nN, 0.0);
     contact_.resize(nN);
     for (const NodalLoad& l : model.loads) fext_[l.node] += l.force;
 
@@ -169,7 +170,7 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     for (std::size_t i = 0; i < nM; ++i)
         if (braced_[i] && !state_[i].failed) setElementProperties(i);
     // Punching shear of the slab (ACI 318-19 22.6.5.2: 0.33 sqrt(f'c) on a perimeter d/2 out from the load).
-    punchStress_ = 0.33 * std::sqrt(model.panelStrength / 1e6) * 1e6;
+    punchStress_ = model.panelPunch > 0 ? model.panelPunch : 0.33 * std::sqrt(model.panelStrength / 1e6) * 1e6;
     punchDepth_ = 0.8 * model.panelThickness;
     updatePanels();
 }
@@ -200,6 +201,19 @@ void DynamicFrame::setElementProperties(std::size_t i) {
     e.Vcy = s.Vcy * r;
     e.Vcz = s.Vcz * r;
     e.A = s.A * r;
+    e.rockY = s.rockY;
+    e.rockZ = s.rockZ;
+    e.friction = s.shearFriction;
+    e.pinned = mem.pinned & 3;
+    if (e.friction > 0) {
+        const Eigen::Vector3d axis = model_.nodes[mem.n1].pos - model_.nodes[mem.n0].pos;
+        const double up = std::abs(axis.normalized().dot(model_.gravity.normalized()));
+        e.bed = up > 0.7 ? 1 : up < 0.3 ? 2 : 0;
+        bands_ |= e.bed == 2;
+    }
+    const double L2 = e.L0 * e.L0;
+    e.phiZ = s.Asy > 0 ? 12 * mat.E * s.Iz / (mat.G * s.Asy * L2) : 0.0;
+    e.phiY = s.Asz > 0 ? 12 * mat.E * s.Iy / (mat.G * s.Asz * L2) : 0.0;
     auto pick = [](double own, double fallback) { return own > 0 ? own : fallback; };
     e.rotCap = pick(mat.rotationCapacity, settings_.rotationCapacity);
     e.ductility = pick(mat.tensionDuctility, settings_.tensionDuctility);
@@ -231,6 +245,23 @@ void DynamicFrame::rebuildTopology() {
         if (nodeAdjStart_[n + 1] != nodeAdjStart_[n]) continue;
         m_[n] = physicalJ_[n] = 0;
         fext_[n].setZero();
+    }
+    // A node's contact sphere is the size of what it still holds: once a wall has broken off a joist's end,
+    // that end is the joist's size. (Left at the wall's size, the light end is found deep in whatever the
+    // wall was resting on, and thrown out of it.) Only ever smaller: an end let go at the ground was made
+    // smaller still, so as not to be pushed out of the ground.
+    for (std::size_t n = 0; n < nN; ++n) {
+        if (nodeAdjStart_[n + 1] == nodeAdjStart_[n]) continue;
+        double r = 0;
+        for (std::uint32_t k = nodeAdjStart_[n]; k < nodeAdjStart_[n + 1]; ++k)
+            r = std::max(r, sectionRadius(model_.sections[model_.members[nodeAdj_[k] >> 1].section]));
+        radius_[n] = std::min(radius_[n], r);
+        // A pinned end alone on a free node (let go of its wall, or the wall gone) has nothing to turn against.
+        // (On a support, the pin is the support's.)
+        if (fixed_[n] == 0 && nodeAdjStart_[n + 1] - nodeAdjStart_[n] == 1) {
+            const std::uint32_t a = nodeAdj_[nodeAdjStart_[n]];
+            if (el_[a >> 1].pinned & ((a & 1u) ? 2 : 1)) unpinEnd(a >> 1, int(a & 1u));
+        }
     }
     if (!panelActive_.empty()) updatePanels();
     updateStability();
@@ -306,10 +337,13 @@ void DynamicFrame::updateStability() {
     for (std::size_t i = 0; i < el_.size(); ++i) {
         if (state_[i].failed) continue;
         const Element& e = el_[i];
-        const double L = e.L0, EI = std::max(e.EIy, e.EIz);
-        // Gershgorin row sums of the element stiffness: translation and rotation rows.
-        const double t = 2.0 * e.EA / L + 24.0 * EI / (L * L * L);
-        const double rr = 6.0 * EI / L + 2.0 * e.GJ / L;
+        const double L = e.L0;
+        // Gershgorin row sums of the element stiffness: translation and rotation rows (per bending plane, with
+        // shear deformation where the section has it).
+        const double EIy = e.EIy / (1 + e.phiY), EIz = e.EIz / (1 + e.phiZ);
+        const double t = 2.0 * e.EA / L + 24.0 * std::max(EIy, EIz) / (L * L * L);
+        const double rr = std::max((4 + e.phiY + std::abs(2 - e.phiY)) * EIy, (4 + e.phiZ + std::abs(2 - e.phiZ)) * EIz) / L +
+                          2.0 * e.GJ / L;
         kt[e.n0] += t; kt[e.n1] += t;
         kr[e.n0] += rr; kr[e.n1] += rr;
     }
@@ -381,12 +415,73 @@ void DynamicFrame::memberFrame(std::uint32_t i, Eigen::Vector3d& a, Eigen::Vecto
     const Eigen::Vector3d d = b - a;
     const double l = d.norm();
     const Eigen::Vector3d e1 = l > 1e-9 ? Eigen::Vector3d(d / l) : Eigen::Vector3d(t1.col(0));
-    Eigen::Vector3d e3 = e1.cross(0.5 * (t1.col(1) + t2.col(1)));
-    if (e3.squaredNorm() < 1e-12) e3 = e1.cross(t1.col(2)).cross(e1);
+    axes = elementAxes(e, t1, t2, e1);
+}
+
+Eigen::Matrix3d DynamicFrame::elementAxes(const Element& e, const Eigen::Matrix3d& t1, const Eigen::Matrix3d& t2,
+                                          const Eigen::Vector3d& e1) const {
+    // The section's orientation comes from the ends that hold it: a pinned end's node may turn freely, and
+    // mustn't steer the member.
+    const Eigen::Vector3d up = e.pinned == 1   ? Eigen::Vector3d(t2.col(1))
+                               : e.pinned == 2 ? Eigen::Vector3d(t1.col(1))
+                                               : Eigen::Vector3d(0.5 * (t1.col(1) + t2.col(1)));
+    Eigen::Vector3d e3 = e1.cross(up);
+    if (e3.squaredNorm() < 1e-12) e3 = e1.cross((e.pinned == 1 ? t2 : t1).col(2)).cross(e1);
     e3.normalize();
-    axes.col(0) = e1;
-    axes.col(1) = e3.cross(e1);
-    axes.col(2) = e3;
+    Eigen::Matrix3d E;
+    E.col(0) = e1;
+    E.col(1) = e3.cross(e1);
+    E.col(2) = e3;
+    return E;
+}
+
+namespace {
+// The twist about x of a rotation (in the member's axes), from its swing-twist split: it doesn't change however
+// far the rotation swings about the other axes, short of half a turn.
+double twistAngle(const Eigen::Matrix3d& r) {
+    Eigen::Quaterniond q(r);
+    if (q.w() < 0) q.coeffs() = -q.coeffs();
+    return 2.0 * std::atan2(q.x(), q.w());
+}
+}  // namespace
+
+void DynamicFrame::unpinEnd(std::uint32_t i, int end) {
+    Element& e = el_[i];
+    const std::uint8_t bit = end == 0 ? 1 : 2;
+    if (!(e.pinned & bit)) return;
+    const Eigen::Matrix3d t1 = q_[e.n0].toRotationMatrix() * e.E0;
+    const Eigen::Matrix3d t2 = q_[e.n1].toRotationMatrix() * e.E0;
+    const Eigen::Vector3d d = x_[e.n1] - x_[e.n0];
+    const double l = std::max(d.norm(), 1e-6);
+    const Eigen::Vector3d e1 = d / l;
+    const Eigen::Matrix3d E = elementAxes(e, t1, t2, e1);
+    const Eigen::Matrix3d rThis = E.transpose() * (end == 0 ? t1 : t2), rOther = E.transpose() * (end == 0 ? t2 : t1);
+    const bool otherPinned = (e.pinned & (end == 0 ? 2 : 1)) != 0;
+    const Eigen::Vector3d thOther = rotationVector(rOther);
+    const HingeState& hOther = state_[i].hinge[1 - end];
+    // Fixed-end moments of the load (as in elementForces), this end and the other.
+    const double L = e.L0;
+    const Eigen::Vector3d wl = E.transpose() * e.wDist;
+    const double qz[2] = {wl.y() * L * L / 12.0, -wl.y() * L * L / 12.0};
+    const double qy[2] = {-wl.z() * L * L / 12.0, wl.z() * L * L / 12.0};
+    // The end rotation at which this end's moment is the load's fixed-end moment (member end moment zero), with
+    // the other end as it is: from m = EI/L (A a + B a_other) = q, or with the other end pinned too,
+    // m = B/A q_other + (A - B^2/A) EI/L a = q.
+    auto target = [&](double EI, double phi, double qThis, double qOther, double aOther) {
+        const double A = (4 + phi) / (1 + phi), B = (2 - phi) / (1 + phi);
+        if (EI <= 0) return 0.0;
+        return otherPinned ? (qThis - B / A * qOther) * L / (EI * (A - B * B / A)) : (qThis * L / EI - B * aOther) / A;
+    };
+    const Eigen::Vector3d th(twistAngle(rThis),
+                             target(e.EIy, e.phiY, qy[end], qy[1 - end], thOther.y() - hOther.y),
+                             target(e.EIz, e.phiZ, qz[end], qz[1 - end], thOther.z() - hOther.z));
+    const std::uint32_t n = end == 0 ? e.n0 : e.n1;
+    const Eigen::Matrix3d t = E * fromRotationVector(th).toRotationMatrix();
+    q_[n] = Eigen::Quaterniond(t * e.E0.transpose()).normalized();
+    // It turns with the member's chord, keeping its own twist rate.
+    w_[n] = e1.cross(v_[e.n1] - v_[e.n0]) / l + e1 * e1.dot(w_[n]);
+    e.pinned &= static_cast<std::uint8_t>(~bit);
+    e.hasPrev = false;  // the deformation jumped: no damping from the jump
 }
 
 void DynamicFrame::setNodeForce(std::uint32_t node, const Eigen::Vector3d& f) {
@@ -441,6 +536,7 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     through_.push_back(through_[from]);
     on_.push_back(on_[from]);
     hasContact_.push_back(0);
+    crush_.push_back(crush_[from]);
     contact_.emplace_back();
     return nn;
 }
@@ -570,17 +666,14 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     const Eigen::Vector3d e1 = d / l;
     const Eigen::Matrix3d t1 = q_[e.n0].toRotationMatrix() * e.E0;
     const Eigen::Matrix3d t2 = q_[e.n1].toRotationMatrix() * e.E0;
-    Eigen::Vector3d e3 = e1.cross(0.5 * (t1.col(1) + t2.col(1)));
-    if (e3.squaredNorm() < 1e-12) e3 = e1.cross(t1.col(2)).cross(e1);
-    e3.normalize();
-    const Eigen::Vector3d e2 = e3.cross(e1);
-    Eigen::Matrix3d E;
-    E.col(0) = e1;
-    E.col(1) = e2;
-    E.col(2) = e3;
+    const Eigen::Matrix3d E = elementAxes(e, t1, t2, e1);
 
-    const Eigen::Vector3d th1 = rotationVector(E.transpose() * t1);
-    const Eigen::Vector3d th2 = rotationVector(E.transpose() * t2);
+    const Eigen::Matrix3d r1 = E.transpose() * t1, r2 = E.transpose() * t2;
+    Eigen::Vector3d th1 = rotationVector(r1), th2 = rotationVector(r2);
+    // At a pinned end only the twist about the member's axis counts, and it must not depend on how far the node
+    // has swung about the other axes (the rotation vector's x mixes them in).
+    if (e.pinned & 1) th1.x() = twistAngle(r1);
+    if (e.pinned & 2) th2.x() = twistAngle(r2);
     double def[7] = {l - e.L0, th1.x(), th1.y(), th1.z(), th2.x(), th2.y(), th2.z()};
     double rate[7] = {0, 0, 0, 0, 0, 0, 0};
     if (e.hasPrev && dt > 0)
@@ -595,13 +688,30 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     const double meq1y = -wl.z() * L * L / 12.0, meq2y = -meq1y;
 
     HingeState* h = st.hinge;
+    // End moments from the end rotations in one bending plane: EI/L (A a1 + B a2), A = (4 + phi) / (1 + phi),
+    // B = (2 - phi) / (1 + phi) (4 and 2 without shear deformation). A pinned end carries no moment: its
+    // deformation moment takes the load's fixed-end moment q exactly (so the member end moment, m - q, is zero),
+    // and its rotation drops out (static condensation): the other end sees a propped cantilever.
+    const std::uint8_t pins = e.pinned;
+    auto coeff = [](double phi, double& A, double& B) {
+        A = (4 + phi) / (1 + phi);
+        B = (2 - phi) / (1 + phi);
+    };
+    auto plane = [&](double EI, double phi, double a1, double a2, double q1, double q2, double& m1, double& m2) {
+        double A, B;
+        coeff(phi, A, B);
+        switch (pins) {
+            case 1: m1 = q1; m2 = B / A * q1 + (A - B * B / A) * EI / L * a2; break;
+            case 2: m2 = q2; m1 = B / A * q2 + (A - B * B / A) * EI / L * a1; break;
+            case 3: m1 = q1; m2 = q2; break;
+            default: m1 = EI / L * (A * a1 + B * a2); m2 = EI / L * (B * a1 + A * a2); break;
+        }
+    };
     auto bending = [&](double& m1y, double& m1z, double& m2y, double& m2z) {
         const double a1y = def[2] - h[0].y, a1z = def[3] - h[0].z;
         const double a2y = def[5] - h[1].y, a2z = def[6] - h[1].z;
-        m1z = e.EIz / L * (4 * a1z + 2 * a2z);
-        m2z = e.EIz / L * (2 * a1z + 4 * a2z);
-        m1y = e.EIy / L * (4 * a1y + 2 * a2y);
-        m2y = e.EIy / L * (2 * a1y + 4 * a2y);
+        plane(e.EIz, e.phiZ, a1z, a2z, meq1z, meq2z, m1z, m2z);
+        plane(e.EIy, e.phiY, a1y, a2y, meq1y, meq2y, m1y, m2y);
     };
 
     // Axial: elastic-perfectly-plastic. In tension it yields at Nt and stretches; in compression it
@@ -621,10 +731,10 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     double m1y, m1z, m2y, m2z;
     bending(m1y, m1z, m2y, m2z);
 
+    // Plastic moment under the axial force (the section's interaction, as in the static check).
+    const double mpy = std::max(0.05 * e.Mpy, momentCapacity(e.Mpy, e.Mby, e.Nby, e.Nsquash, e.Nt, N, e.rockY));
+    const double mpz = std::max(0.05 * e.Mpz, momentCapacity(e.Mpz, e.Mbz, e.Nbz, e.Nsquash, e.Nt, N, e.rockZ));
     if (settings_.plasticHinges) {
-        // Plastic moment under the axial force (the section's interaction, as in the static check).
-        const double mpy = std::max(0.05 * e.Mpy, momentCapacity(e.Mpy, e.Mby, e.Nby, e.Nsquash, e.Nt, N));
-        const double mpz = std::max(0.05 * e.Mpz, momentCapacity(e.Mpz, e.Mbz, e.Nbz, e.Nsquash, e.Nt, N));
         // A hinge past its softening rotation keeps only its residual moment.
         const double soft[2] = {std::hypot(h[0].y, h[0].z) > e.softRot ? e.softMoment : 1.0,
                                 std::hypot(h[1].y, h[1].z) > e.softRot ? e.softMoment : 1.0};
@@ -634,9 +744,14 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
             // Member end moments = deformation moments minus the fixed-end moments of the load.
             const double act[4] = {m1y - meq1y, m1z - meq1z, m2y - meq2y, m2z - meq2z};
             const double cap[4] = {mpy * soft[0], mpz * soft[0], mpy * soft[1], mpz * soft[1]};
-            const double kRot[4] = {4 * e.EIy / L, 4 * e.EIz / L, 4 * e.EIy / L, 4 * e.EIz / L};
+            double Ay, By, Az, Bz;
+            coeff(e.phiY, Ay, By);
+            coeff(e.phiZ, Az, Bz);
+            const double ky = (pins ? Ay - By * By / Ay : Ay) * e.EIy / L, kz = (pins ? Az - Bz * Bz / Az : Az) * e.EIz / L;
+            const double kRot[4] = {ky, kz, ky, kz};
             double* plastic[4] = {&h[0].y, &h[0].z, &h[1].y, &h[1].z};
             for (int k = 0; k < 4; ++k) {
+                if (pins & (1u << (k / 2))) continue;  // a pin has no hinge
                 const double excess = std::abs(act[k]) - cap[k];
                 if (excess > 1e-9 * cap[k]) {
                     *plastic[k] += std::copysign(excess / kRot[k], act[k]);
@@ -658,13 +773,22 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     st.mz[1] = m2z - meq2z;
     const double vy = std::abs((st.mz[0] + st.mz[1]) / l) + std::abs(wl.y()) * l / 2;
     const double vz = std::abs((st.my[0] + st.my[1]) / l) + std::abs(wl.z()) * l / 2;
+    // A masonry band carries shear across the wall's bed joints (the shear on its upright section is matched
+    // by as much along the joints, complementary shear), so they slide under the compression of the wall
+    // around it, which its piers carry: the band's own axial force has no part in it.
+    const double Nv = e.bed == 2 && e.n0 < bedStress_.size() && e.n1 < bedStress_.size()
+                          ? -0.5 * (bedStress_[e.n0] + bedStress_[e.n1]) * e.A
+                          : N;
     {
         const double nU = N >= 0 ? N / e.Nt : -N / e.Nsquash;
         double mU = 0;
-        for (int k = 0; k < 2; ++k) mU = std::max({mU, std::abs(st.my[k]) / e.Mpy, std::abs(st.mz[k]) / e.Mpz});
+        const bool rocks = e.rockZ > 0;  // masonry: the moment capacity already allows for the axial force
+        const double cy = rocks ? mpy : e.Mpy, cz = rocks ? mpz : e.Mpz;
+        for (int k = 0; k < 2; ++k) mU = std::max({mU, std::abs(st.my[k]) / cy, std::abs(st.mz[k]) / cz});
         const double bU = N < 0 ? -N / (st.buckled ? residual : e.NcEff) : 0.0;
-        st.utilisation = std::max({nU + mU, bU, vy / shearCapacity(e.Vy, e.Vcy, e.A, N),
-                                   vz / shearCapacity(e.Vz, e.Vcz, e.A, N)});
+        st.utilisation = std::max({rocks ? std::max(nU, mU) : nU + mU, bU,
+                                   vy / shearCapacity(e.Vy, e.Vcy, e.A, Nv, e.friction),
+                                   vz / shearCapacity(e.Vz, e.Vcz, e.A, Nv, e.friction)});
     }
 
     if (settings_.fracture) {
@@ -694,7 +818,8 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
             } else if (settings_.plasticHinges ? st.plasticStretch > e.ductility * L
                                                : N > e.Nt) {
                 release(worseEnd(), FailureMode::Tension);
-            } else if (vy > shearCapacity(e.Vy, e.Vcy, e.A, N) || vz > shearCapacity(e.Vz, e.Vcz, e.A, N)) {
+            } else if (vy > shearCapacity(e.Vy, e.Vcy, e.A, Nv, e.friction) ||
+                       vz > shearCapacity(e.Vz, e.Vcz, e.A, Nv, e.friction)) {
                 release(worseEnd(), FailureMode::Shear);
             } else if (settings_.plasticHinges) {
                 if (!free0 && rot0 > e.rotCap) release(0, FailureMode::Bending);
@@ -717,10 +842,9 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     // Stiffness-proportional damping on the deformation rates.
     const double Nd = N + beta_ * e.EA / L * rate[0];
     const double Td = st.torsion + beta_ * e.GJ / L * (rate[4] - rate[1]);
-    const double d1z = beta_ * e.EIz / L * (4 * rate[3] + 2 * rate[6]);
-    const double d2z = beta_ * e.EIz / L * (2 * rate[3] + 4 * rate[6]);
-    const double d1y = beta_ * e.EIy / L * (4 * rate[2] + 2 * rate[5]);
-    const double d2y = beta_ * e.EIy / L * (2 * rate[2] + 4 * rate[5]);
+    double d1z, d2z, d1y, d2y;
+    plane(beta_ * e.EIz, e.phiZ, rate[3], rate[6], 0.0, 0.0, d1z, d2z);
+    plane(beta_ * e.EIy, e.phiY, rate[2], rate[5], 0.0, 0.0, d1y, d2y);
     const double M1y = m1y + d1y, M1z = m1z + d1z, M2y = m2y + d2y, M2z = m2z + d2z;
 
     // Forces and moments on the member from its nodes (local); shear from moment equilibrium on the
@@ -858,7 +982,10 @@ void DynamicFrame::findPanelContacts(double dt) {
             }
             through_[n] = through;
             on_[n] = on;
-            if (bestPen <= 0) continue;
+            if (bestPen <= 0) {
+                crush_[n] = 0;  // clear of every slab: the next it lands on is whole
+                continue;
+            }
             Eigen::Vector3d vSurface = Eigen::Vector3d::Zero();
             for (int k = 0; k < 3; ++k) vSurface += best.w[k] * v_[best.corner[k]];
             const Eigen::Vector3d vrel = v_[n] - vSurface;
@@ -881,7 +1008,13 @@ void DynamicFrame::findPanelContacts(double dt) {
             // The slab can't push back harder than its punching shear: past that, whatever landed on it
             // crushes its way through (and falls on once below the mid-plane).
             const double side = 2.0 * radius_[n] + punchDepth_;
-            const double fn = std::min(k * bestPen - c * vn, punchStress_ * 4.0 * side * punchDepth_);
+            const double cap = punchStress_ * 4.0 * side * punchDepth_;
+            // Past the punching force the slab crushes under the node: that much of the overlap is a crater,
+            // not a spring, so what pushes back is only the elastic rest. (Left as a spring, a node that sank
+            // in under a wall's weight is thrown out at the full punching force once the wall breaks off it.)
+            const double trial = k * (bestPen - crush_[n]) - c * vn;
+            if (trial > cap) crush_[n] += (trial - cap) / k;
+            const double fn = std::min(trial, cap);
             if (fn <= 0) continue;
             const Eigen::Vector3d vt = vrel - vn * bestNormal;
             const double vtl = vt.norm();
@@ -970,6 +1103,24 @@ void DynamicFrame::step(double dt) {
         }
         if (found) anyPending.store(true, std::memory_order_relaxed);
     });
+    if (bands_) {
+        // The bands' joint friction comes from the upright masonry at their ends (read next step).
+        const std::size_t nN0 = x_.size();
+        bedStress_.resize(nN0);
+        parallelFor(nN0, std::max<std::size_t>(512, nN0 / (4 * threads) + 1), [&](std::size_t b, std::size_t e) {
+            for (std::size_t n = b; n < e; ++n) {
+                double sum = 0;
+                int count = 0;
+                for (std::uint32_t k = nodeAdjStart_[n]; k < nodeAdjStart_[n + 1]; ++k) {
+                    const std::uint32_t i = nodeAdj_[k] >> 1;
+                    if (el_[i].bed != 1 || state_[i].failed) continue;
+                    sum += std::max(0.0, -state_[i].axial) / el_[i].A;
+                    ++count;
+                }
+                bedStress_[n] = count ? sum / count : 0.0;
+            }
+        });
+    }
     if (anyPending.load(std::memory_order_relaxed)) applyPending();
     const bool changed = topologyDirty_ || stabilityDirty_;
     if (topologyDirty_) {

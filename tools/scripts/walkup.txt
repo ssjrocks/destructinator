@@ -1,0 +1,27 @@
+# Brick walk-up (building 3). First one ground-storey pier of the front wall is cut: the wall above arches
+# over the gap and the building stands. Then six of the left party wall's twelve ground-storey strips (9 m of
+# wall) are cut: the floors on that side come down, the rest of the walls stand, and it all comes to rest.
+# Then the debris thrown more than 30 m from the building's centre (20 m past its corners), and 5 s of frames
+# with the rubble lying there.
+wait 1
+debrisinfo
+cut 3 0 1 0
+wait 3
+waitrest 60
+debrisinfo
+cut 3 3 3 0
+cut 3 3 4 0
+cut 3 3 5 0
+cut 3 3 6 0
+cut 3 3 7 0
+cut 3 3 8 0
+wait 1
+debrisinfo
+wait 4
+debrisinfo
+waitrest 150
+debrisinfo
+debrisfar 3 30 5
+bench 5 walkup_rubble
+wait 6
+quit

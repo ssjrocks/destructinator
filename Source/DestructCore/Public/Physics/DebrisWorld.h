@@ -42,8 +42,10 @@ struct SolidLoad {
 
 // Ground: pieces are always pushed out of it. Structure (members, slabs): a piece that appears overlapping one
 // (half a beam still reaching into its column) passes through it until it is clear of it, so the overlap
-// doesn't throw it out, nor put a load on the structure that isn't there.
-enum class SolidKind : std::uint8_t { Structure, Ground };
+// doesn't throw it out, nor put a load on the structure that isn't there; so does a piece that structure
+// drives into fast or pins against something. Body (the player): like structure, but pushes what it walks
+// into at any speed.
+enum class SolidKind : std::uint8_t { Structure, Ground, Body };
 
 struct DebrisSettings {
     double stepHz = 120.0;       // fixed simulation rate
@@ -111,6 +113,9 @@ public:
     double lastAdvanceMs() const;        // wall time of the last advance()
     // Up to n awake pieces, one per line: slot, centre, half extents, velocity, spin, solids passed through.
     std::string describeAwake(int n) const;
+    // Pieces whose centre lies further than radius (m) across the ground from (x, y): how many, their mass,
+    // and up to n of the furthest (diagnostics).
+    std::string describeFar(double x, double y, double radius, int n) const;
 
 private:
     struct Impl;

@@ -284,6 +284,15 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
             D->DescribeAwake(FMath::Max(1, static_cast<int32>(F(1)))).ParseIntoArrayLines(Lines);
             for (const FString& L : Lines) UE_LOG(LogDestructScript, Log, TEXT("DcScript:   %s"), *L);
         }
+    } else if (Cmd == TEXT("debrisfar") && A.Num() == 4) {
+        // debrisfar B R N: pieces further than R m across the ground from building B's centre, N of them listed.
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        const int32 I = FCString::Atoi(*A[1]);
+        if (const ADestructDebris* D = ADestructDebris::Get(GetWorld()); D && Bs.IsValidIndex(I)) {
+            TArray<FString> Lines;
+            D->DescribeFar(Bs[I]->GetActorLocation(), F(2), FMath::Max(0, FCString::Atoi(*A[3]))).ParseIntoArrayLines(Lines);
+            for (const FString& L : Lines) UE_LOG(LogDestructScript, Log, TEXT("DcScript:   %s"), *L);
+        }
     } else if (Cmd == TEXT("debrisinfo")) {
         const ADestructDebris* D = ADestructDebris::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), D ? *D->Describe() : TEXT("no debris"));
