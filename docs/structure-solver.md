@@ -67,6 +67,22 @@ Designed steel towers, one ground column cut suddenly (5 s simulated, one thread
 | 30 storeys, 6x6 bays | corner | stands; corner sags 449 mm | 5.1x |
 | 30 storeys, 6x6 bays | interior | same punch-through as at 10 storeys | 1.5x |
 
+### Threads
+
+Each step runs in parallel: elements compute their end forces into their own slots, then nodes sum and
+move. Results are bit-identical at any thread count (tested). Measured on the Core Ultra 9 285K (8
+performance + 16 efficiency cores), 3 s after a ground column is cut, simulated seconds per real second:
+
+| Tower | 1 thread | 4 | 8 | 12 | 16 | 24 |
+|---|---|---|---|---|---|---|
+| 30 storeys 6x6, corner cut (3990 members) | 4.8x | 15.2x | 23.3x | 28.2x | 31.2x | 3.8x |
+| 30 storeys 6x6, interior cut | 1.5x | 4.8x | 8.4x | 9.4x | 9.4x | 1.2x |
+| 100 storeys 6x6, corner cut (13300 members) | 0.4x | 1.4x | 2.6x | 3.1x | 3.7x | 1.0x |
+
+With all 24 threads busy, the OS preempts a worker for the desktop and the whole step waits for it, so the
+default leaves a third of the cores free. Inside Unreal the engine's task graph runs these loops instead,
+next to rendering and Chaos, so the game figures will be lower. That is to be measured in M1.
+
 ## Not realistic yet
 
 - **No floor slabs as members.** Their weight reaches the beams by tributary width, but their strength
@@ -80,6 +96,6 @@ Designed steel towers, one ground column cut suddenly (5 s simulated, one thread
 - No wind or lateral design in the tower designer.
 - Static solver speed: factorising a 100-storey 6x6 tower takes 250 ms on one thread. That's fine at map load,
   but a candidate for supernodal or multithreaded factorisation.
-- Dynamic solver speed: one thread. The step drops to 0.6 ms when a node is left with little mass (a column
-  stack whose beams broke away), and that slows the whole building. Next: multithreading, and handing loose
-  pieces to rigid-body physics at once.
+- Dynamic solver speed: the step drops to 0.6 ms when a node is left with little mass (a column stack
+  whose beams broke away), and that slows the whole building. Next: hand loose pieces to rigid-body physics
+  at once, and step quiet parts of a building less often.

@@ -4,6 +4,7 @@
 // then removes ground-storey columns and runs the failure loop.
 //
 // Usage: dc_bench [max_floors]
+#include "Core/Parallel.h"
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
@@ -12,6 +13,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <string>
+#include <thread>
 
 using namespace dc::structure;
 
@@ -84,9 +87,39 @@ void dynamicRemoval(const TowerSpec& spec, int ci, int cj, const char* what, dou
     (void)steps;
 }
 
+// Simulated seconds per wall second for one cut, at several thread counts.
+void threadScaling(int floors, int bays, int ci, int cj, const char* what) {
+    TowerSpec spec;
+    spec.baysX = spec.baysY = bays;
+    spec.floors = floors;
+    const Tower t = designSteelTower(spec);
+    const SolveResult st = solveStatic(t.model);
+    if (!st.ok) return;
+    std::printf("%d storeys %dx%d, cut %s (%zu members), 3 s simulated:\n", floors, bays, bays, what,
+                t.model.members.size());
+    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+    for (unsigned threads : {1u, 2u, 4u, 8u, 12u, 16u, 24u}) {
+        if (threads > hw) break;
+        dc::setThreadCount(threads);
+        DynamicFrame f(t.model);
+        f.startFromStatic(st);
+        f.breakMember(t.column(ci, cj, 0));
+        const auto t0 = std::chrono::steady_clock::now();
+        const int steps = f.advance(3.0);
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("  %2u threads: %6.1f us/step, %5.1fx real time\n", threads, wall / steps * 1e6, 3.0 / wall);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "threads") {
+        threadScaling(30, 6, 0, 0, "corner column");
+        threadScaling(30, 6, 3, 3, "interior column");
+        threadScaling(100, 6, 0, 0, "corner column");
+        return 0;
+    }
     const int maxFloors = argc > 1 ? std::atoi(argv[1]) : 100;
     for (int floors : {10, 30, 60, 100}) {
         if (floors > maxFloors) break;

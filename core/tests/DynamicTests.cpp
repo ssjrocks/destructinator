@@ -5,9 +5,13 @@
 
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
+#include "Structure/TowerDesigner.h"
+#include "Core/Parallel.h"
 
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
+#include <vector>
 
 using namespace dc::structure;
 using Eigen::Vector3d;
@@ -227,4 +231,28 @@ TEST(connections_with_real_rotation_capacity_let_go_under_the_same_load) {
     CHECK(f.member(0).failed || f.member(1).failed);
     const DynamicMemberState& broken = f.member(0).failed ? f.member(0) : f.member(1);
     CHECK(broken.failure == FailureMode::Bending);
+}
+
+TEST(dynamic_results_do_not_depend_on_the_thread_count) {
+    TowerSpec spec;
+    spec.floors = 10;
+    const Tower t = designSteelTower(spec);
+    const SolveResult st = solveStatic(t.model);
+    CHECK(st.ok);
+    auto run = [&](unsigned threads) {
+        dc::setThreadCount(threads);
+        DynamicFrame f(t.model);
+        f.startFromStatic(st);
+        f.breakMember(t.column(0, 0, 0));
+        f.advance(0.5);
+        std::vector<Vector3d> x;
+        for (std::size_t n = 0; n < t.model.nodes.size(); ++n) x.push_back(f.position(static_cast<std::uint32_t>(n)));
+        return x;
+    };
+    const unsigned before = dc::threadCount();
+    const auto one = run(1), many = run(8);
+    dc::setThreadCount(before);
+    double diff = 0;
+    for (std::size_t n = 0; n < one.size(); ++n) diff = std::max(diff, (one[n] - many[n]).norm());
+    CHECK(diff == 0.0);
 }

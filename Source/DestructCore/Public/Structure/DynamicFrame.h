@@ -13,6 +13,9 @@
 // Stepping is symplectic Euler at a fixed step under the stable limit set by the stiffest member. Nodes'
 // rotary inertia is scaled up where needed so rotation never sets a smaller step than stretching
 // (standard rotary-inertia scaling in explicit codes; it only slows rotations above that frequency).
+//
+// Each step runs in parallel (dc::parallelFor): every element computes its end forces into its own slot,
+// then every node sums the slots of its members and moves. Results don't depend on the thread count.
 #pragma once
 
 #include "Structure/FrameSolver.h"
@@ -95,8 +98,14 @@ private:
         bool hasPrev = false;
     };
 
-    void computeForces(double dt);
+    // Forces and moments an element applies to its two end nodes this step (global).
+    struct ElementOut {
+        Eigen::Vector3d f[2], m[2];
+    };
+
     void elementForces(std::size_t e, double dt);
+    void applyPendingBreaks();
+    void moveNodes(std::size_t n0, std::size_t n1, double dt);
     void updateStability();
 
     Model model_;
@@ -104,7 +113,11 @@ private:
     std::vector<Element> el_;
     std::vector<DynamicMemberState> state_;
     std::vector<double> lineMass_;  // kg/m carried by each member (own mass + gravity load)
-    std::vector<Eigen::Vector3d> x0_, x_, v_, w_, f_, mom_, fext_;
+    std::vector<ElementOut> out_;
+    std::vector<std::uint8_t> pendingBreak_;  // FailureMode found this step, applied after the pass
+    // Members at each node, as (member << 1 | end), nodeAdj_[nodeAdjStart_[n] .. nodeAdjStart_[n + 1]).
+    std::vector<std::uint32_t> nodeAdjStart_, nodeAdj_;
+    std::vector<Eigen::Vector3d> x0_, x_, v_, w_, fext_;
     std::vector<Eigen::Quaterniond> q_;
     std::vector<double> m_, J_, physicalJ_;
     std::vector<std::uint8_t> fixed_;

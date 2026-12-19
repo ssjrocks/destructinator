@@ -10,18 +10,22 @@
 #     runs, and kills the whole run (SIGKILL: no crash reports) as soon as one appears.
 # Rendering runs should also pass Unreal's -RenderOffscreen and cap the frame rate (-ExecCmds="t.MaxFPS 30").
 # -nullrhi runs don't use the GPU: pass --no-gpu to skip the GPU checks for them.
+# --stall LOG:MIN also kills the run if LOG hasn't grown for MIN minutes (a hung editor, an unseen dialog).
 #
-#   tools/offscreen.sh [--mem 32G] [--size 1600x900] [--no-gpu] -- CMD ARGS...
+#   tools/offscreen.sh [--mem 32G] [--size 1600x900] [--no-gpu] [--stall LOG:MIN] -- CMD ARGS...
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 mem=32G
 size=1600x900
 gpu=1
+stall_log=""
+stall_min=0
 while [[ $# -gt 0 && $1 != -- ]]; do
     case $1 in
         --mem) mem=$2; shift 2 ;;
         --size) size=$2; shift 2 ;;
         --no-gpu) gpu=0; shift ;;
+        --stall) stall_log=${2%:*}; stall_min=${2##*:}; shift 2 ;;
         *) echo "offscreen.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -38,13 +42,28 @@ systemd-run --user --scope --quiet --unit="$unit" \
     nice -n $((10 - $(nice))) xvfb-run -a -s "-screen 0 ${size}x24 -nolisten tcp" "$@" &
 pid=$!
 
+stop_run() {
+    echo "offscreen.sh: $1; stopping the run." >&2
+    systemctl --user kill --signal=KILL "$unit.scope" 2>/dev/null || true
+}
+
 guard() {
+    local last_size=-1 still=0
     while kill -0 "$pid" 2>/dev/null; do
         sleep 10
         if (( gpu )) && ! msg=$("$here/gpu-free.sh" 2>&1); then
-            echo "offscreen.sh: $msg; stopping the run." >&2
-            systemctl --user kill --signal=KILL "$unit.scope" 2>/dev/null || true
+            stop_run "$msg"
             return
+        fi
+        if [[ -n $stall_log ]]; then
+            local size
+            size=$(stat -c %s "$stall_log" 2>/dev/null || echo 0)
+            if (( size == last_size )); then still=$((still + 10)); else still=0; fi
+            last_size=$size
+            if (( still >= stall_min * 60 )); then
+                stop_run "$stall_log hasn't grown for $stall_min minutes"
+                return
+            fi
         fi
     done
 }

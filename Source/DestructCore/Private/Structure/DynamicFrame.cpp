@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "Structure/DynamicFrame.h"
 
+#include "Core/Parallel.h"
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace dc::structure {
@@ -50,8 +53,6 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     x_ = x0_;
     v_.assign(nN, Eigen::Vector3d::Zero());
     w_.assign(nN, Eigen::Vector3d::Zero());
-    f_.assign(nN, Eigen::Vector3d::Zero());
-    mom_.assign(nN, Eigen::Vector3d::Zero());
     fext_.assign(nN, Eigen::Vector3d::Zero());
     q_.assign(nN, Eigen::Quaterniond::Identity());
     m_.assign(nN, 0.0);
@@ -104,6 +105,24 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
         fext_[e.n1] += 0.5 * e.L0 * e.wDist;
     }
     physicalJ_ = J_;
+
+    out_.resize(nM);
+    for (ElementOut& o : out_) o.f[0] = o.f[1] = o.m[0] = o.m[1] = Eigen::Vector3d::Zero();
+    pendingBreak_.assign(nM, 0);
+    nodeAdjStart_.assign(nN + 1, 0);
+    for (std::size_t i = 0; i < nM; ++i) {
+        if (state_[i].failed) continue;
+        ++nodeAdjStart_[el_[i].n0 + 1];
+        ++nodeAdjStart_[el_[i].n1 + 1];
+    }
+    for (std::size_t n = 0; n < nN; ++n) nodeAdjStart_[n + 1] += nodeAdjStart_[n];
+    nodeAdj_.resize(nodeAdjStart_[nN]);
+    std::vector<std::uint32_t> fill(nodeAdjStart_.begin(), nodeAdjStart_.end() - 1);
+    for (std::uint32_t i = 0; i < nM; ++i) {
+        if (state_[i].failed) continue;
+        nodeAdj_[fill[el_[i].n0]++] = i << 1;
+        nodeAdj_[fill[el_[i].n1]++] = (i << 1) | 1u;
+    }
     updateStability();
 }
 
@@ -284,7 +303,10 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
                   std::hypot(h[1].y, h[1].z) > settings_.rotationCapacity))
             why = FailureMode::Bending;
         if (why != FailureMode::None) {
-            breakMember(static_cast<std::uint32_t>(i), why);
+            // Applied after the parallel pass (it changes node masses). It carries nothing this step.
+            pendingBreak_[i] = static_cast<std::uint8_t>(why);
+            ElementOut& o = out_[i];
+            o.f[0] = o.f[1] = o.m[0] = o.m[1] = Eigen::Vector3d::Zero();
             return;
         }
     }
@@ -303,41 +325,44 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     const Eigen::Vector3d F1(-Nd, (M1z + M2z) / l, -(M1y + M2y) / l);
     const Eigen::Vector3d C1(-Td, M1y, M1z);
     const Eigen::Vector3d C2(Td, M2y, M2z);
-    f_[e.n0] -= E * F1;
-    f_[e.n1] += E * F1;
-    mom_[e.n0] -= E * C1;
-    mom_[e.n1] -= E * C2;
-    // Fixed-end moments of the distributed load act on the nodes as loads.
-    mom_[e.n0] += E * Eigen::Vector3d(0, meq1y, meq1z);
-    mom_[e.n1] += E * Eigen::Vector3d(0, meq2y, meq2z);
+    // The fixed-end moments of the distributed load act on the nodes as loads.
+    ElementOut& o = out_[i];
+    o.f[0] = -(E * F1);
+    o.f[1] = E * F1;
+    o.m[0] = E * (Eigen::Vector3d(0, meq1y, meq1z) - C1);
+    o.m[1] = E * (Eigen::Vector3d(0, meq2y, meq2z) - C2);
 }
 
-void DynamicFrame::computeForces(double dt) {
-    for (std::size_t n = 0; n < x_.size(); ++n) {
-        f_[n] = fext_[n];
-        mom_[n].setZero();
+void DynamicFrame::applyPendingBreaks() {
+    for (std::size_t i = 0; i < pendingBreak_.size(); ++i) {
+        if (!pendingBreak_[i]) continue;
+        breakMember(static_cast<std::uint32_t>(i), static_cast<FailureMode>(pendingBreak_[i]));
+        pendingBreak_[i] = 0;
     }
-    for (std::size_t i = 0; i < el_.size(); ++i)
-        if (!state_[i].failed) elementForces(i, dt);
+}
+
+void DynamicFrame::moveNodes(std::size_t begin, std::size_t end, double dt) {
     const double c = settings_.massDamping;
-    for (std::size_t n = 0; n < x_.size(); ++n) {
-        if (!supported_[n]) continue;
-        f_[n] -= c * m_[n] * v_[n];
-        mom_[n] -= c * J_[n] * w_[n];
-    }
-}
-
-void DynamicFrame::step(double dt) {
-    computeForces(dt);
-    for (std::size_t n = 0; n < x_.size(); ++n) {
+    for (std::size_t n = begin; n < end; ++n) {
         const std::uint8_t fx = fixed_[n];
         if (fx == kFixAll || m_[n] <= 0) {
             v_[n].setZero();
             w_[n].setZero();
             continue;
         }
-        v_[n] += dt / m_[n] * f_[n];
-        w_[n] += dt / J_[n] * mom_[n];
+        Eigen::Vector3d f = fext_[n], mom = Eigen::Vector3d::Zero();
+        for (std::uint32_t k = nodeAdjStart_[n]; k < nodeAdjStart_[n + 1]; ++k) {
+            const std::uint32_t a = nodeAdj_[k], i = a >> 1;
+            if (state_[i].failed) continue;
+            f += out_[i].f[a & 1u];
+            mom += out_[i].m[a & 1u];
+        }
+        if (supported_[n]) {
+            f -= c * m_[n] * v_[n];
+            mom -= c * J_[n] * w_[n];
+        }
+        v_[n] += dt / m_[n] * f;
+        w_[n] += dt / J_[n] * mom;
         for (int k = 0; k < 3; ++k) {
             if (fx & (1u << k)) v_[n][k] = 0;
             if (fx & (1u << (3 + k))) w_[n][k] = 0;
@@ -345,6 +370,25 @@ void DynamicFrame::step(double dt) {
         x_[n] += dt * v_[n];
         q_[n] = (fromRotationVector(dt * w_[n]) * q_[n]).normalized();
     }
+}
+
+void DynamicFrame::step(double dt) {
+    // About four chunks per thread keeps the threads evenly busy; small frames run on one thread.
+    const std::size_t threads = threadCount();
+    const std::size_t nM = el_.size(), nN = x_.size();
+    std::atomic<bool> anyBreak{false};
+    parallelFor(nM, std::max<std::size_t>(128, nM / (4 * threads) + 1), [&](std::size_t b, std::size_t e) {
+        bool broke = false;
+        for (std::size_t i = b; i < e; ++i) {
+            if (state_[i].failed) continue;
+            elementForces(i, dt);
+            broke |= pendingBreak_[i] != 0;
+        }
+        if (broke) anyBreak.store(true, std::memory_order_relaxed);
+    });
+    if (anyBreak.load(std::memory_order_relaxed)) applyPendingBreaks();
+    parallelFor(nN, std::max<std::size_t>(256, nN / (4 * threads) + 1),
+                [&](std::size_t b, std::size_t e) { moveNodes(b, e, dt); });
     time_ += dt;
     if (stabilityDirty_) {
         updateStability();
