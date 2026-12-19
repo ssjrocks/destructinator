@@ -9,7 +9,7 @@
 
 #include "Structure/StructuralModel.h"
 
-#include <Eigen/Core>
+#include "DcEigen.h"
 
 #include <cstdint>
 #include <string>

@@ -89,22 +89,23 @@ Materials and their temperature behaviour come from the design codes:
 
 ### 3.2 Solving it
 
-**Standing structures**: a corotational frame finite-element model with implicit time integration. It covers
-both the quiet case (a building holding its own weight) and the dynamic one (a floor swaying after a column
-goes, a slab taking the impact of debris). The linear system is solved with a sparse LDLT factorisation
-(Eigen, which ships with Unreal). The factorisation is reused every step until the structure changes, so
-each step is only a back-substitution.
+**Standing structures** use two solvers on the same frame model (status and measurements in
+[structure-solver.md](structure-solver.md)):
 
-- At map load each building is solved once for its static equilibrium under gravity, so it starts
-  pre-loaded, as real buildings do, and doesn't sag when woken.
-- Damage (a hole cut, a member heated, a connection broken) changes stiffness. The model is re-factorised
-  on a worker thread, which takes tens of milliseconds for a large tower, and stepping continues meanwhile.
-- After each step every member is checked against its capacity: axial with bending interaction, shear,
-  buckling for slender members (Euler and Johnson), connection strength, and punching shear for slabs. Steel
-  that yields forms a **plastic hinge** (it keeps carrying its plastic moment while rotating, which is how
-  steel frames redistribute load). Concrete that crushes, or a connection that shears, **breaks**.
-- When a part loses every path to the ground, or becomes a mechanism (found from the factorisation's
-  pivots), it falls.
+- A **static linear solver** (sparse LDLT, Eigen, which ships with Unreal) gives each building its
+  equilibrium under gravity at map load, so it starts pre-loaded as real buildings do. It also drives the
+  inspect view (load and capacity of every member) while nothing moves.
+- A **dynamic corotational solver** takes over when something happens: corotational 3D beam elements stepped
+  explicitly in time, starting from the static state. Large displacements and rotations come out right
+  (sagging, swinging, beams hanging in tension), as do dynamic effects (overshoot when a member goes
+  suddenly, impacts). Floors carry a lot of mass, so the stable step is 2-3 ms, and a 30-storey tower runs
+  5x faster than real time on one thread (measured). That's why explicit stepping was chosen over the
+  implicit integration first planned.
+- **Plastic hinges** form where a member end reaches its plastic moment (reduced by its axial force), so steel
+  frames redistribute load as they really do. Members yield in tension and stretch. A hinge that rotates past
+  its connection's capacity (0.05 rad for typical steel moment connections) fractures, and a member that
+  stretches past its ductility ruptures. Concrete crushes and shears in a brittle way.
+- Every step checks shear and buckling. When a part loses every path to the ground, it falls.
 
 **Falling parts** hand over to rigid-body physics (Chaos). Each separated piece becomes a rigid cluster of
 its members, whose bonds keep their strengths. Impacts (a falling floor landing on the one below, a tower

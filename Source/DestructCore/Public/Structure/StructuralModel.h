@@ -10,7 +10,7 @@
 // local y (the strong axis of a beam whose up hint is +Z), Iy for bending that deflects along local z.
 #pragma once
 
-#include <Eigen/Core>
+#include "DcEigen.h"
 
 #include <cstdint>
 #include <vector>

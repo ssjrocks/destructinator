@@ -4,12 +4,14 @@
 // then removes ground-storey columns and runs the failure loop.
 //
 // Usage: dc_bench [max_floors]
+#include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 
 using namespace dc::structure;
 
@@ -33,6 +35,53 @@ void removalScenario(const TowerSpec& spec, int ci, int cj, const char* what) {
                 " (%.0f ms)\n",
                 what, p.events.size(), p.rounds, p.falling.size(),
                 p.mechanism ? ", mechanism" : "", uMax, ms);
+}
+
+// Cut one ground column of a standing tower and simulate what follows in time.
+void dynamicRemoval(const TowerSpec& spec, int ci, int cj, const char* what, double seconds) {
+    Tower t = designSteelTower(spec);
+    const SolveResult st = solveStatic(t.model);
+    if (!st.ok) return;
+    DynamicSettings ds;
+    DynamicFrame f(t.model, ds);
+    f.startFromStatic(st);
+    f.advance(0.2);  // settle the small mismatch between the static and dynamic load models
+    const std::uint32_t top = t.node(ci, cj, 1);
+    const double z0 = f.position(top).z();
+    f.breakMember(t.column(ci, cj, 0), FailureMode::None);
+    const auto t0 = std::chrono::steady_clock::now();
+    int steps = 0;
+    double maxDrop = 0;
+    for (double sim = 0; sim < seconds; sim += 0.05) {
+        steps += f.advance(0.05);
+        maxDrop = std::max(maxDrop, z0 - f.position(top).z());
+    }
+    const double wall =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    int hinged = 0;
+    int modes[6] = {0, 0, 0, 0, 0, 0};
+    double maxHinge = 0, maxStretch = 0;
+    for (std::size_t i = 0; i < f.memberCount(); ++i) {
+        const DynamicMemberState& m = f.member(i);
+        if (m.failed) {
+            if (i != t.column(ci, cj, 0)) ++modes[static_cast<int>(m.failure)];
+            continue;
+        }
+        const double h = std::max(std::hypot(m.hinge[0].y, m.hinge[0].z), std::hypot(m.hinge[1].y, m.hinge[1].z));
+        if (h > 1e-4) ++hinged;
+        maxHinge = std::max(maxHinge, h);
+        maxStretch = std::max(maxStretch, m.plasticStretch);
+    }
+    std::printf("  dynamic: cut %s: step %.2f ms, %.1f s simulated in %.2f s (%.1fx real time)\n", what,
+                f.stableStep() * 1e3, seconds, wall, seconds / wall);
+    std::printf("    broke: %d bending (hinge past rotation capacity), %d tension, %d shear, %d buckling;"
+                " %d members hinged (max %.3f rad), max plastic stretch %.1f mm\n",
+                modes[static_cast<int>(FailureMode::Bending)], modes[static_cast<int>(FailureMode::Tension)],
+                modes[static_cast<int>(FailureMode::Shear)], modes[static_cast<int>(FailureMode::Buckling)],
+                hinged, maxHinge, maxStretch * 1e3);
+    std::printf("    floor above the cut: dropped %.0f mm (max %.0f), moving %.0f mm/s at the end\n",
+                (z0 - f.position(top).z()) * 1e3, maxDrop * 1e3, -f.velocity(top).z() * 1e3);
+    (void)steps;
 }
 
 }  // namespace
@@ -62,6 +111,10 @@ int main(int argc, char** argv) {
             std::printf("  max utilisation %.2f, largest settlement %.1f mm\n", uMax, -drop * 1e3);
             removalScenario(spec, bays / 2, bays / 2, "interior ground column");
             removalScenario(spec, 0, 0, "corner ground column");
+            if (floors <= 30) {
+                dynamicRemoval(spec, bays / 2, bays / 2, "interior column", 5.0);
+                dynamicRemoval(spec, 0, 0, "corner column", 5.0);
+            }
         }
     }
     return 0;

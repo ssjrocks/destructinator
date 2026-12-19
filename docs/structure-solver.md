@@ -39,16 +39,47 @@ failure of an overloaded cantilever, and mechanism detection.
 All towers sit at about 0.65 utilisation under their everyday load. Columns shorten 22 mm at 10 storeys and
 282 mm at 100 (elastic shortening; real towers are built long to make up for it).
 
+The static failure loop treats members as brittle (a member at capacity is removed), so it's only a quick
+screen. The dynamic solver below is the one that decides what happens in the game.
+
+## Dynamic solver (`DynamicFrame`)
+
+Corotational 3D beam elements stepped explicitly (symplectic Euler) at the stable step from a Gershgorin
+bound, mass lumped at the nodes (members plus the floor load they carry), fixed-end moments for distributed
+loads, rotary-inertia scaling, mass and stiffness-proportional damping (no mass damping on pieces cut loose,
+which fall freely). Plastic hinges at member ends (perfectly plastic, moment capacity reduced by axial
+force), tension yield with plastic stretch, fracture by hinge rotation capacity (0.05 rad), tension
+ductility (5 % of length), shear and buckling.
+
+Checked (8 tests): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
+0.3018 L vs 0.30174 L); first natural frequency of a cantilever (5.896 Hz vs 5.916 Hz Euler-Bernoulli); a
+large rigid rotation gives no force; elastic below 8 Mp/L (PL³/192EI); a three-hinge mechanism runs away
+when the beam can't develop axial tension; with ends held, the beam carries 1.5x its plastic collapse load in
+catenary tension at yield (0.335 m sag, matches the hand calculation); and with real connection rotation
+capacity the same beam fractures and falls.
+
+Designed steel towers, one ground column cut suddenly (5 s simulated, one thread):
+
+| Tower | Cut | Result | Speed |
+|---|---|---|---|
+| 10 storeys, 4x4 bays | corner | stands; 20 beams hinge up to 0.046 rad (8 % short of fracture); corner sags 425 mm | 42x real time |
+| 10 storeys, 4x4 bays | interior | the 40 beams framing into the column line fracture at their connections before catenary tension builds; the column stack above falls | 9.6x |
+| 30 storeys, 6x6 bays | corner | stands; corner sags 449 mm | 5.1x |
+| 30 storeys, 6x6 bays | interior | same punch-through as at 10 storeys | 1.5x |
+
 ## Not realistic yet
 
-- **Members are brittle.** A member at its capacity is removed. Real steel beams form plastic hinges and
-  keep carrying load while they rotate; at large deflection they hang like cables (catenary action). Because
-  of this, removing one interior ground column from the designed towers breaks every beam framing into that
-  column line (40 beams at 10 storeys) and drops the column stack above. That's a punch-through a real steel
-  moment frame usually wouldn't show. Next: plastic hinges, then corotational large-deflection analysis for
-  catenary action.
-- No dynamics yet: no dynamic amplification when a member goes suddenly, no impacts.
-- No slabs as members (their weight reaches the beams by tributary width) and no wind or lateral design.
-- Speed: factorising a 100-storey 6x6 tower takes 250 ms on one thread, fine in the background but too slow
-  for a fast cascade. Next: keep the factorisation and update it for each broken member (low-rank update),
-  nested-dissection ordering, multithreaded supernodal factorisation.
+- **No floor slabs as members.** Their weight reaches the beams by tributary width, but their strength
+  doesn't. In real buildings a composite concrete floor acts as a membrane and ties the frame together, and
+  it's often why a steel building survives losing an interior column. Without it the interior-cut results
+  above are on the pessimistic side. Next: slab grillage members with membrane action.
+- No contact: pieces that come loose fall through everything. In the game they go to Unreal's rigid-body
+  physics as debris.
+- Columns are single elements per storey, so they can't buckle geometrically: buckling is a capacity check
+  and breaks the member.
+- No wind or lateral design in the tower designer.
+- Static solver speed: factorising a 100-storey 6x6 tower takes 250 ms on one thread. That's fine at map load,
+  but a candidate for supernodal or multithreaded factorisation.
+- Dynamic solver speed: one thread. The step drops to 0.6 ms when a node is left with little mass (a column
+  stack whose beams broke away), and that slows the whole building. Next: multithreading, and handing loose
+  pieces to rigid-body physics at once.

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "Structure/FrameSolver.h"
 
-#include <Eigen/Geometry>
-#include <Eigen/Sparse>
-#include <Eigen/SparseCholesky>
+#include "DcEigenSparse.h"
 
 #include <algorithm>
 #include <chrono>

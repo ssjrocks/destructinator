@@ -2,6 +2,14 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-19: explicit dynamics for structures
+
+- **The dynamic structure solver steps explicitly (corotational beams), not implicitly as first planned.**
+  Measured: floor masses keep the stable step at 2-3 ms, and a 30-storey 6x6-bay steel tower simulates 5x
+  faster than real time on one thread, with no matrix factorisation per step. Explicit stepping handles
+  plasticity, fracture and large rotations without Newton iterations, and threads (or a GPU) split it
+  easily. The static LDLT solver stays for initial equilibrium and the inspect view.
+
 ## 2026-12-19: project start
 
 - **Engine: Unreal Engine 5.9, C++.** Chosen by the user over Godot 4.7 + C++ (Claude's suggestion) and an

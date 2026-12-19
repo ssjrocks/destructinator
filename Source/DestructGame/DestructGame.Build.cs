@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+//
+// Gameplay: player, tools and weapons, vehicles, UI.
+using UnrealBuildTool;
+
+public class DestructGame : ModuleRules
+{
+	public DestructGame(ReadOnlyTargetRules Target) : base(Target)
+	{
+		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		PublicDependencyModuleNames.AddRange(new string[] {
+			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "DestructCore"
+		});
+	}
+}
