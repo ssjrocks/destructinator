@@ -2,6 +2,13 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-19: art is our own or CC0
+
+- **Every asset is generated in code or CC0 (such as Poly Haven textures); no Fab or Megascans.** The user's
+  choice: the public GPL repo must build the whole game, and Fab assets are free for Unreal projects but can't be
+  redistributed. Map data keeps its own licences (OSM is ODbL, which asks for attribution and share-alike of the
+  map database), credited in THIRD_PARTY_NOTICES.md and in game.
+
 ## 2026-12-19: Lumen with hardware ray tracing
 
 - **Lumen traces with hardware ray tracing, not software (distance fields).** Software Lumen traces mesh

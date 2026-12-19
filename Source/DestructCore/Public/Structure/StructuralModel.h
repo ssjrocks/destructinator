@@ -12,6 +12,7 @@
 
 #include "DcEigen.h"
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -35,7 +36,13 @@ Material makeSteel(double fy = 345e6);
 // (4700 sqrt(fc[MPa]) MPa).
 Material makeConcrete(double fc = 40e6, double fyRebar = 420e6);
 
+enum class SectionShape : std::uint8_t { Rectangle, I, Box };
+
 struct Section {
+    // Outline, for contact and drawing: depth along local y, width along local z; web and flange (or wall)
+    // thickness for I and box sections.
+    SectionShape shape = SectionShape::Rectangle;
+    double depth = 0, width = 0, web = 0, flange = 0;
     // Stiffness properties.
     double A = 0;   // m^2
     double Iy = 0;  // m^4, bending deflecting along local z
@@ -98,6 +105,11 @@ struct Model {
     std::vector<Section> sections;
     std::vector<Member> members;
     std::vector<NodalLoad> loads;
+    // Floor areas as quads of four nodes in order round the edge. Their weight already reaches the beams as
+    // line loads; the quads are what falling parts land on, and what the game draws as floors.
+    std::vector<std::array<std::uint32_t, 4>> panels;
+    double panelThickness = 0.15;  // m, for contact and drawing
+    double panelStrength = 30e6;   // Pa, concrete cylinder strength of the panels (sets punching shear)
     Eigen::Vector3d gravity{0.0, 0.0, -9.81};
     bool selfWeight = true;
 

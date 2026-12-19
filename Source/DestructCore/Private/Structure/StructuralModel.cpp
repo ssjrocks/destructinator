@@ -47,6 +47,11 @@ Section makeSteelI(const Material& steel, double h, double b, double tw, double 
     s.Vy = 0.6 * steel.fy * h * tw;           // web shear (AISC G2.1, Cv = 1)
     s.Vz = 0.6 * steel.fy * 2.0 * b * tf;     // flange shear
     s.massPerLength = s.A * steel.density;
+    s.shape = SectionShape::I;
+    s.depth = h;
+    s.width = b;
+    s.web = tw;
+    s.flange = tf;
     return s;
 }
 
@@ -63,6 +68,9 @@ Section makeSteelBox(const Material& steel, double b, double t) {
     s.My = s.Mz = Z * steel.fy;
     s.Vy = s.Vz = 0.6 * steel.fy * 2.0 * b * t;  // two walls in each direction
     s.massPerLength = s.A * steel.density;
+    s.shape = SectionShape::Box;
+    s.depth = s.width = b;
+    s.web = s.flange = t;
     return s;
 }
 
@@ -88,6 +96,9 @@ Section makeConcreteRect(const Material& c, double b, double h, double rho, doub
     s.Vy = 2.0 * vc * b * (h - cover);
     s.Vz = 2.0 * vc * h * (b - cover);
     s.massPerLength = Ag * c.density;
+    s.shape = SectionShape::Rectangle;
+    s.depth = h;
+    s.width = b;
     return s;
 }
 

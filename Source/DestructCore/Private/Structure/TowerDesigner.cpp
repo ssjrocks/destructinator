@@ -147,6 +147,10 @@ Tower designSteelTower(const TowerSpec& spec) {
                 const double trib = (i == 0 || i == nx - 1) ? s / 4.0 : s / 2.0;
                 addBeam(t.node(i, j, level), t.node(i, j + 1, level), trib);
             }
+        for (int j = 0; j + 1 < ny; ++j)
+            for (int i = 0; i + 1 < nx; ++i)
+                m.panels.push_back({t.node(i, j, level), t.node(i + 1, j, level), t.node(i + 1, j + 1, level),
+                                    t.node(i, j + 1, level)});
     }
     return t;
 }

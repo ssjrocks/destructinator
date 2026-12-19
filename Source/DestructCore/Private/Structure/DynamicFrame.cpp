@@ -6,12 +6,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <limits>
 
 namespace dc::structure {
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
 
 // Initial local frame of a member, columns = local x, y, z (same convention as the static solver).
 Eigen::Matrix3d initialFrame(const Model& model, const Member& m, double& L) {
@@ -43,6 +45,23 @@ Eigen::Quaterniond fromRotationVector(const Eigen::Vector3d& phi) {
     return Eigen::Quaterniond(Eigen::AngleAxisd(a, phi / a));
 }
 
+std::uint64_t cellKey(long cx, long cy) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx)) << 32) |
+           static_cast<std::uint32_t>(cy);
+}
+
+double sectionRadius(const Section& s) { return std::max(0.05, 0.5 * std::max(s.depth, s.width)); }
+
+// What a flat-sided contact does to a node's spin: members aren't the spheres their nodes stand for, so
+// turning one on a face means tipping it over an edge, which takes up to the contact force times the
+// half-width. Below that the face holds it (taking at most a share of the spin each step, so it stays stable).
+Eigen::Vector3d rollingResistance(const Eigen::Vector3d& w, double fn, double radius, double J, double dt,
+                                  double stop) {
+    const double wl = w.norm();
+    if (wl < 1e-12) return Eigen::Vector3d::Zero();
+    return -w / wl * std::min(fn * radius, stop * J * wl / dt);
+}
+
 }  // namespace
 
 DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
@@ -54,15 +73,25 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     v_.assign(nN, Eigen::Vector3d::Zero());
     w_.assign(nN, Eigen::Vector3d::Zero());
     fext_.assign(nN, Eigen::Vector3d::Zero());
+    fuser_.assign(nN, Eigen::Vector3d::Zero());
+    fcontact_.assign(nN, Eigen::Vector3d::Zero());
+    mcontact_.assign(nN, Eigen::Vector3d::Zero());
     q_.assign(nN, Eigen::Quaterniond::Identity());
     m_.assign(nN, 0.0);
     J_.assign(nN, 0.0);
+    radius_.assign(nN, 0.05);
     fixed_.resize(nN);
     for (std::size_t i = 0; i < nN; ++i) fixed_[i] = model.nodes[i].fixed;
+    supported_.assign(nN, 1);
+    origin_.resize(nN);
+    for (std::uint32_t n = 0; n < nN; ++n) origin_[n] = n;
+    hasContact_.assign(nN, 0);
+    contact_.resize(nN);
     for (const NodalLoad& l : model.loads) fext_[l.node] += l.force;
 
     el_.resize(nM);
     state_.resize(nM);
+    braced_.assign(nM, 0);
     lineMass_.assign(nM, 0.0);
     const double g = model.gravity.norm();
     const Eigen::Vector3d gDir = g > 0 ? Eigen::Vector3d(model.gravity / g) : Eigen::Vector3d::Zero();
@@ -76,39 +105,89 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
         e.n0 = mem.n0;
         e.n1 = mem.n1;
         e.E0 = initialFrame(model, mem, e.L0);
+        state_[i].remaining = std::clamp(mem.remaining, 1e-3, 1.0);
+        setElementProperties(i);
         const Section& s = model.sections[mem.section];
-        const Material& mat = model.materials[mem.material];
-        const double r = std::clamp(mem.remaining, 1e-3, 1.0);
-        e.EA = mat.E * s.A * r;
-        e.GJ = mat.G * s.J * r;
-        e.EIy = mat.E * s.Iy * r;
-        e.EIz = mat.E * s.Iz * r;
-        e.Nt = s.Nt * r;
-        e.Nsquash = s.Nc * r;
-        const double Ncr = kPi * kPi * mat.E * std::min(s.Iy, s.Iz) * r / (e.L0 * e.L0);
-        e.NcEff = 1.0 / (1.0 / e.Nsquash + 1.0 / Ncr);
-        e.Mpy = s.My * r;
-        e.Mpz = s.Mz * r;
-        e.Vy = s.Vy * r;
-        e.Vz = s.Vz * r;
+        const double r = state_[i].remaining;
         e.wDist = mem.lineLoad;
         if (model.selfWeight) e.wDist += model.gravity * s.massPerLength * r;
         // Inertia: the member's own mass, plus the mass of whatever load it carries by gravity.
         const double loadMass = g > 0 ? std::max(0.0, mem.lineLoad.dot(gDir)) / g : 0.0;
         lineMass_[i] = s.massPerLength * r + loadMass;
         const double half = 0.5 * lineMass_[i] * e.L0;
-        m_[e.n0] += half;
-        m_[e.n1] += half;
-        J_[e.n0] += half * e.L0 * e.L0 / 12.0;
-        J_[e.n1] += half * e.L0 * e.L0 / 12.0;
-        fext_[e.n0] += 0.5 * e.L0 * e.wDist;
-        fext_[e.n1] += 0.5 * e.L0 * e.wDist;
+        for (std::uint32_t n : {e.n0, e.n1}) {
+            m_[n] += half;
+            J_[n] += half * e.L0 * e.L0 / 12.0;
+            fext_[n] += 0.5 * e.L0 * e.wDist;
+            radius_[n] = std::max(radius_[n], sectionRadius(s));
+        }
     }
     physicalJ_ = J_;
 
     out_.resize(nM);
     for (ElementOut& o : out_) o.f[0] = o.f[1] = o.m[0] = o.m[1] = Eigen::Vector3d::Zero();
-    pendingBreak_.assign(nM, 0);
+    pending_.assign(nM, Pending{});
+
+    rebuildTopology();
+
+    // Panels: their edge members, and a hash cell about the size of the largest panel.
+    const std::size_t nP = model.panels.size();
+    panelEdges_.assign(nP, {kNone, kNone, kNone, kNone});
+    panelActive_.assign(nP, 1);
+    panelCorner_.assign(nN, 0);
+    double extent = 1.0;
+    for (std::size_t p = 0; p < nP; ++p) {
+        const auto& c = model.panels[p];
+        for (int k = 0; k < 4; ++k) {
+            panelCorner_[c[k]] = 1;
+            const std::uint32_t a = c[k], b = c[(k + 1) % 4];
+            for (std::uint32_t s = nodeAdjStart_[a]; s < nodeAdjStart_[a + 1]; ++s) {
+                const std::uint32_t mi = nodeAdj_[s] >> 1;
+                const Element& e = el_[mi];
+                if ((e.n0 == a && e.n1 == b) || (e.n0 == b && e.n1 == a)) {
+                    panelEdges_[p][k] = mi;
+                    break;
+                }
+            }
+            extent = std::max(extent, (x0_[b] - x0_[a]).head<2>().cwiseAbs().maxCoeff());
+        }
+    }
+    cellSize_ = extent;
+    // A slab braces the beams it sits on against sideways (weak-axis) buckling.
+    for (std::size_t p = 0; p < nP; ++p)
+        for (std::uint32_t mi : panelEdges_[p])
+            if (mi != kNone) ++braced_[mi];
+    for (std::size_t i = 0; i < nM; ++i)
+        if (braced_[i] && !state_[i].failed) setElementProperties(i);
+    // Punching shear of the slab (ACI 318-19 22.6.5.2: 0.33 sqrt(f'c) on a perimeter d/2 out from the load).
+    punchStress_ = 0.33 * std::sqrt(model.panelStrength / 1e6) * 1e6;
+    punchDepth_ = 0.8 * model.panelThickness;
+    updatePanels();
+}
+
+void DynamicFrame::setElementProperties(std::size_t i) {
+    const Member& mem = model_.members[i];
+    const Section& s = model_.sections[mem.section];
+    const Material& mat = model_.materials[mem.material];
+    Element& e = el_[i];
+    const double r = state_[i].remaining;
+    e.EA = mat.E * s.A * r;
+    e.GJ = mat.G * s.J * r;
+    e.EIy = mat.E * s.Iy * r;
+    e.EIz = mat.E * s.Iz * r;
+    e.Nt = s.Nt * r;
+    e.Nsquash = s.Nc * r;
+    const double I = braced_[i] ? std::max(s.Iy, s.Iz) : std::min(s.Iy, s.Iz);
+    const double Ncr = kPi * kPi * mat.E * I * r / (e.L0 * e.L0);
+    e.NcEff = 1.0 / (1.0 / e.Nsquash + 1.0 / Ncr);
+    e.Mpy = s.My * r;
+    e.Mpz = s.Mz * r;
+    e.Vy = s.Vy * r;
+    e.Vz = s.Vz * r;
+}
+
+void DynamicFrame::rebuildTopology() {
+    const std::size_t nN = x_.size(), nM = el_.size();
     nodeAdjStart_.assign(nN + 1, 0);
     for (std::size_t i = 0; i < nM; ++i) {
         if (state_[i].failed) continue;
@@ -123,7 +202,30 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
         nodeAdj_[fill[el_[i].n0]++] = i << 1;
         nodeAdj_[fill[el_[i].n1]++] = (i << 1) | 1u;
     }
+    if (!panelActive_.empty()) updatePanels();
     updateStability();
+    topologyDirty_ = stabilityDirty_ = false;
+}
+
+void DynamicFrame::updatePanels() {
+    for (std::size_t p = 0; p < panelEdges_.size(); ++p) {
+        if (!panelActive_[p]) continue;
+        const auto& c = model_.panels[p];
+        bool edge[4];
+        for (int k = 0; k < 4; ++k) {
+            const std::uint32_t mi = panelEdges_[p][k];
+            const std::uint32_t a = c[k], b = c[(k + 1) % 4];
+            edge[k] = mi != kNone && !state_[mi].failed &&
+                      ((el_[mi].n0 == a && el_[mi].n1 == b) || (el_[mi].n0 == b && el_[mi].n1 == a));
+        }
+        // A slab spans one way between two opposite edges, or both ways.
+        if ((edge[0] && edge[2]) || (edge[1] && edge[3])) continue;
+        panelActive_[p] = 0;
+        for (std::uint32_t mi : panelEdges_[p]) {
+            if (mi == kNone || braced_[mi] == 0) continue;
+            if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
+        }
+    }
 }
 
 void DynamicFrame::updateStability() {
@@ -159,21 +261,46 @@ void DynamicFrame::updateStability() {
     double w2 = 0;
     for (std::size_t n = 0; n < nN; ++n)
         if (m_[n] > 0 && fixed_[n] != kFixAll) w2 = std::max(w2, kt[n] / m_[n]);
-    const double wMax = std::sqrt(std::max(w2, 1e-12));
+    wMax_ = std::sqrt(std::max(w2, 1e-12));
     // Rotary inertia scaling: no node may rotate faster than the fastest stretching mode.
-    for (std::size_t n = 0; n < nN; ++n) J_[n] = std::max(physicalJ_[n], kr[n] / (wMax * wMax));
+    J_.resize(nN);
+    for (std::size_t n = 0; n < nN; ++n) J_[n] = std::max(physicalJ_[n], kr[n] / (wMax_ * wMax_));
     const double z = settings_.stiffnessDamping;
-    stableDt_ = settings_.stepSafety * (2.0 / wMax) * (std::sqrt(1.0 + z * z) - z);
-    beta_ = 2.0 * z / wMax;
+    stableDt_ = settings_.stepSafety * (2.0 / wMax_) * (std::sqrt(1.0 + z * z) - z);
+    beta_ = 2.0 * z / wMax_;
+
+    // Symplectic Euler on x'' = -w2 x - c x' is stable while dt^2 w2 + 2 dt c <= 4. The members take part of
+    // that; contact gets 90 % of what is left at each node: a stiffness m wc^2 with damping 2 zeta m wc, and
+    // friction that stops at most a share of the sliding speed each step (it acts like a damper).
+    const double dt = stableDt_, zc = settings_.contactDamping;
+    contactW_.resize(nN);
+    slideStop_.resize(nN);
+    spinStop_.resize(nN);
+    for (std::size_t n = 0; n < nN; ++n) {
+        if (m_[n] <= 0) {
+            contactW_[n] = slideStop_[n] = spinStop_[n] = 0;
+            continue;
+        }
+        const double wt = kt[n] / m_[n], wr = kr[n] / J_[n];  // squared frequencies
+        const double margin = std::max(0.05, 0.9 * (4.0 - dt * dt * wt - 2.0 * dt * (beta_ * wt + settings_.massDamping)));
+        const double marginR = std::max(0.05, 0.9 * (4.0 - dt * dt * wr - 2.0 * dt * (beta_ * wr + settings_.massDamping)));
+        const double y = -2.0 * zc + std::sqrt(4.0 * zc * zc + margin);  // y^2 + 4 zeta y = margin
+        contactW_[n] = std::min(y / dt, 0.5 * wMax_);
+        slideStop_[n] = std::clamp(0.5 * margin, 0.02, 0.5);
+        spinStop_[n] = std::clamp(0.5 * marginR, 0.02, 0.5);
+    }
 }
 
 void DynamicFrame::startFromStatic(const SolveResult& r) {
-    for (std::size_t n = 0; n < x_.size(); ++n) {
+    const std::size_t count =
+        std::min<std::size_t>(x_.size(), static_cast<std::size_t>(r.nodeDisplacement.size() / 6));
+    for (std::size_t n = 0; n < count; ++n) {
         x_[n] = x0_[n] + r.nodeDisplacement.segment<3>(6 * static_cast<Eigen::Index>(n));
         q_[n] = fromRotationVector(r.nodeDisplacement.segment<3>(6 * static_cast<Eigen::Index>(n) + 3));
         v_[n].setZero();
         w_[n].setZero();
     }
+    wake();
 }
 
 double DynamicFrame::kineticEnergy() const {
@@ -183,10 +310,109 @@ double DynamicFrame::kineticEnergy() const {
     return k;
 }
 
+double DynamicFrame::totalMass() const {
+    double s = 0;
+    for (double m : m_) s += m;
+    return s;
+}
+
+void DynamicFrame::memberFrame(std::uint32_t i, Eigen::Vector3d& a, Eigen::Vector3d& b,
+                               Eigen::Matrix3d& axes) const {
+    const Element& e = el_[i];
+    a = x_[e.n0];
+    b = x_[e.n1];
+    const Eigen::Matrix3d t1 = q_[e.n0].toRotationMatrix() * e.E0;
+    const Eigen::Matrix3d t2 = q_[e.n1].toRotationMatrix() * e.E0;
+    const Eigen::Vector3d d = b - a;
+    const double l = d.norm();
+    const Eigen::Vector3d e1 = l > 1e-9 ? Eigen::Vector3d(d / l) : Eigen::Vector3d(t1.col(0));
+    Eigen::Vector3d e3 = e1.cross(0.5 * (t1.col(1) + t2.col(1)));
+    if (e3.squaredNorm() < 1e-12) e3 = e1.cross(t1.col(2)).cross(e1);
+    e3.normalize();
+    axes.col(0) = e1;
+    axes.col(1) = e3.cross(e1);
+    axes.col(2) = e3;
+}
+
+void DynamicFrame::setNodeForce(std::uint32_t node, const Eigen::Vector3d& f) {
+    fuser_[node] = f;
+    wake();
+}
+
+void DynamicFrame::setMemberRemaining(std::uint32_t i, double remaining) {
+    if (state_[i].failed) return;
+    if (remaining <= 1e-3) {
+        breakMember(i, FailureMode::None);
+        return;
+    }
+    state_[i].remaining = std::min(remaining, 1.0);
+    setElementProperties(i);
+    stabilityDirty_ = true;
+    wake();
+}
+
+std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
+    const std::uint32_t nn = static_cast<std::uint32_t>(x_.size());
+    x0_.push_back(x0_[from]);
+    x_.push_back(x_[from]);
+    v_.push_back(v_[from]);
+    w_.push_back(w_[from]);
+    q_.push_back(q_[from]);
+    fext_.push_back(Eigen::Vector3d::Zero());
+    fuser_.push_back(Eigen::Vector3d::Zero());
+    fcontact_.push_back(Eigen::Vector3d::Zero());
+    mcontact_.push_back(Eigen::Vector3d::Zero());
+    m_.push_back(0.0);
+    J_.push_back(0.0);
+    physicalJ_.push_back(0.0);
+    radius_.push_back(0.05);
+    fixed_.push_back(0);
+    supported_.push_back(1);
+    panelCorner_.push_back(0);
+    origin_.push_back(origin_[from]);
+    hasContact_.push_back(0);
+    contact_.emplace_back();
+    return nn;
+}
+
+void DynamicFrame::releaseEnd(std::uint32_t i, int end, FailureMode why) {
+    DynamicMemberState& st = state_[i];
+    if (st.failed || st.released[end]) return;
+    Element& e = el_[i];
+    const std::uint32_t n = end == 0 ? e.n0 : e.n1;
+    // The end needs a node of its own unless it's the only member there (and the node is free).
+    bool shared = fixed_[n] != 0;
+    // (The adjacency is rebuilt after the step, so check that the other member still uses this node.)
+    for (std::uint32_t s = nodeAdjStart_[n]; s < nodeAdjStart_[n + 1] && !shared; ++s) {
+        const std::uint32_t other = nodeAdj_[s] >> 1;
+        if (other != i && !state_[other].failed && (el_[other].n0 == n || el_[other].n1 == n)) shared = true;
+    }
+    st.released[end] = true;
+    if (st.failure == FailureMode::None) st.failure = why;
+    if (shared) {
+        const std::uint32_t nn = addNodeCopy(n);
+        const double half = 0.5 * lineMass_[i] * e.L0, jj = half * e.L0 * e.L0 / 12.0;
+        m_[n] = std::max(0.0, m_[n] - half);
+        m_[nn] = half;
+        physicalJ_[n] = std::max(0.0, physicalJ_[n] - jj);
+        physicalJ_[nn] = jj;
+        fext_[n] -= 0.5 * e.L0 * e.wDist;
+        fext_[nn] = 0.5 * e.L0 * e.wDist;
+        const double r = sectionRadius(model_.sections[model_.members[i].section]);
+        // An end let go at ground level lies on the ground; don't push it out of the ground.
+        radius_[nn] = std::clamp(x_[nn].z() - settings_.groundZ, 0.0, r);
+        (end == 0 ? e.n0 : e.n1) = nn;
+        topologyDirty_ = true;
+    }
+    events_.push_back({time_, i, DynamicEvent::Kind::Released, why, end});
+    stabilityDirty_ = true;
+    wake();
+}
+
 void DynamicFrame::breakMember(std::uint32_t i, FailureMode why) {
     if (state_[i].failed) return;
     state_[i].failed = true;
-    state_[i].failure = why;
+    if (state_[i].failure == FailureMode::None) state_[i].failure = why;
     const Element& e = el_[i];
     // The broken member leaves the frame with its mass and its load (it becomes debris).
     const double half = 0.5 * lineMass_[i] * e.L0;
@@ -195,19 +421,28 @@ void DynamicFrame::breakMember(std::uint32_t i, FailureMode why) {
         physicalJ_[n] = std::max(0.0, physicalJ_[n] - half * e.L0 * e.L0 / 12.0);
         fext_[n] -= 0.5 * e.L0 * e.wDist;
     }
-    stabilityDirty_ = true;
+    events_.push_back({time_, i, DynamicEvent::Kind::Removed, why, -1});
+    topologyDirty_ = true;
+    wake();
+}
+
+std::vector<DynamicEvent> DynamicFrame::takeEvents() {
+    std::vector<DynamicEvent> out;
+    out.swap(events_);
+    return out;
 }
 
 void DynamicFrame::elementForces(std::size_t i, double dt) {
     Element& e = el_[i];
     DynamicMemberState& st = state_[i];
     const Eigen::Vector3d d = x_[e.n1] - x_[e.n0];
-    const double l = d.norm();
+    const double l = std::max(d.norm(), 1e-6);
     const Eigen::Vector3d e1 = d / l;
     const Eigen::Matrix3d t1 = q_[e.n0].toRotationMatrix() * e.E0;
     const Eigen::Matrix3d t2 = q_[e.n1].toRotationMatrix() * e.E0;
-    const Eigen::Vector3d qy = 0.5 * (t1.col(1) + t2.col(1));
-    const Eigen::Vector3d e3 = e1.cross(qy).normalized();
+    Eigen::Vector3d e3 = e1.cross(0.5 * (t1.col(1) + t2.col(1)));
+    if (e3.squaredNorm() < 1e-12) e3 = e1.cross(t1.col(2)).cross(e1);
+    e3.normalize();
     const Eigen::Vector3d e2 = e3.cross(e1);
     Eigen::Matrix3d E;
     E.col(0) = e1;
@@ -239,16 +474,18 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
         m2y = e.EIy / L * (2 * a1y + 4 * a2y);
     };
 
-    // Axial: elastic-perfectly-plastic in tension (yield at Nt, then it stretches); in compression it
-    // squashes at the squash load. Buckling is checked against the member's buckling load below.
+    // Axial: elastic-perfectly-plastic. In tension it yields at Nt and stretches; in compression it
+    // squashes at the squash load, or once buckled, folds at its residual buckling load.
+    const double residual = settings_.residualBuckling * e.NcEff;
+    const double compCap = st.buckled ? residual : e.Nsquash;
     double N = e.EA / L * (def[0] - st.plasticStretch);
     if (settings_.plasticHinges) {
         if (N > e.Nt) {
             st.plasticStretch += (N - e.Nt) * L / e.EA;
             N = e.Nt;
-        } else if (-N > e.Nsquash) {
-            st.plasticStretch -= (-N - e.Nsquash) * L / e.EA;
-            N = -e.Nsquash;
+        } else if (-N > compCap) {
+            st.plasticStretch -= (-N - compCap) * L / e.EA;
+            N = -compCap;
         }
     }
     double m1y, m1z, m2y, m2z;
@@ -287,24 +524,52 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     st.mz[0] = m1z - meq1z;
     st.my[1] = m2y - meq2y;
     st.mz[1] = m2z - meq2z;
+    const double vy = std::abs((st.mz[0] + st.mz[1]) / l) + std::abs(wl.y()) * l / 2;
+    const double vz = std::abs((st.my[0] + st.my[1]) / l) + std::abs(wl.z()) * l / 2;
+    {
+        const double nU = N >= 0 ? N / e.Nt : -N / e.Nsquash;
+        double mU = 0;
+        for (int k = 0; k < 2; ++k) mU = std::max({mU, std::abs(st.my[k]) / e.Mpy, std::abs(st.mz[k]) / e.Mpz});
+        const double bU = N < 0 ? -N / (st.buckled ? residual : e.NcEff) : 0.0;
+        st.utilisation = std::max({nU + mU, bU, vy / e.Vy, vz / e.Vz});
+    }
 
     if (settings_.fracture) {
-        const double vy = std::abs((st.mz[0] + st.mz[1]) / l) + std::abs(wl.y()) * l / 2;
-        const double vz = std::abs((st.my[0] + st.my[1]) / l) + std::abs(wl.z()) * l / 2;
-        FailureMode why = FailureMode::None;
-        const bool ruptured = settings_.plasticHinges
-                                  ? st.plasticStretch > settings_.tensionDuctility * L
-                                  : N > e.Nt;
-        if (ruptured) why = FailureMode::Tension;
-        else if (-N > e.NcEff * (1.0 + 1e-9)) why = FailureMode::Buckling;
-        else if (vy > e.Vy || vz > e.Vz) why = FailureMode::Shear;
-        else if (settings_.plasticHinges &&
-                 (std::hypot(h[0].y, h[0].z) > settings_.rotationCapacity ||
-                  std::hypot(h[1].y, h[1].z) > settings_.rotationCapacity))
-            why = FailureMode::Bending;
-        if (why != FailureMode::None) {
-            // Applied after the parallel pass (it changes node masses). It carries nothing this step.
-            pendingBreak_[i] = static_cast<std::uint8_t>(why);
+        Pending& pd = pending_[i];
+        const bool free0 = st.released[0], free1 = st.released[1];
+        const double rot0 = std::hypot(h[0].y, h[0].z), rot1 = std::hypot(h[1].y, h[1].z);
+        auto worseEnd = [&]() {
+            if (free0) return 1;
+            if (free1) return 0;
+            if (rot0 != rot1) return rot0 > rot1 ? 0 : 1;
+            return std::hypot(st.my[0], st.mz[0]) >= std::hypot(st.my[1], st.mz[1]) ? 0 : 1;
+        };
+        auto release = [&](int end, FailureMode why) {
+            pd.actions |= end == 0 ? kRelease0 : kRelease1;
+            pd.mode = why;
+        };
+        if (!(free0 && free1)) {
+            if (!st.buckled && -N > e.NcEff * (1.0 + 1e-9)) {
+                st.buckled = true;
+                if (st.failure == FailureMode::None) st.failure = FailureMode::Buckling;
+                pd.actions |= kBuckled;
+                pd.mode = FailureMode::Buckling;
+            }
+            if (st.buckled && (!settings_.plasticHinges || -st.plasticStretch > settings_.crushStrain * L)) {
+                pd.actions |= kRelease0 | kRelease1 | kCrushed;
+                pd.mode = FailureMode::Buckling;
+            } else if (settings_.plasticHinges ? st.plasticStretch > settings_.tensionDuctility * L
+                                               : N > e.Nt) {
+                release(worseEnd(), FailureMode::Tension);
+            } else if (vy > e.Vy || vz > e.Vz) {
+                release(worseEnd(), FailureMode::Shear);
+            } else if (settings_.plasticHinges) {
+                if (!free0 && rot0 > settings_.rotationCapacity) release(0, FailureMode::Bending);
+                if (!free1 && rot1 > settings_.rotationCapacity) release(1, FailureMode::Bending);
+            }
+        }
+        if (pd.actions & (kRelease0 | kRelease1 | kRemove)) {
+            // Applied after the parallel pass (it changes the nodes). It carries nothing this step.
             ElementOut& o = out_[i];
             o.f[0] = o.f[1] = o.m[0] = o.m[1] = Eigen::Vector3d::Zero();
             return;
@@ -333,16 +598,139 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     o.m[1] = E * (Eigen::Vector3d(0, meq2y, meq2z) - C2);
 }
 
-void DynamicFrame::applyPendingBreaks() {
-    for (std::size_t i = 0; i < pendingBreak_.size(); ++i) {
-        if (!pendingBreak_[i]) continue;
-        breakMember(static_cast<std::uint32_t>(i), static_cast<FailureMode>(pendingBreak_[i]));
-        pendingBreak_[i] = 0;
+void DynamicFrame::applyPending() {
+    for (std::size_t i = 0; i < pending_.size(); ++i) {
+        const Pending p = pending_[i];
+        if (!p.actions) continue;
+        pending_[i] = Pending{};
+        const auto idx = static_cast<std::uint32_t>(i);
+        if (p.actions & kBuckled) events_.push_back({time_, idx, DynamicEvent::Kind::Buckled, p.mode, -1});
+        if (p.actions & kRemove) {
+            breakMember(idx, p.mode);
+            continue;
+        }
+        if (p.actions & kCrushed) events_.push_back({time_, idx, DynamicEvent::Kind::Crushed, p.mode, -1});
+        if (p.actions & kRelease0) releaseEnd(idx, 0, p.mode);
+        if (p.actions & kRelease1) releaseEnd(idx, 1, p.mode);
+        wake();
+    }
+}
+
+void DynamicFrame::findPanelContacts(double dt) {
+    const std::size_t nN = x_.size(), nP = model_.panels.size();
+    panelCells_.clear();
+    for (std::size_t p = 0; p < nP; ++p) {
+        if (!panelActive_[p]) continue;
+        const auto& c = model_.panels[p];
+        double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+        for (int k = 0; k < 4; ++k)
+            for (int a = 0; a < 2; ++a) {
+                lo[a] = std::min(lo[a], x_[c[k]][a]);
+                hi[a] = std::max(hi[a], x_[c[k]][a]);
+            }
+        const long cx0 = std::lround(std::floor(lo[0] / cellSize_));
+        const long cx1 = std::lround(std::floor(hi[0] / cellSize_));
+        const long cy0 = std::lround(std::floor(lo[1] / cellSize_));
+        const long cy1 = std::lround(std::floor(hi[1] / cellSize_));
+        if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > 64) continue;  // torn far apart: no longer a floor
+        for (long cx = cx0; cx <= cx1; ++cx)
+            for (long cy = cy0; cy <= cy1; ++cy)
+                panelCells_.emplace_back(cellKey(cx, cy), static_cast<std::uint32_t>(p));
+    }
+    std::sort(panelCells_.begin(), panelCells_.end());
+
+    const double half = 0.5 * model_.panelThickness;
+    const double zeta = settings_.contactDamping, mu = settings_.friction;
+    const std::size_t threads = threadCount();
+    parallelFor(nN, std::max<std::size_t>(256, nN / (4 * threads) + 1), [&](std::size_t b, std::size_t e) {
+        for (std::size_t n = b; n < e; ++n) {
+            hasContact_[n] = 0;
+            if (fixed_[n] == kFixAll || m_[n] <= 0) continue;
+            const Eigen::Vector3d& x = x_[n];
+            const std::uint64_t key = cellKey(std::lround(std::floor(x.x() / cellSize_)),
+                                              std::lround(std::floor(x.y() / cellSize_)));
+            const auto range =
+                std::equal_range(panelCells_.begin(), panelCells_.end(), std::make_pair(key, 0u),
+                                 [](const auto& a, const auto& c) { return a.first < c.first; });
+            double bestPen = 0;
+            PanelContact best{};
+            Eigen::Vector3d bestNormal = Eigen::Vector3d::UnitZ();
+            const double reach = radius_[n] + half;
+            // A slab sits on its own beams and columns (the model puts its plane through their axes), so
+            // nothing that was part of its edges collides with it, even after letting go.
+            const std::uint32_t o = origin_[n];
+            for (auto it = range.first; it != range.second; ++it) {
+                const auto& c = model_.panels[it->second];
+                if (c[0] == o || c[1] == o || c[2] == o || c[3] == o) continue;
+                static constexpr int tri[2][3] = {{0, 1, 2}, {0, 2, 3}};
+                for (const auto& t : tri) {
+                    const Eigen::Vector3d& p0 = x_[c[t[0]]];
+                    const Eigen::Vector3d v0 = x_[c[t[1]]] - p0, v1 = x_[c[t[2]]] - p0;
+                    Eigen::Vector3d nrm = v0.cross(v1);
+                    const double len = nrm.norm();
+                    if (len < 1e-9) continue;
+                    nrm /= len;
+                    if (nrm.z() < 0) nrm = -nrm;
+                    const double dist = (x - p0).dot(nrm);
+                    if (dist > reach || dist < 0) continue;  // from above only: below the mid-plane it's through
+                    const Eigen::Vector3d v2 = x - dist * nrm - p0;
+                    const double d00 = v0.dot(v0), d01 = v0.dot(v1), d11 = v1.dot(v1);
+                    const double d20 = v2.dot(v0), d21 = v2.dot(v1), den = d00 * d11 - d01 * d01;
+                    const double wb = (d11 * d20 - d01 * d21) / den, wd = (d00 * d21 - d01 * d20) / den;
+                    const double wa = 1.0 - wb - wd;
+                    if (wa < -1e-6 || wb < -1e-6 || wd < -1e-6) continue;
+                    const double pen = reach - dist;
+                    if (pen > bestPen) {
+                        bestPen = pen;
+                        best.corner[0] = c[t[0]];
+                        best.corner[1] = c[t[1]];
+                        best.corner[2] = c[t[2]];
+                        best.w[0] = wa;
+                        best.w[1] = wb;
+                        best.w[2] = wd;
+                        bestNormal = nrm;
+                    }
+                }
+            }
+            if (bestPen <= 0) continue;
+            Eigen::Vector3d vSurface = Eigen::Vector3d::Zero();
+            for (int k = 0; k < 3; ++k) vSurface += best.w[k] * v_[best.corner[k]];
+            const Eigen::Vector3d vrel = v_[n] - vSurface;
+            const double vn = vrel.dot(bestNormal);
+            const double wc = contactW_[n], k = m_[n] * wc * wc, c = 2.0 * zeta * m_[n] * wc;
+            // The slab can't push back harder than its punching shear: past that, whatever landed on it
+            // crushes its way through (and falls on once below the mid-plane).
+            const double side = 2.0 * radius_[n] + punchDepth_;
+            const double fn = std::min(k * bestPen - c * vn, punchStress_ * 4.0 * side * punchDepth_);
+            if (fn <= 0) continue;
+            const Eigen::Vector3d vt = vrel - vn * bestNormal;
+            const double vtl = vt.norm();
+            Eigen::Vector3d f = fn * bestNormal;
+            if (vtl > 1e-9) f -= vt / vtl * std::min(mu * fn, slideStop_[n] * m_[n] * vtl / dt);
+            best.force = f;
+            best.moment = rollingResistance(w_[n], fn, radius_[n], J_[n], dt, spinStop_[n]);
+            contact_[n] = best;
+            hasContact_[n] = 1;
+        }
+    });
+    // The panels' corners carry the reactions (serial: corners are shared).
+    for (std::size_t n = 0; n < nN; ++n) {
+        fcontact_[n].setZero();
+        mcontact_[n].setZero();
+    }
+    for (std::size_t n = 0; n < nN; ++n) {
+        if (!hasContact_[n]) continue;
+        const PanelContact& pc = contact_[n];
+        fcontact_[n] += pc.force;
+        mcontact_[n] = pc.moment;
+        for (int k = 0; k < 3; ++k) fcontact_[pc.corner[k]] -= pc.w[k] * pc.force;
     }
 }
 
 void DynamicFrame::moveNodes(std::size_t begin, std::size_t end, double dt) {
     const double c = settings_.massDamping;
+    const bool ground = settings_.contact && std::isfinite(settings_.groundZ);
+    const double zeta = settings_.contactDamping, mu = settings_.friction;
     for (std::size_t n = begin; n < end; ++n) {
         const std::uint8_t fx = fixed_[n];
         if (fx == kFixAll || m_[n] <= 0) {
@@ -350,7 +738,7 @@ void DynamicFrame::moveNodes(std::size_t begin, std::size_t end, double dt) {
             w_[n].setZero();
             continue;
         }
-        Eigen::Vector3d f = fext_[n], mom = Eigen::Vector3d::Zero();
+        Eigen::Vector3d f = fext_[n] + fuser_[n] + fcontact_[n], mom = mcontact_[n];
         for (std::uint32_t k = nodeAdjStart_[n]; k < nodeAdjStart_[n + 1]; ++k) {
             const std::uint32_t a = nodeAdj_[k], i = a >> 1;
             if (state_[i].failed) continue;
@@ -360,6 +748,20 @@ void DynamicFrame::moveNodes(std::size_t begin, std::size_t end, double dt) {
         if (supported_[n]) {
             f -= c * m_[n] * v_[n];
             mom -= c * J_[n] * w_[n];
+        }
+        if (ground) {
+            const double pen = settings_.groundZ + radius_[n] - x_[n].z();
+            if (pen > 0) {
+                const double wc = contactW_[n], k = m_[n] * wc * wc, cn = 2.0 * zeta * m_[n] * wc;
+                const double fn = k * pen - cn * v_[n].z();
+                if (fn > 0) {
+                    f.z() += fn;
+                    const Eigen::Vector2d vt = v_[n].head<2>();
+                    const double vtl = vt.norm();
+                    if (vtl > 1e-9) f.head<2>() -= vt / vtl * std::min(mu * fn, slideStop_[n] * m_[n] * vtl / dt);
+                    mom += rollingResistance(w_[n], fn, std::max(radius_[n], 0.05), J_[n], dt, spinStop_[n]);
+                }
+            }
         }
         v_[n] += dt / m_[n] * f;
         w_[n] += dt / J_[n] * mom;
@@ -375,28 +777,37 @@ void DynamicFrame::moveNodes(std::size_t begin, std::size_t end, double dt) {
 void DynamicFrame::step(double dt) {
     // About four chunks per thread keeps the threads evenly busy; small frames run on one thread.
     const std::size_t threads = threadCount();
-    const std::size_t nM = el_.size(), nN = x_.size();
-    std::atomic<bool> anyBreak{false};
+    const std::size_t nM = el_.size();
+    std::atomic<bool> anyPending{false};
     parallelFor(nM, std::max<std::size_t>(128, nM / (4 * threads) + 1), [&](std::size_t b, std::size_t e) {
-        bool broke = false;
+        bool found = false;
         for (std::size_t i = b; i < e; ++i) {
             if (state_[i].failed) continue;
             elementForces(i, dt);
-            broke |= pendingBreak_[i] != 0;
+            found |= pending_[i].actions != 0;
         }
-        if (broke) anyBreak.store(true, std::memory_order_relaxed);
+        if (found) anyPending.store(true, std::memory_order_relaxed);
     });
-    if (anyBreak.load(std::memory_order_relaxed)) applyPendingBreaks();
-    parallelFor(nN, std::max<std::size_t>(256, nN / (4 * threads) + 1),
-                [&](std::size_t b, std::size_t e) { moveNodes(b, e, dt); });
-    time_ += dt;
-    if (stabilityDirty_) {
+    if (anyPending.load(std::memory_order_relaxed)) applyPending();
+    if (topologyDirty_) {
+        rebuildTopology();
+    } else if (stabilityDirty_) {
         updateStability();
         stabilityDirty_ = false;
     }
+    if (settings_.contact && !model_.panels.empty()) findPanelContacts(dt);
+    const std::size_t nN = x_.size();
+    parallelFor(nN, std::max<std::size_t>(256, nN / (4 * threads) + 1),
+                [&](std::size_t b, std::size_t e) { moveNodes(b, e, dt); });
+    time_ += dt;
+    double v2 = 0;
+    for (std::size_t n = 0; n < nN; ++n)
+        if (fixed_[n] != kFixAll) v2 = std::max(v2, v_[n].squaredNorm());
+    quietTime_ = v2 < settings_.restSpeed * settings_.restSpeed ? quietTime_ + dt : 0.0;
 }
 
 int DynamicFrame::advance(double seconds) {
+    if (atRest()) return 0;
     int steps = 0;
     double left = seconds;
     while (left > 1e-12) {

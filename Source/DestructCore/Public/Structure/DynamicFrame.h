@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 //
 // Nonlinear dynamic frame: corotational 3D beam elements stepped explicitly in time, with plastic hinges
-// at member ends, fracture when a hinge has rotated past its capacity, and large displacements, so a
-// frame can sag, swing, hang from its beams in tension (catenary action) and break apart.
+// at member ends, large displacements, connections that let go, and contact with the ground and with floor
+// panels. A frame can sag, swing, hang from its beams in tension (catenary action), break apart, and its
+// falling parts land on the floors below (progressive collapse) and on the ground.
 //
 // Corotational means each element's deformation is measured in a frame that moves and rotates with it:
 // rigid motion produces no forces however large, and the element's small-strain stiffness is the same
@@ -10,12 +11,22 @@
 // floor load they carry). Distributed loads also apply their fixed-end moments, so a single element
 // bends under its floor load as it does in the static solver.
 //
+// Failure:
+// - A hinge that has rotated past the connection's rotation capacity, a member that has stretched past its
+//   tension ductility, or a member end over its shear capacity lets go of its connection: that end gets a
+//   node of its own, so the member hangs from its other end, or falls with its share of the floor.
+// - A member over its buckling load buckles: it keeps a residual share of that load while it folds and
+//   shortens, and once crushed it lets go of both ends.
+// - A member can also be removed outright (cut through, blown away).
+//
+// Contact: nodes are spheres the size of their members' sections. They land on the ground plane and on
+// floor panels (Model::panels) of other parts of the frame, with penalty springs, damping and Coulomb
+// friction, and the panels' corners carry the reaction. Members don't touch members yet.
+//
 // Stepping is symplectic Euler at a fixed step under the stable limit set by the stiffest member. Nodes'
 // rotary inertia is scaled up where needed so rotation never sets a smaller step than stretching
 // (standard rotary-inertia scaling in explicit codes; it only slows rotations above that frequency).
-//
-// Each step runs in parallel (dc::parallelFor): every element computes its end forces into its own slot,
-// then every node sums the slots of its members and moves. Results don't depend on the thread count.
+// Each step runs in parallel (dc::parallelFor); results don't depend on the thread count.
 #pragma once
 
 #include "Structure/FrameSolver.h"
@@ -23,7 +34,9 @@
 
 #include "DcEigen.h"
 
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace dc::structure {
@@ -33,12 +46,25 @@ struct DynamicSettings {
     double stiffnessDamping = 0.05; // damping ratio at the highest frequency (kills numerical ringing)
     double stepSafety = 0.8;        // fraction of the stable time step used
     bool plasticHinges = true;
-    double rotationCapacity = 0.05; // rad of plastic rotation at which a member end fractures
-    // Plastic stretch (share of the member's length) at which a member yielding in tension ruptures,
+    double rotationCapacity = 0.05; // rad of plastic rotation at which a connection fractures
+    // Plastic stretch (share of the member's length) at which a member yielding in tension tears loose,
     // connections included. Steel itself stretches 15-20 % before it breaks; bolted and welded
     // connections give out much sooner.
     double tensionDuctility = 0.05;
-    bool fracture = true;           // break members past tension ductility, shear or buckling capacity
+    bool fracture = true;           // let go past rotation capacity, tension ductility, shear; buckle
+    // A buckled member keeps this share of its buckling load while it folds; once it has shortened by
+    // crushStrain of its length it is crushed and lets go of both ends.
+    double residualBuckling = 0.3;
+    double crushStrain = 0.3;
+    // Contact of nodes with the ground plane z = groundZ (none while it's -infinity) and with floor panels.
+    bool contact = true;
+    double groundZ = -std::numeric_limits<double>::infinity();
+    double friction = 0.5;
+    double contactDamping = 0.5;    // damping ratio of the contact springs
+    // At rest: every node slower than restSpeed for restTime. A frame at rest isn't stepped until something
+    // changes (a force, damage, a release).
+    double restSpeed = 5e-3;
+    double restTime = 1.0;
 };
 
 struct HingeState {
@@ -47,13 +73,27 @@ struct HingeState {
 };
 
 struct DynamicMemberState {
-    bool failed = false;
-    FailureMode failure = FailureMode::None;
+    bool failed = false;                       // removed from the frame
+    FailureMode failure = FailureMode::None;   // the first failure that happened to it
+    bool released[2] = {false, false};         // end has let go of its connection
+    bool buckled = false;
+    double remaining = 1.0;                    // share of the cross-section left
     HingeState hinge[2];
-    double plasticStretch = 0;  // m of permanent elongation from yielding in tension (or squashing, < 0)
+    double plasticStretch = 0;  // m of permanent elongation from yielding (or shortening, < 0)
     // Latest internal actions (local, on the member): axial force (+ tension), end moments.
     double axial = 0, torsion = 0;
     double my[2] = {0, 0}, mz[2] = {0, 0};
+    // Largest share of a capacity in use: axial, end moments, shear. Above 1 it is yielding.
+    double utilisation = 0;
+};
+
+struct DynamicEvent {
+    enum class Kind : std::uint8_t { Released, Buckled, Crushed, Removed };
+    double time = 0;
+    std::uint32_t member = 0;
+    Kind kind = Kind::Released;
+    FailureMode mode = FailureMode::None;
+    int end = -1;  // for Released: which end
 };
 
 class DynamicFrame {
@@ -64,27 +104,49 @@ public:
     // equilibrium instead of dropping onto its supports.
     void startFromStatic(const SolveResult& r);
 
-    // Advance by `seconds` in steps no larger than the stable step. Returns the number of steps.
+    // Advance by `seconds` in steps no larger than the stable step. Returns the number of steps (0 while
+    // the frame is at rest).
     int advance(double seconds);
     void step(double dt);
 
     double stableStep() const { return stableDt_; }
     double time() const { return time_; }
+    bool atRest() const { return quietTime_ >= settings_.restTime; }
+    void wake() { quietTime_ = 0; }
 
+    // Nodes: the model's, then one more for every connection that has let go.
+    std::size_t nodeCount() const { return x_.size(); }
     Eigen::Vector3d position(std::uint32_t node) const { return x_[node]; }
     Eigen::Vector3d displacement(std::uint32_t node) const { return x_[node] - x0_[node]; }
     Eigen::Vector3d velocity(std::uint32_t node) const { return v_[node]; }
     Eigen::Quaterniond orientation(std::uint32_t node) const { return q_[node]; }
     double nodeMass(std::uint32_t node) const { return m_[node]; }
+    bool nodeSupported(std::uint32_t node) const { return supported_[node] != 0; }
     double kineticEnergy() const;
+    double totalMass() const;
 
+    const Model& model() const { return model_; }
+    DynamicSettings& settings() { return settings_; }
     const DynamicMemberState& member(std::uint32_t i) const { return state_[i]; }
     std::size_t memberCount() const { return state_.size(); }
+    std::uint32_t memberNode(std::uint32_t i, int end) const { return end == 0 ? el_[i].n0 : el_[i].n1; }
+    // Current end positions and local axes (columns: x along the member, y, z) for drawing.
+    void memberFrame(std::uint32_t i, Eigen::Vector3d& a, Eigen::Vector3d& b, Eigen::Matrix3d& axes) const;
+    // Whether a floor panel still has beams to span between (two opposite edges connected).
+    bool panelActive(std::size_t p) const { return panelActive_[p] != 0; }
 
-    // External force on a node (N), constant until changed (e.g. a load a test ramps up).
-    void setNodeForce(std::uint32_t node, const Eigen::Vector3d& f) { fext_[node] = f; }
-    // Remove a member at once (cut, blown away).
+    // External force on a node (N), on top of gravity, until changed.
+    void setNodeForce(std::uint32_t node, const Eigen::Vector3d& f);
+    // Share of a member's cross-section left (tools remove material): stiffness and strength scale with it.
+    // Zero removes the member.
+    void setMemberRemaining(std::uint32_t i, double remaining);
+    // Let go of a member's connection at one end (end 0 or 1).
+    void releaseEnd(std::uint32_t i, int end, FailureMode why = FailureMode::None);
+    // Remove a member at once (cut through, blown away). Its mass and load leave with it.
     void breakMember(std::uint32_t i, FailureMode why = FailureMode::None);
+
+    // Failures since the last call.
+    std::vector<DynamicEvent> takeEvents();
 
 private:
     struct Element {
@@ -97,16 +159,33 @@ private:
         double prevDef[7] = {0, 0, 0, 0, 0, 0, 0};       // deformations last step (for damping)
         bool hasPrev = false;
     };
-
     // Forces and moments an element applies to its two end nodes this step (global).
     struct ElementOut {
         Eigen::Vector3d f[2], m[2];
     };
+    // What an element found this step that changes the frame; applied after the parallel pass.
+    struct Pending {
+        std::uint8_t actions = 0;
+        FailureMode mode = FailureMode::None;
+    };
+    enum : std::uint8_t { kRelease0 = 1, kRelease1 = 2, kRemove = 4, kBuckled = 8, kCrushed = 16 };
+    // A node resting on (or hitting) a floor panel this step.
+    struct PanelContact {
+        std::uint32_t corner[3];
+        double w[3];
+        Eigen::Vector3d force;  // on the node; the corners get -force * w
+        Eigen::Vector3d moment; // rolling resistance on the node
+    };
 
+    void setElementProperties(std::size_t i);
     void elementForces(std::size_t e, double dt);
-    void applyPendingBreaks();
-    void moveNodes(std::size_t n0, std::size_t n1, double dt);
+    void applyPending();
+    void findPanelContacts(double dt);
+    void moveNodes(std::size_t begin, std::size_t end, double dt);
+    void rebuildTopology();
     void updateStability();
+    std::uint32_t addNodeCopy(std::uint32_t from);
+    void updatePanels();
 
     Model model_;
     DynamicSettings settings_;
@@ -114,16 +193,32 @@ private:
     std::vector<DynamicMemberState> state_;
     std::vector<double> lineMass_;  // kg/m carried by each member (own mass + gravity load)
     std::vector<ElementOut> out_;
-    std::vector<std::uint8_t> pendingBreak_;  // FailureMode found this step, applied after the pass
+    std::vector<Pending> pending_;
+    std::vector<DynamicEvent> events_;
     // Members at each node, as (member << 1 | end), nodeAdj_[nodeAdjStart_[n] .. nodeAdjStart_[n + 1]).
     std::vector<std::uint32_t> nodeAdjStart_, nodeAdj_;
-    std::vector<Eigen::Vector3d> x0_, x_, v_, w_, fext_;
+    // Nodes.
+    std::vector<Eigen::Vector3d> x0_, x_, v_, w_, fext_, fuser_, fcontact_, mcontact_;
     std::vector<Eigen::Quaterniond> q_;
-    std::vector<double> m_, J_, physicalJ_;
+    std::vector<double> m_, J_, physicalJ_, radius_;
+    // Per node, what contact may add without leaving the explicit step's stability region: contact
+    // frequency (rad/s) and the largest share of the sliding / spinning speed friction may take per step.
+    std::vector<double> contactW_, slideStop_, spinStop_;
     std::vector<std::uint8_t> fixed_;
     std::vector<std::uint8_t> supported_;  // node still connected to a support
-    double stableDt_ = 0, beta_ = 0, time_ = 0;
-    bool stabilityDirty_ = false;
+    std::vector<std::uint8_t> panelCorner_; // node is a corner of some panel (bit per panel is too much)
+    std::vector<std::uint32_t> origin_;     // the model node a node was copied from (itself if original)
+    // Panels: edge members (between consecutive corners), whether active, and contacts this step.
+    std::vector<std::array<std::uint32_t, 4>> panelEdges_;  // member index or UINT32_MAX
+    std::vector<std::uint8_t> panelActive_;
+    std::vector<std::uint8_t> braced_;      // per member: active panels it edges (the slab braces it)
+    double punchStress_ = 0, punchDepth_ = 0;
+    std::vector<std::uint8_t> hasContact_;
+    std::vector<PanelContact> contact_;
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> panelCells_;  // (cell key, panel), sorted
+    double cellSize_ = 10.0;
+    double stableDt_ = 0, beta_ = 0, wMax_ = 0, time_ = 0, quietTime_ = 0;
+    bool stabilityDirty_ = false, topologyDirty_ = false;
 };
 
 }  // namespace dc::structure

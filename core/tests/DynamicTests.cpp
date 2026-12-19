@@ -227,10 +227,185 @@ TEST(connections_with_real_rotation_capacity_let_go_under_the_same_load) {
     ds.massDamping = 470;
     DynamicFrame f(sp.m, ds);
     f.setNodeForce(sp.mid, {0, 0, -1.5 * sp.Pc});
+    const double mass = f.totalMass();
     f.advance(1.0);
-    CHECK(f.member(0).failed || f.member(1).failed);
-    const DynamicMemberState& broken = f.member(0).failed ? f.member(0) : f.member(1);
-    CHECK(broken.failure == FailureMode::Bending);
+    const DynamicMemberState &a = f.member(0), &b = f.member(1);
+    CHECK(a.released[0] || a.released[1] || b.released[0] || b.released[1]);
+    CHECK(a.failure == FailureMode::Bending || b.failure == FailureMode::Bending);
+    int released = 0;
+    for (const DynamicEvent& ev : f.takeEvents()) {
+        CHECK(ev.kind == DynamicEvent::Kind::Released && ev.mode == FailureMode::Bending);
+        ++released;
+    }
+    CHECK(released >= 1);
+    // Letting go moves mass to new nodes but loses none.
+    CHECK_REL(f.totalMass(), mass, 1e-12);
+    // Once its connections have let go, the beam comes down: nothing holds the load any more.
+    double fastest = 0;
+    for (std::uint32_t i = 0; i < 2; ++i)
+        for (int end = 0; end < 2; ++end) fastest = std::min(fastest, f.velocity(f.memberNode(i, end)).z());
+    CHECK(fastest < -1.0);
+    std::printf("    %d connection ends let go, %zu nodes after\n", released, f.nodeCount());
+}
+
+TEST(a_dropped_beam_comes_to_rest_on_the_ground) {
+    Model m;
+    const Material st = makeSteel();
+    const auto mat = m.addMaterial(st);
+    const Section s = makeSteelI(st, 0.30, 0.135, 0.0075, 0.012);
+    const auto sec = m.addSection(s);
+    const auto a = m.addNode({0, 0, 1.0}), b = m.addNode({3, 0, 1.2}), c = m.addNode({6, 0, 1.4});
+    m.addMember(a, b, sec, mat, MemberRole::Beam);
+    m.addMember(b, c, sec, mat, MemberRole::Beam);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    DynamicFrame f(m, ds);
+    double t = 0;
+    while (!f.atRest() && t < 20) {
+        f.advance(0.1);
+        t += 0.1;
+    }
+    CHECK(f.atRest());
+    CHECK(f.advance(0.1) == 0);  // asleep: no work until something wakes it
+    // Each node rests at its section's half-depth above the ground (the contact's own give is tiny).
+    for (std::uint32_t n : {a, b, c}) CHECK(std::abs(f.position(n).z() - 0.15) < 2e-3);
+    // Friction held it: the slope it fell from pushes it sideways only a little.
+    CHECK(std::abs(f.position(a).x()) < 0.5);
+    std::printf("    at rest %.1f s after the drop, z = %.4f / %.4f / %.4f m\n", t, f.position(a).z(),
+                f.position(b).z(), f.position(c).z());
+}
+
+namespace {
+
+// A 6 m square bay on four 3 m steel columns, its floor one panel on four edge beams.
+struct Bay {
+    Model m;
+    std::uint32_t corner[4]{}, edge[4]{}, column[4]{};
+    std::uint32_t piece[3]{};
+};
+
+Bay bay(bool withPiece) {
+    Bay b;
+    const Material st = makeSteel();
+    const auto mat = b.m.addMaterial(st);
+    const auto beam = b.m.addSection(makeSteelI(st, 0.40, 0.18, 0.0086, 0.0135));
+    const auto col = b.m.addSection(makeSteelBox(st, 0.30, 0.016));
+    const double xy[4][2] = {{0, 0}, {6, 0}, {6, 6}, {0, 6}};
+    for (int k = 0; k < 4; ++k) {
+        const auto base = b.m.addNode({xy[k][0], xy[k][1], 0}, kFixAll);
+        b.corner[k] = b.m.addNode({xy[k][0], xy[k][1], 3});
+        b.column[k] = b.m.addMember(base, b.corner[k], col, mat, MemberRole::Column);
+    }
+    for (int k = 0; k < 4; ++k)
+        b.edge[k] = b.m.addMember(b.corner[k], b.corner[(k + 1) % 4], beam, mat, MemberRole::Beam);
+    b.m.panels.push_back({b.corner[0], b.corner[1], b.corner[2], b.corner[3]});
+    if (withPiece) {
+        // A 2 m steel box offcut dropped from 1 m above the floor.
+        const auto box = b.m.addSection(makeSteelBox(st, 0.20, 0.010));
+        for (int k = 0; k < 3; ++k) b.piece[k] = b.m.addNode({2.0 + k, 2.5, 4.0});
+        b.m.addMember(b.piece[0], b.piece[1], box, mat, MemberRole::Beam);
+        b.m.addMember(b.piece[1], b.piece[2], box, mat, MemberRole::Beam);
+    }
+    return b;
+}
+
+}  // namespace
+
+TEST(a_floor_panel_catches_what_falls_on_it_and_carries_its_weight) {
+    auto columnLoad = [](DynamicFrame& f, const Bay& b) {
+        double n = 0;
+        for (std::uint32_t c : b.column) n -= f.member(c).axial;
+        return n;
+    };
+    const Bay empty = bay(false), loaded = bay(true);
+    DynamicSettings ds;
+    ds.massDamping = 5;
+    DynamicFrame f0(empty.m, ds), f1(loaded.m, ds);
+    f0.advance(3.0);
+    for (int k = 0; k < 40 && !f1.atRest(); ++k) f1.advance(0.1);
+    double pieceMass = 0;
+    for (std::uint32_t n : loaded.piece) pieceMass += f1.nodeMass(n);
+    const double g = loaded.m.gravity.norm();
+    // It lies on the floor (half the slab plus half its own depth above the corners' plane) ...
+    const double floorZ = 0.25 * (f1.position(loaded.corner[0]).z() + f1.position(loaded.corner[1]).z() +
+                                  f1.position(loaded.corner[2]).z() + f1.position(loaded.corner[3]).z());
+    for (std::uint32_t n : loaded.piece) CHECK(std::abs(f1.position(n).z() - (floorZ + 0.075 + 0.10)) < 5e-3);
+    // ... and its weight goes down the columns.
+    const double extra = columnLoad(f1, loaded) - columnLoad(f0, empty);
+    CHECK_REL(extra, pieceMass * g, 0.02);
+    std::printf("    offcut %.0f kg rests at z = %.3f m; columns carry %.2f kN more (its weight %.2f kN)\n",
+                pieceMass, f1.position(loaded.piece[1]).z(), extra / 1e3, pieceMass * g / 1e3);
+}
+
+TEST(a_panel_goes_when_its_supporting_edges_go) {
+    const Bay b = bay(false);
+    DynamicFrame f(b.m);
+    CHECK(f.panelActive(0));
+    f.breakMember(b.edge[0]);
+    f.advance(1e-4);
+    CHECK(f.panelActive(0));  // still spans between edges 1 and 3
+    f.breakMember(b.edge[1]);
+    f.advance(1e-4);
+    CHECK(!f.panelActive(0));
+}
+
+TEST(an_overloaded_column_buckles_then_crushes) {
+    Model m;
+    m.selfWeight = false;
+    const Material st = makeSteel();
+    const auto mat = m.addMaterial(st);
+    const Section s = makeSteelBox(st, 0.20, 0.008);
+    const auto sec = m.addSection(s);
+    const auto base = m.addNode({0, 0, 0}, kFixAll);
+    const auto top = m.addNode({0, 0, 4}, kFixUx | kFixUy);
+    const auto col = m.addMember(base, top, sec, mat, MemberRole::Column);
+    DynamicFrame f(m);
+    const double Ncr = kPi * kPi * st.E * s.Iz / 16.0;
+    const double NcEff = 1.0 / (1.0 / s.Nc + 1.0 / Ncr);
+    // Loaded slowly (a sudden load overshoots to twice its static value), below its buckling load it
+    // stands.
+    for (int k = 1; k <= 50; ++k) {
+        f.setNodeForce(top, {0, 0, -0.9 * NcEff * k / 50});
+        f.advance(0.01);
+    }
+    f.advance(0.2);
+    CHECK(!f.member(col).buckled);
+    CHECK(f.takeEvents().empty());
+    // Above it, it buckles, folds at its residual capacity, and once shortened by 30 % is crushed.
+    double tBuckle = -1, tCrush = -1;
+    int releases = 0;
+    for (int k = 1; k <= 400 && tCrush < 0; ++k) {
+        f.setNodeForce(top, {0, 0, -std::min(1.1, 0.9 + 0.2 * k / 20) * NcEff});
+        f.advance(0.01);
+        for (const DynamicEvent& ev : f.takeEvents()) {
+            if (ev.kind == DynamicEvent::Kind::Buckled) tBuckle = ev.time;
+            if (ev.kind == DynamicEvent::Kind::Crushed) tCrush = ev.time;
+            if (ev.kind == DynamicEvent::Kind::Released) ++releases;
+        }
+        if (tBuckle >= 0 && tCrush < 0) CHECK(-f.member(col).axial <= 0.3 * NcEff * (1 + 1e-6));
+    }
+    CHECK(tBuckle >= 0 && tCrush > tBuckle);
+    CHECK(releases == 2);
+    CHECK(f.member(col).failure == FailureMode::Buckling);
+    std::printf("    buckled at %.3f s, crushed at %.3f s\n", tBuckle, tCrush);
+}
+
+TEST(cutting_into_members_weakens_them) {
+    Rod r = cantilever();
+    const double P = 0.002 * r.EI / (r.L * r.L);
+    DynamicSettings ds;
+    ds.massDamping = 50;
+    DynamicFrame f(r.m, ds);
+    f.setNodeForce(r.ids.back(), {0, 0, -P});
+    f.advance(3.0);
+    const double before = f.displacement(r.ids.back()).z();
+    // Half the section left everywhere: half the stiffness, twice the deflection.
+    for (std::uint32_t i = 0; i < f.memberCount(); ++i) f.setMemberRemaining(i, 0.5);
+    f.advance(4.0);
+    CHECK_REL(f.displacement(r.ids.back()).z(), 2 * before, 1e-2);
+    // Cut right through, the root lets go and the rest falls away.
+    f.setMemberRemaining(0, 0);
+    CHECK(f.member(0).failed);
 }
 
 TEST(dynamic_results_do_not_depend_on_the_thread_count) {
@@ -241,18 +416,22 @@ TEST(dynamic_results_do_not_depend_on_the_thread_count) {
     CHECK(st.ok);
     auto run = [&](unsigned threads) {
         dc::setThreadCount(threads);
-        DynamicFrame f(t.model);
+        DynamicSettings ds;
+        ds.groundZ = 0;
+        DynamicFrame f(t.model, ds);
         f.startFromStatic(st);
-        f.breakMember(t.column(0, 0, 0));
-        f.advance(0.5);
+        f.breakMember(t.column(1, 1, 0));  // an interior cut: connections let go and floors fall
+        f.advance(1.0);
         std::vector<Vector3d> x;
-        for (std::size_t n = 0; n < t.model.nodes.size(); ++n) x.push_back(f.position(static_cast<std::uint32_t>(n)));
+        for (std::size_t n = 0; n < f.nodeCount(); ++n) x.push_back(f.position(static_cast<std::uint32_t>(n)));
         return x;
     };
     const unsigned before = dc::threadCount();
     const auto one = run(1), many = run(8);
     dc::setThreadCount(before);
+    CHECK(one.size() == many.size());
+    CHECK(one.size() > t.model.nodes.size());  // some connections did let go
     double diff = 0;
-    for (std::size_t n = 0; n < one.size(); ++n) diff = std::max(diff, (one[n] - many[n]).norm());
+    for (std::size_t n = 0; n < std::min(one.size(), many.size()); ++n) diff = std::max(diff, (one[n] - many[n]).norm());
     CHECK(diff == 0.0);
 }

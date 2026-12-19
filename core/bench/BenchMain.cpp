@@ -46,45 +46,55 @@ void dynamicRemoval(const TowerSpec& spec, int ci, int cj, const char* what, dou
     const SolveResult st = solveStatic(t.model);
     if (!st.ok) return;
     DynamicSettings ds;
+    ds.groundZ = 0.0;
     DynamicFrame f(t.model, ds);
     f.startFromStatic(st);
     f.advance(0.2);  // settle the small mismatch between the static and dynamic load models
     const std::uint32_t top = t.node(ci, cj, 1);
     const double z0 = f.position(top).z();
+    const double mass0 = f.totalMass();
     f.breakMember(t.column(ci, cj, 0), FailureMode::None);
+    f.takeEvents();
     const auto t0 = std::chrono::steady_clock::now();
     int steps = 0;
-    double maxDrop = 0;
-    for (double sim = 0; sim < seconds; sim += 0.05) {
+    double maxDrop = 0, restAt = -1;
+    double sim = 0;
+    for (; sim < seconds && restAt < 0; sim += 0.05) {
         steps += f.advance(0.05);
         maxDrop = std::max(maxDrop, z0 - f.position(top).z());
+        if (f.atRest()) restAt = sim;
     }
-    const double wall =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    int hinged = 0;
-    int modes[6] = {0, 0, 0, 0, 0, 0};
-    double maxHinge = 0, maxStretch = 0;
+    seconds = sim;
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    int released[6] = {0, 0, 0, 0, 0, 0}, buckled = 0, crushed = 0, hinged = 0;
+    for (const DynamicEvent& ev : f.takeEvents()) {
+        if (ev.kind == DynamicEvent::Kind::Released) ++released[static_cast<int>(ev.mode)];
+        if (ev.kind == DynamicEvent::Kind::Buckled) ++buckled;
+        if (ev.kind == DynamicEvent::Kind::Crushed) ++crushed;
+    }
     for (std::size_t i = 0; i < f.memberCount(); ++i) {
-        const DynamicMemberState& m = f.member(i);
-        if (m.failed) {
-            if (i != t.column(ci, cj, 0)) ++modes[static_cast<int>(m.failure)];
-            continue;
-        }
-        const double h = std::max(std::hypot(m.hinge[0].y, m.hinge[0].z), std::hypot(m.hinge[1].y, m.hinge[1].z));
-        if (h > 1e-4) ++hinged;
-        maxHinge = std::max(maxHinge, h);
-        maxStretch = std::max(maxStretch, m.plasticStretch);
+        const DynamicMemberState& m = f.member(static_cast<std::uint32_t>(i));
+        if (!m.failed && std::max(std::hypot(m.hinge[0].y, m.hinge[0].z), std::hypot(m.hinge[1].y, m.hinge[1].z)) > 1e-4)
+            ++hinged;
     }
-    std::printf("  dynamic: cut %s: step %.2f ms, %.1f s simulated in %.2f s (%.1fx real time)\n", what,
-                f.stableStep() * 1e3, seconds, wall, seconds / wall);
-    std::printf("    broke: %d bending (hinge past rotation capacity), %d tension, %d shear, %d buckling;"
-                " %d members hinged (max %.3f rad), max plastic stretch %.1f mm\n",
-                modes[static_cast<int>(FailureMode::Bending)], modes[static_cast<int>(FailureMode::Tension)],
-                modes[static_cast<int>(FailureMode::Shear)], modes[static_cast<int>(FailureMode::Buckling)],
-                hinged, maxHinge, maxStretch * 1e3);
-    std::printf("    floor above the cut: dropped %.0f mm (max %.0f), moving %.0f mm/s at the end\n",
-                (z0 - f.position(top).z()) * 1e3, maxDrop * 1e3, -f.velocity(top).z() * 1e3);
-    (void)steps;
+    // Mass that came down: nodes within 2 m of the ground that started above it.
+    double down = 0, standing = 0;
+    for (std::size_t n = 0; n < f.nodeCount(); ++n) {
+        const auto id = static_cast<std::uint32_t>(n);
+        if (f.position(id).z() - f.displacement(id).z() < 1.0) continue;  // started on the ground
+        (f.position(id).z() < 2.0 ? down : standing) += f.nodeMass(id);
+    }
+    std::printf("  dynamic: cut %s: %d steps, %.1f s simulated in %.2f s (%.1fx real time)%s\n", what, steps,
+                seconds, wall, seconds / std::max(wall, 1e-9),
+                restAt >= 0 ? "" : ", still moving at the end");
+    if (restAt >= 0) std::printf("    at rest %.1f s after the cut\n", restAt);
+    std::printf("    connections let go: %d bending, %d tension, %d shear; %d members buckled, %d crushed;"
+                " %d members hinged\n",
+                released[static_cast<int>(FailureMode::Bending)], released[static_cast<int>(FailureMode::Tension)],
+                released[static_cast<int>(FailureMode::Shear)], buckled, crushed, hinged);
+    std::printf("    floor above the cut dropped %.0f mm (max %.0f); %.0f t of %.0f t on the ground,"
+                " %.0f t still up\n",
+                (z0 - f.position(top).z()) * 1e3, maxDrop * 1e3, down / 1e3, mass0 / 1e3, standing / 1e3);
 }
 
 // Simulated seconds per wall second for one cut, at several thread counts.
@@ -145,8 +155,8 @@ int main(int argc, char** argv) {
             removalScenario(spec, bays / 2, bays / 2, "interior ground column");
             removalScenario(spec, 0, 0, "corner ground column");
             if (floors <= 30) {
-                dynamicRemoval(spec, bays / 2, bays / 2, "interior column", 5.0);
-                dynamicRemoval(spec, 0, 0, "corner column", 5.0);
+                dynamicRemoval(spec, bays / 2, bays / 2, "interior column", 10.0);
+                dynamicRemoval(spec, 0, 0, "corner column", 60.0);
             }
         }
     }

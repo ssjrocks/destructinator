@@ -48,24 +48,58 @@ Corotational 3D beam elements stepped explicitly (symplectic Euler) at the stabl
 bound, mass lumped at the nodes (members plus the floor load they carry), fixed-end moments for distributed
 loads, rotary-inertia scaling, mass and stiffness-proportional damping (no mass damping on pieces cut loose,
 which fall freely). Plastic hinges at member ends (perfectly plastic, moment capacity reduced by axial
-force), tension yield with plastic stretch, fracture by hinge rotation capacity (0.05 rad), tension
-ductility (5 % of length), shear and buckling.
+force), tension yield with plastic stretch.
 
-Checked (8 tests): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
+**How members fail.** What breaks is a member's *connection*, not the member:
+- A connection lets go when its hinge rotation passes the rotation capacity (0.05 rad, typical of steel
+  moment connections), when the member's plastic stretch passes 5 % of its length (the more rotated end
+  goes), or when shear passes its capacity. The released end gets a node of its own carrying half the
+  member's mass and load, so the member hangs from its other end or falls free.
+- A column (or any member) pushed past its buckling load (Rankine-Gordon, from the storey length) buckles:
+  it keeps 30 % of its buckling load and shortens plastically at that load. Once shortened by 30 % it is
+  crushed and lets go of both ends. Beams under a live slab buckle about their strong axis only (the slab
+  braces them sideways).
+- Tools take section away (`setMemberRemaining`): stiffness and every capacity scale with what is left; at
+  nothing left the member is removed.
+- Every change is reported as an event (released, buckled, crushed, removed) with the time and the mode.
+
+**Contact.** Nodes stand for the members' sections (radius half the section depth). They land on the
+ground plane and on floor panels (each bay's slab, a quad on its four corner nodes), with friction (0.5) and
+a flat-face rolling resistance (a member turns over an edge only when the moment beats the contact force
+times its half-width, so a beam lying on its flange stays put and a standing column topples only once its
+weight is outside its base). A slab passes what lands on it to its corner nodes, so its beams and columns
+carry it, but it can't push back harder than its punching shear (ACI 318: 0.33 sqrt(f'c) on the perimeter
+d/2 out from the load, about 0.5 MN for a 150 mm slab under a 0.5 m beam): past that, the piece crushes its
+way through and falls on. A slab stays while two opposite edges are still connected. Nothing collides with the
+slab it was part of (the model puts slabs through the beam axes, though they sit on top). Contact
+stiffness, damping and friction are sized at each node from what the step's stability limit leaves free.
+
+**At rest.** When every node has been slower than 5 mm/s for a second, the frame stops stepping until
+something changes it (a force, a cut, a release).
+
+Checked (14 tests): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
 0.3018 L vs 0.30174 L); first natural frequency of a cantilever (5.896 Hz vs 5.916 Hz Euler-Bernoulli); a
 large rigid rotation gives no force; elastic below 8 Mp/L (PL³/192EI); a three-hinge mechanism runs away
 when the beam can't develop axial tension; with ends held, the beam carries 1.5x its plastic collapse load in
-catenary tension at yield (0.335 m sag, matches the hand calculation); and with real connection rotation
-capacity the same beam fractures and falls.
+catenary tension at yield (0.335 m sag, matches the hand calculation); with real connection rotation
+capacity the same beam's connections let go and it falls, with no mass lost; a dropped beam comes to rest at
+its half-depth on the ground and goes to sleep; a 119 kg offcut dropped on a slab rests on it, and the
+columns below carry exactly its weight (1.17 kN); a slab goes when its supporting edges go; a slowly loaded
+column stands below its buckling load and above it buckles, folds and is crushed; halving every section
+doubles a cantilever's deflection; results are bit-identical at any thread count, through a collapse.
 
-Designed steel towers, one ground column cut suddenly (5 s simulated, one thread):
+Designed steel towers, one ground column cut suddenly, ground at z = 0 (`dc_bench`, 16 threads):
 
 | Tower | Cut | Result | Speed |
 |---|---|---|---|
-| 10 storeys, 4x4 bays | corner | stands; 20 beams hinge up to 0.046 rad (8 % short of fracture); corner sags 425 mm | 42x real time |
-| 10 storeys, 4x4 bays | interior | the 40 beams framing into the column line fracture at their connections before catenary tension builds; the column stack above falls | 9.6x |
-| 30 storeys, 6x6 bays | corner | stands; corner sags 449 mm | 5.1x |
-| 30 storeys, 6x6 bays | interior | same punch-through as at 10 storeys | 1.5x |
+| 10 storeys, 4x4 bays | corner | stands; 20 beams hinge; corner sags 425 mm; at rest after 14.9 s | 30x real time |
+| 10 storeys, 4x4 bays | interior | the four beams into the column on every floor let go at their outer connections (their support moment is the larger), the column stack falls with them and crushes on the ground: 886 t of 7203 t comes down, the rest stands; at rest after 17 s | 6.7x |
+| 30 storeys, 6x6 bays | corner | stands; corner sags 449 mm; at rest after 15.7 s | 3.9x |
+| 30 storeys, 6x6 bays | interior | the same, over 30 floors: 2618 t of 49622 t down | 1.1x |
+
+Before slab contact was capped at punching shear, beam ends landing on the floor below hit like steel on
+steel (tens of MN against columns good for 10 MN), the neighbouring columns buckled and the collapse
+spread through most of the building. Real slabs punch through first.
 
 ### Threads
 
@@ -89,13 +123,15 @@ next to rendering and Chaos, so the game figures will be lower. That is to be me
   doesn't. In real buildings a composite concrete floor acts as a membrane and ties the frame together, and
   it's often why a steel building survives losing an interior column. Without it the interior-cut results
   above are on the pessimistic side. Next: slab grillage members with membrane action.
-- No contact: pieces that come loose fall through everything. In the game they go to Unreal's rigid-body
-  physics as debris.
-- Columns are single elements per storey, so they can't buckle geometrically: buckling is a capacity check
-  and breaks the member.
+- Members don't collide with each other, only nodes with slabs and the ground: a falling beam passes
+  through a column, and debris lands on the nodes it hits, not along its whole length.
+- Columns are single elements per storey, so they can't buckle geometrically: buckling is a capacity check,
+  then the residual-strength model above.
+- A slab has no strength of its own beyond punching: it can't span over a lost beam or tie the frame as
+  a membrane.
 - No wind or lateral design in the tower designer.
 - Static solver speed: factorising a 100-storey 6x6 tower takes 250 ms on one thread. That's fine at map load,
   but a candidate for supernodal or multithreaded factorisation.
-- Dynamic solver speed: the step drops to 0.6 ms when a node is left with little mass (a column stack
-  whose beams broke away), and that slows the whole building. Next: hand loose pieces to rigid-body physics
-  at once, and step quiet parts of a building less often.
+- Dynamic solver speed: loose pieces are light and stiff, so once there is debris the step drops about 4x
+  (to 0.6 ms) and slows the whole building: the 30-storey interior collapse runs at 1.1x real time. Next:
+  hand pieces that no longer touch the structure to rigid-body physics, and step quiet parts less often.
