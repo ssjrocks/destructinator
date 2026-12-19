@@ -4,6 +4,7 @@
 # Runs the Unreal editor on the project on an invisible display (tools/offscreen.sh: capped, nice 10,
 # stopped if a game appears on the GPU), with sound off and the frame rate capped. Log: build/logs/editor.log
 #   tools/editor.sh [--shaders] [--mem 40G] [extra editor args...]
+# Unreal 5.9's built-in MCP server (port 8000) stays off in these runs.
 # --shaders: quit by itself once shader compiling is done (tools/editor/quit_when_shaders_done.py).
 # UE_ROOT picks the engine (default ~/Games/UnrealEngine/UE_5.9.0).
 set -euo pipefail
@@ -26,5 +27,7 @@ log=$root/build/logs/editor.log
 # A log that stops growing for 15 minutes means a hang or a dialog nobody can see.
 exec "$root/tools/offscreen.sh" --mem "$mem" --size 1600x900 --stall "$log:15" -- \
     "$editor" "$root/Destructinator.uproject" -vulkan -unattended -nosplash -nosound -windowed \
-    -ResX=1600 -ResY=900 -log -stdout -FullStdOutLogOutput -ExecCmds="t.MaxFPS 30" "${extra[@]}" \
+    -ResX=1600 -ResY=900 -log -stdout -FullStdOutLogOutput -ExecCmds="t.MaxFPS 30" \
+    "-ini:EditorPerProjectUserSettings:[/Script/ModelContextProtocol.ModelContextProtocolSettings]:bAutoStartServer=False" \
+    "${extra[@]}" \
     >> "$log" 2>&1

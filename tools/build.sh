@@ -16,6 +16,20 @@ case $kind in
     *) echo "usage: build.sh [editor|game] [Development|DebugGame|Shipping]" >&2; exit 2 ;;
 esac
 [[ -x $UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh ]] || { echo "build.sh: no engine at $UE_ROOT" >&2; exit 1; }
+# Unreal's .NET tools match every folder name ignoring case, on Linux too, and take the first match: with
+# both ~/Games and ~/games present they look for the engine in the wrong one and crash. Catch that here.
+for p in "$UE_ROOT/Engine/Binaries/DotNET" "$root/Source"; do
+    d=$p
+    while [[ $d != / ]]; do
+        parent=$(dirname "$d") name=$(basename "$d")
+        if dup=$(ls -a "$parent" | grep -ix -- "$name" | grep -vx -- "$name"); then
+            echo "build.sh: $parent has both '$name' and '$dup'. Unreal's build tools ignore case in paths" \
+                 "and will pick the wrong one; rename or remove one of them." >&2
+            exit 1
+        fi
+        d=$parent
+    done
+done
 # Up to 16 compiler processes at about 1.5 GB each fit the 32 GB cap.
 exec heavy -m 32G -- "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh" "$target" Linux "$config" \
     -Project="$root/Destructinator.uproject" -WaitMutex -NoHotReload -MaxParallelActions=16

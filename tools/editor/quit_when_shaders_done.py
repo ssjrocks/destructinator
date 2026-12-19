@@ -48,6 +48,8 @@ def _quit(why):
     unreal.log(f"destructinator: {why}; quitting the editor")
     if _handle is not None:
         unreal.unregister_slate_post_tick_callback(_handle)
+    # -ExecutePythonScript closes the editor as soon as this flag is cleared.
+    unreal.EditorPythonScripting.set_keep_python_script_alive(False)
     unreal.SystemLibrary.quit_editor()
 
 
@@ -71,5 +73,7 @@ def _tick(_delta):
         _quit(f"time limit of {LIMIT:.0f} s reached")
 
 
+# -ExecutePythonScript closes the editor once the script returns, unless the script asks to stay alive.
+unreal.EditorPythonScripting.set_keep_python_script_alive(True)
 _handle = unreal.register_slate_post_tick_callback(_tick)
 unreal.log(f"destructinator: watching shader workers (idle {IDLE:.0f} s, limit {LIMIT:.0f} s)")
