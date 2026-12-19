@@ -49,7 +49,8 @@ if (( packaged )); then
 else
     cmd=("$editor" "$root/Destructinator.uproject" "$map" -game)
 fi
+# No core dumps: a crashing test run would otherwise leave apport a dump of several GB.
 exec "$root/tools/offscreen.sh" "${gpu[@]}" --mem "$mem" --size "$size" --stall "$log:10" -- \
-    "${cmd[@]}" -vulkan -unattended -nosplash -nosound -windowed \
+    prlimit --core=0 -- "${cmd[@]}" -vulkan -unattended -nosplash -nosound -windowed \
     -ResX="$w" -ResY="$h" -log -stdout -FullStdOutLogOutput -ExecCmds="t.MaxFPS $fps, r.VSync 0" \
     "${extra[@]}" >> "$log" 2>&1

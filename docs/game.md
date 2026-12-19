@@ -69,11 +69,29 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/test_block.txt              # scr
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # every tool, by effect
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
+tools/test_game.sh [--packaged]                                            # headless: the tools' effects, pass/fail
 ```
 
 `tools/game.sh` runs the game from the editor build on an invisible display (`tools/offscreen.sh`: capped,
 low priority, stopped if a game appears on the GPU). Screenshots go to `Saved/Screenshots`, frame times to
-`Saved/Bench`. The commands are listed in `Source/DestructGame/Public/DestructGameMode.h`.
+`Saved/Bench`. The commands are listed in `Source/DestructGame/Public/DestructGameMode.h`. `--packaged` runs the
+packaged game (`tools/package.sh`) instead, whose Saved folder is `build/package/Linux/Destructinator/Saved`.
+Runs switch crash reports and the update check off unless given `--reports` / `--update-check`, and never
+write core dumps.
+
+## Releases
+
+```bash
+tools/package.sh          # Development build, cooked, under heavy; reports on (server from app-reports' config.local)
+tools/test_game.sh --packaged
+tools/release.sh          # pre-release v<ProjectVersion> with docs/releases/<version>.md as its notes
+```
+
+Checked for 0.1.0 (2026-12-19): the packaged game passes `test_game.sh`; the downloaded archive matches its
+checksum, holds no run data and starts; a problem report, an Unreal fatal error (`debug crash`) and a segfault
+(`debug gpf`) each arrived on the report server as one report with a named call stack; the update check finds
+the release when the game is told it is 0.0.9 and shows the notice, and says 0.1.0 is the newest otherwise.
+Not checked: F9 opening the release page in a browser (it would open on the desktop).
 
 Use `--no-present` for anything timed: NVIDIA's Vulkan driver can't present to Xvfb directly and copies every
 frame through the X socket, about 40 ms a frame at 1080p (measured with perf: 82 % of the RHI thread in

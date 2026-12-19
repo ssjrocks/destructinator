@@ -4,6 +4,8 @@
 #include "appreports.h"
 
 #include "Async/Async.h"
+#include "HAL/PlatformProcess.h"
+#include "Misc/FileHelper.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
@@ -28,6 +30,24 @@ public:
     virtual bool CanBeUsedOnMultipleThreads() const override { return true; }
 };
 
+// An Unreal fatal error is reported twice: as a "fatal" error with Unreal's symbolicated call stack (the hook below)
+// and, when Unreal then crashes the process on purpose, as a native crash with raw addresses, which the reporter
+// writes to <Saved>/app-reports/crash and sends at the next start. The hook leaves this marker with its process
+// id; at the next start a crash file from that same process is dropped before the reporter reads it.
+FString FatalMarker(const FString& StateDir) { return StateDir / TEXT("app-reports") / TEXT("fatal-reported-pid"); }
+
+void DropDuplicateCrash(const FString& StateDir) {
+    FString Pid, Crash;
+    const FString CrashFile = StateDir / TEXT("app-reports") / TEXT("crash");
+    if (FFileHelper::LoadFileToString(Pid, *FatalMarker(StateDir)) && FFileHelper::LoadFileToString(Crash, *CrashFile)) {
+        Pid.TrimStartAndEndInline();
+        TArray<FString> Lines;
+        Crash.ParseIntoArrayLines(Lines);
+        if (!Pid.IsEmpty() && Lines.Contains(TEXT("pid ") + Pid)) IFileManager::Get().Delete(*CrashFile);
+    }
+    IFileManager::Get().Delete(*FatalMarker(StateDir));
+}
+
 class FDestructReportsModule : public IModuleInterface {
 public:
     virtual void StartupModule() override {
@@ -35,14 +55,17 @@ public:
         FString Version = TEXT("0.0.0");
         GConfig->GetString(TEXT("/Script/EngineSettings.GeneralProjectSettings"), TEXT("ProjectVersion"), Version, GGameIni);
         const FString StateDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir());
+        DropDuplicateCrash(StateDir);
         appreports::init("io.github.ssjrocks.Destructinator", "Destructinator", Utf8(Version), Utf8(StateDir));
         if (!appreports::enabled()) return;
         Forwarder = MakeUnique<FLogForwarder>();
         GLog->AddOutputDevice(Forwarder.Get());
         // Checks and fatal errors end the process through Unreal's own error path, not a signal: record them
         // here (the report is saved to disk first and sent now or at the next start).
-        SystemError = FCoreDelegates::OnHandleSystemError.AddLambda(
-            [] { appreports::reportError("fatal", Utf8(FString(GErrorHist))); });
+        SystemError = FCoreDelegates::OnHandleSystemError.AddLambda([StateDir] {
+            appreports::reportError("fatal", Utf8(FString(GErrorHist)));
+            FFileHelper::SaveStringToFile(FString::FromInt(FPlatformProcess::GetCurrentProcessId()), *FatalMarker(StateDir));
+        });
         UE_LOG(LogInit, Log, TEXT("DestructReports: crash and problem reports on (version %s)"), *Version);
     }
 

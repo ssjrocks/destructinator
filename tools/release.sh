@@ -48,13 +48,17 @@ mkdir -p "$out/$name"
 # Everything but the full debug info (*.debug, kept in build/package for addr2line; the .sym files stay, they
 # let Unreal name the functions in a crash's call stack) and the Saved folders that test runs of the package
 # leave behind: logs with this PC's paths and hardware, screenshots, and the reporter's install id, which every
-# player would then share. The game makes its own Saved folders on first start.
+# player would then share. The game makes its own Saved folders on first start. The binary and its debug info
+# are also kept in build/release/<name>-debug, for reading crash reports of this release.
 rsync -a --exclude='*.debug' --exclude='Manifest_DebugFiles_*' --exclude='/Destructinator/Saved/' \
     --exclude='/Engine/Saved/' "$pkg"/ "$out/$name/"
 left=$(find "$out/$name" \( -name Saved -o -name install-id -o -name '*.log' \) | head -5)
 [[ -z $left ]] || { echo "release.sh: run data would ship: $left" >&2; exit 1; }
 cp LICENSE LICENSE-EXCEPTION.md THIRD_PARTY_NOTICES.md README.md "$out/$name/"
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"
+# Keep this build's debug info: crash reports from players give addresses in it (addr2line -e ... -f -C ADDR).
+mkdir -p "$out/$name-debug"
+cp -a "$pkg"/Destructinator/Binaries/Linux/Destructinator{,.debug,.sym} "$out/$name-debug/"
 rm -rf "${out:?}/$name"
 (cd "$out" && sha256sum "$name.tar.gz" > "$name.sha256")
 ls -la "$out/$name.tar.gz"

@@ -12,14 +12,14 @@ keeps the 120 fps budget: benchmarks start in M0 and run from then on.
 - [x] Unreal Engine 5.9 for Linux installed; C++ project `Destructinator` with the module layout from
       DESIGN.md section 2.
 - [x] `core/`: DestructCore builds standalone (CMake + Ninja) with unit tests and benchmarks.
-- [ ] Scripts: build (editor + game), headless tests (`-nullrhi`), offscreen runs and screenshots
+- [x] Scripts: build (editor + game), headless tests (`-nullrhi`), offscreen runs and screenshots
       (`-RenderOffscreen` under Xvfb, refuses while a game holds the GPU), benchmark runner writing frame-time
       p50/p99 and Unreal Insights traces.
-      *Done: build, offscreen editor and game runs, scripted screenshots, frame-time benchmark with the CSV
-      profiler (docs/game.md). Still to do: `-nullrhi` automation tests.*
-- [ ] Public GitHub repo, GPL-3.0 + Unreal exception, asset manifest, third-party notices.
-- [ ] Packaged Linux build; GitHub release; in-game update check; app-reports crash reporting and
-      "Report a problem".
+      *The benchmark uses Unreal's CSV profiler for the frame breakdown instead of Insights traces
+      (docs/game.md); headless test: `tools/test_game.sh`.*
+- [x] Public GitHub repo, GPL-3.0 + Unreal exception, asset manifest, third-party notices.
+- [x] Packaged Linux build; GitHub release; in-game update check; app-reports crash reporting and
+      "Report a problem". *v0.1.0 pre-release; what was checked is in docs/game.md, "Releases".*
 
 ## M1: A building you can take apart (on a test block)
 
@@ -38,8 +38,8 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 - [x] Time controls and free camera.
 - [ ] Benchmarks: jackhammer a column to failure; drop a 30-storey tower; frame time at 120 fps or the
       shortfall written down.
-      *First numbers for a cut column on the test block in docs/game.md; the 30-storey drop and jackhammer
-      runs are still to do.*
+      *Packaged build: 6.0 ms p50, 7.9 ms p99 for a cut column on the test block (docs/game.md); the 30-storey
+      drop and jackhammer runs are still to do.*
 - [ ] Spike, early in M1: how many Chaos debris bodies hold 120 fps. If too few, evaluate moving rigid bodies
       to Jolt (MIT) before building more on Chaos.
 
