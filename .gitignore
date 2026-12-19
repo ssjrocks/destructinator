@@ -1,5 +1,6 @@
 # Unreal generated
 Binaries/
+Build/*/FileOpenOrder/
 Intermediate/
 Saved/
 DerivedDataCache/
