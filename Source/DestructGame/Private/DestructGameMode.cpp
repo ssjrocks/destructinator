@@ -7,6 +7,7 @@
 #include "DestructReportDialog.h"
 #include "DestructReports.h"
 #include "DestructDebris.h"
+#include "Misc/App.h"
 #include "DestructUpdateCheck.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 
@@ -143,7 +144,13 @@ void ADestructGameMode::RunCommands() {
                 bool bAllRest = true;
                 for (ADestructBuilding* B : Buildings()) bAllRest &= B->IsAtRest();
                 if (!bAllRest) return;
-                UE_LOG(LogDestructScript, Log, TEXT("DcScript: all buildings at rest"));
+                const ADestructDebris* D = ADestructDebris::Get(GetWorld());
+                UE_LOG(LogDestructScript, Log, TEXT("DcScript: all buildings at rest; %s"),
+                       D ? *D->Describe() : TEXT("no debris"));
+            } else if (WaitFor == EWait::Record) {
+                if (GIsDumpingMovie > 0) return;
+                FApp::SetUseFixedTimeStep(false);
+                UE_LOG(LogDestructScript, Log, TEXT("DcScript: recording done"));
             } else if (WaitFor == EWait::Shaders) {
                 if (GShaderCompilingManager && GShaderCompilingManager->GetNumRemainingJobs() > 0) return;
                 UE_LOG(LogDestructScript, Log, TEXT("DcScript: shaders compiled"));
@@ -239,6 +246,27 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         Bs[0]->DropTestDebris(FCString::Atoi(*A[1]), FVector(F(2), F(3), 0) * 100.0);
         const ADestructDebris* D = ADestructDebris::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: %d debris pieces"), D ? D->NumPieces() : 0);
+    } else if (Cmd == TEXT("debrisat") && A.Num() == 5) {
+        // debrisat N DX DY DZ: the test pile with its lowest layer 2 m above a point relative to the first
+        // building's position (m), e.g. on its roof.
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        if (Bs.Num() == 0) return false;
+        Bs[0]->DropTestDebris(FCString::Atoi(*A[1]), Bs[0]->GetActorLocation() + FVector(F(2), F(3), F(4)) * 100.0);
+        const ADestructDebris* D = ADestructDebris::Get(GetWorld());
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: %d debris pieces"), D ? D->NumPieces() : 0);
+    } else if (Cmd == TEXT("record") && A.Num() == 3) {
+        // record SECONDS FPS: every frame of the next SECONDS of game time, as MovieFrame*.png in
+        // Saved/Screenshots/<platform>, with game time stepped 1/FPS per frame however long frames take.
+        const double Fps = FMath::Clamp(F(2), 1.0, 240.0);
+        FApp::SetFixedDeltaTime(1.0 / Fps);
+        FApp::SetUseFixedTimeStep(true);
+        GIsDumpingMovie = FMath::Max(1, FMath::RoundToInt(F(1) * Fps));
+        WaitFor = EWait::Record;
+        WaitUntil = Now + 3600.0;
+    } else if (Cmd == TEXT("debrisinfo")) {
+        const ADestructDebris* D = ADestructDebris::Get(GetWorld());
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), D ? *D->Describe() : TEXT("no debris"));
+        for (const ADestructBuilding* B : Buildings()) UE_LOG(LogDestructScript, Log, TEXT("DcScript:   %s"), *B->DescribeMotion());
     } else if (Cmd == TEXT("sendreport") && A.Num() >= 3) {
         const FString Note = FString::Join(TArrayView<const FString>(A).RightChop(2), TEXT(" "));
         bReportAnswered = false;

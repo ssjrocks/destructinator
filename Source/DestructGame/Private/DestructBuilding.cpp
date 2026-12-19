@@ -3,6 +3,7 @@
 
 #include "DcConvert.h"
 #include "DestructDebris.h"
+#include "HAL/IConsoleManager.h"
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
@@ -61,6 +62,10 @@ FLook UtilisationLook(const DynamicMemberState& St) {
 }
 
 const FTransform kHidden(FQuat::Identity, FVector(0, 0, -100000.0), FVector(1e-3));
+
+TAutoConsoleVariable<int32> CVarDebrisLoad(
+    TEXT("dc.Debris.Load"), 3,
+    TEXT("What debris does to buildings: 1 its mass rests on them, 2 landings strike them, 3 both, 0 nothing."));
 
 }  // namespace
 
@@ -245,11 +250,11 @@ void ADestructBuilding::CreateInstances() {
         RemoveSolids();
         const FTransform& MW = Members->GetComponentTransform();
         InstanceSolid.SetNum(All.Num());
-        for (int32 K = 0; K < All.Num(); ++K) InstanceSolid[K] = D->AddSolid(All[K] * MW);
+        for (int32 K = 0; K < All.Num(); ++K) InstanceSolid[K] = D->AddSolid(All[K] * MW, this, K);
         const FTransform& SW = Slabs->GetComponentTransform();
         SlabSolid.Init(INDEX_NONE, NP);
         for (int32 P = 0; P < NP; ++P)
-            if (SlabShown[P] && !SlabXf[P].Equals(kHidden)) SlabSolid[P] = D->AddSolid(SlabXf[P] * SW);
+            if (SlabShown[P] && !SlabXf[P].Equals(kHidden)) SlabSolid[P] = D->AddSolid(SlabXf[P] * SW, this, -1 - P);
         D->Optimize();
     }
 }
@@ -380,6 +385,64 @@ void ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, cons
     const FLook& L = bConcrete ? kConcrete : kSteel;
     const float Look[kCustomFloats] = {L.R, L.G, L.B, L.Metallic, L.Roughness};
     D->AddPiece(World, MassKg, Velocity, MakeArrayView(Look, kCustomFloats));
+}
+
+void ADestructBuilding::SetDebrisLoads(TArrayView<const FDebrisLoad> Loads, double Seconds) {
+    // Debris resting on members and slabs becomes mass on their nodes (it moves with them and weighs on them);
+    // then what landed this step strikes, node and debris together.
+    if (!Frame) return;
+    const int32 Load = CVarDebrisLoad.GetValueOnGameThread();
+    const FTransform& MW = Members->GetComponentTransform();
+    const Eigen::Vector3d C(Centre.X, Centre.Y, Centre.Z);
+    const Model& M = Frame->model();
+    TMap<uint32, double> Mass;
+    TArray<TPair<uint32, Eigen::Vector3d>, TInlineAllocator<64>> Blows;
+    for (const FDebrisLoad& L : Loads) {
+        const Eigen::Vector3d J = dc::ue::DirToCore(MW.InverseTransformVectorNoScale(L.Blow));
+        const Eigen::Vector3d P = dc::ue::ToCore(MW.InverseTransformPosition(L.Point)) + C;
+        uint32 Nodes[4];
+        double Wt[4];
+        int32 Count = 0;
+        if (L.Tag >= 0) {
+            // A member: shared between its end nodes by where along it the load is.
+            if (!InstanceMember.IsValidIndex(L.Tag)) continue;
+            const uint32 I = static_cast<uint32>(InstanceMember[L.Tag]);
+            if (Frame->member(I).failed) continue;
+            Nodes[0] = Frame->memberNode(I, 0);
+            Nodes[1] = Frame->memberNode(I, 1);
+            const Eigen::Vector3d A = Frame->position(Nodes[0]), B = Frame->position(Nodes[1]);
+            const double T = FMath::Clamp((P - A).dot(B - A) / FMath::Max(1e-9, (B - A).squaredNorm()), 0.0, 1.0);
+            Wt[0] = 1.0 - T;
+            Wt[1] = T;
+            Count = 2;
+        } else {
+            // A slab: shared among its corners, the nearer the more.
+            const int32 Panel = -1 - L.Tag;
+            if (Panel < 0 || Panel >= static_cast<int32>(M.panels.size())) continue;
+            double Sum = 0;
+            for (int K = 0; K < 4; ++K) {
+                Nodes[K] = M.panels[Panel][K];
+                Sum += Wt[K] = 1.0 / (0.25 + (Frame->position(Nodes[K]) - P).norm());
+            }
+            for (int K = 0; K < 4; ++K) Wt[K] /= Sum;
+            Count = 4;
+        }
+        for (int32 K = 0; K < Count; ++K) {
+            if (Frame->nodeMass(Nodes[K]) <= 0) continue;
+            if (Load & 1) Mass.FindOrAdd(Nodes[K], 0.0) += Wt[K] * L.Mass;
+            if ((Load & 2) && J.squaredNorm() > 0) Blows.Add({Nodes[K], Wt[K] * J});
+        }
+    }
+    for (const uint32 N : DebrisNodes)
+        if (!Mass.Contains(N)) Frame->setNodeAddedMass(N, 0.0);
+    DebrisNodes.Reset();
+    DebrisMass = 0;
+    for (const auto& [N, Kg] : Mass) {
+        Frame->setNodeAddedMass(N, Kg);
+        DebrisNodes.Add(N);
+        DebrisMass += Kg;
+    }
+    for (const auto& [N, J] : Blows) Frame->applyImpulse(N, J);
 }
 
 void ADestructBuilding::DropTestDebris(int32 N, const FVector& Where) {
@@ -534,6 +597,25 @@ void ADestructBuilding::SetShowUtilisation(bool bShow) {
 bool ADestructBuilding::IsAtRest() const { return !Frame || Frame->atRest(); }
 
 double ADestructBuilding::TotalMassTonnes() const { return Frame ? Frame->totalMass() / 1000.0 : 0.0; }
+
+FString ADestructBuilding::DescribeMotion() const {
+    if (!Frame) return TEXT("no frame");
+    double Fastest = 0, Highest = -1e300;
+    uint32 FastNode = 0;
+    for (uint32 N = 0; N < Frame->nodeCount(); ++N) {
+        if (Frame->nodeMass(N) <= 0) continue;
+        if (Frame->velocity(N).norm() > Fastest) Fastest = Frame->velocity(N).norm(), FastNode = N;
+        Highest = FMath::Max(Highest, Frame->position(N).z());
+    }
+    if (Fastest > 20.0) {
+        const Eigen::Vector3d V = Frame->velocity(FastNode), X = Frame->position(FastNode);
+        UE_LOG(LogDestructBuilding, Log, TEXT("%s: fastest node %u: v (%.1f %.1f %.1f) at z %.1f, mass %.0f kg + %.0f kg debris"),
+               *GetName(), FastNode, V.x(), V.y(), V.z(), X.z(), Frame->nodeMass(FastNode), Frame->nodeAddedMass(FastNode));
+    }
+    return FString::Printf(TEXT("%s: fastest node %.2f m/s, highest %.1f m, %.1f t of debris on %d nodes%s"),
+                           *GetName(), Fastest, Highest, DebrisMass / 1000.0, DebrisNodes.Num(),
+                           Frame->atRest() ? TEXT(", at rest") : TEXT(""));
+}
 
 FString ADestructBuilding::DescribeMember(int32 Member) const {
     if (!Frame || Member < 0 || Member >= NumMembers()) return FString();

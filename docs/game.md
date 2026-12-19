@@ -70,6 +70,7 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # eve
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
 tools/test_game.sh [--packaged]                                            # headless: the tools' effects, pass/fail
+tools/video.sh tools/scripts/collapse_video_face.txt build/videos/collapse.mp4  # a 12 s collapse as an MP4
 ```
 
 `tools/game.sh` runs the game from the editor build on an invisible display (`tools/offscreen.sh`: capped,
@@ -124,7 +125,12 @@ stopped and restarted it in the frame of the cut and measured that as a 59 ms hi
 ## Known problems
 
 - The first 10-20 s of the first run stutter while the driver compiles pipelines (no bundled pipeline cache yet).
-- Debris doesn't load the structure it lands on yet, and the player walks through it.
+- Debris loads the structure it rests on and strikes it on landing (docs/structure-solver.md). The player's
+  capsule is in the debris world and pushes pieces in the core tests, but it hasn't been checked in the game.
+- Frames now take 15-60 s to come to rest after a cut (16 s before fallen slabs took their load off the
+  beams): light loose beams settle slowly.
+- `dc.Debris.Load` sets what debris does to buildings (1 its resting mass, 2 landing blows, 3 both, the default;
+  0 nothing), for finding faults. Blows without the mass are wrong: they strike nodes without the debris on them.
 - Debris pieces are left out of Lumen's scene (`dc.Debris.Lumen 0`): lit and shadowed, but they don't bounce
   light (docs/spikes/debris.md).
 - Members draw as plain boxes and plates; the modular Nanite kit is still to do.

@@ -10,12 +10,23 @@
 
 #include "DestructDebris.generated.h"
 
+class ADestructBuilding;
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UStaticMesh;
 namespace dc::physics {
 class DebrisWorld;
 }
+
+// Debris on a building's member or slab over one debris step (dc::physics::SolidLoad): Unreal world axes,
+// N s, and where (cm).
+struct FDebrisLoad {
+    int32 Tag = 0;                        // what the building registered the solid as
+    double Mass = 0;                      // kg resting there
+    FVector Weight = FVector::ZeroVector;  // of what rests there, over the step
+    FVector Blow = FVector::ZeroVector;    // of what landed there in the step
+    FVector Point = FVector::ZeroVector;
+};
 
 UCLASS()
 class DESTRUCTGAME_API ADestructDebris : public AActor {
@@ -32,8 +43,9 @@ public:
     void AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look);
     void Clear();  // removes every piece
 
-    // Boxes the debris lands on and is pushed by: World as for AddPiece. INDEX_NONE when full.
-    int32 AddSolid(const FTransform& World);
+    // Boxes the debris lands on and is pushed by: World as for AddPiece. INDEX_NONE when full. An owner gets
+    // what debris puts on the box (ADestructBuilding::SetDebrisLoads), with this tag.
+    int32 AddSolid(const FTransform& World, ADestructBuilding* Owner = nullptr, int32 Tag = 0);
     void MoveSolid(int32 Id, const FTransform& World);
     void RemoveSolid(int32 Id);
     void Optimize();  // after adding many solids at once
@@ -41,6 +53,7 @@ public:
     int32 NumPieces() const;
     int32 NumActive() const;
     double LastStepMs() const;
+    FString Describe() const;  // counts, height range and top speed, for logs
 
     // The oldest pieces go beyond this.
     int32 MaxPieces = 20000;
@@ -51,6 +64,18 @@ protected:
 private:
     dc::physics::DebrisWorld& W();
     void Redraw();
+    void DispatchLoads();
+    void SyncPlayer();
+
+    struct FOwner {
+        TWeakObjectPtr<ADestructBuilding> Building;
+        int32 Tag = 0;
+    };
+    TArray<FOwner> SolidOwner;  // per solid
+    TArray<TWeakObjectPtr<ADestructBuilding>> Loaded;  // given loads by the last step
+    TMap<TWeakObjectPtr<ADestructBuilding>, TArray<FDebrisLoad>> ByOwner;
+    int32 PlayerSolid = INDEX_NONE;
+    FVector PlayerAt = FVector::ZeroVector;
 
     // Shared pointer: it destroys the world with its full type known, wherever the last reference goes.
     TSharedPtr<dc::physics::DebrisWorld> Sim;

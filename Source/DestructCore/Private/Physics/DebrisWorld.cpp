@@ -10,7 +10,14 @@ THIRD_PARTY_INCLUDES_START
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/TransformedShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
@@ -19,7 +26,9 @@ THIRD_PARTY_INCLUDES_END
 #endif
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <numeric>
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -32,6 +41,40 @@ namespace {
 constexpr JPH::ObjectLayer kSolid = 0, kMoving = 1;
 constexpr JPH::BroadPhaseLayer kBpSolid(0), kBpMoving(1);
 constexpr std::uint32_t kNone = UINT32_MAX;
+// Bodies' user data: a piece's slot, or a solid's id with this bit set.
+constexpr std::uint64_t kSolidBit = std::uint64_t(1) << 40;
+constexpr std::size_t kThreadSlots = 256;
+
+// A small index per thread, reused after the thread ends, for per-thread buffers without locks.
+int threadSlot() {
+    struct Holder {
+        int i;
+        static std::mutex& mtx() {
+            static std::mutex* m = new std::mutex;
+            return *m;
+        }
+        static std::vector<int>& spare() {
+            static std::vector<int>* v = new std::vector<int>;
+            return *v;
+        }
+        Holder() {
+            static int next = 0;
+            std::lock_guard<std::mutex> l(mtx());
+            if (spare().empty()) {
+                i = next++;
+            } else {
+                i = spare().back();
+                spare().pop_back();
+            }
+        }
+        ~Holder() {
+            std::lock_guard<std::mutex> l(mtx());
+            spare().push_back(i);
+        }
+    };
+    thread_local Holder h;
+    return h.i;
+}
 
 class LayerPairs final : public JPH::ObjectLayerPairFilter {
 public:
@@ -94,6 +137,7 @@ struct DebrisWorld::Impl {
 
     struct Solid {
         JPH::BodyID body;
+        SolidKind kind = SolidKind::Structure;
         bool pending = false;
         JPH::RVec3 target;
         JPH::Quat targetRot;
@@ -104,6 +148,103 @@ struct DebrisWorld::Impl {
 
     double accum = 0, lastMs = 0;
     JPH::BodyIDVector active;
+    std::uint32_t awake = 0;  // pieces awake after the last step
+
+    // Loads on solids. Each piece's contacts push it by m (v_end - v_start) - m g T over an advance of T
+    // seconds (its momentum change less gravity's share); whatever a pile is pushed by, it pushes back on the
+    // solids it touches. Contacts are recorded per thread as Jolt reports them.
+    struct Rec {
+        std::uint64_t a, b;
+        Eigen::Vector3f p;
+    };
+    std::vector<std::vector<Rec>> recs = std::vector<std::vector<Rec>>(kThreadSlots);
+    std::mutex overflowMtx;
+    std::vector<Rec> overflow;
+    std::vector<Eigen::Vector3f> vel;  // per slot: velocity at the end of the last advance (zero asleep)
+    std::vector<float> mass;
+    std::vector<std::uint8_t> supported;  // per slot: its pile touched a solid at the end of the last advance
+    std::vector<std::uint32_t> awakeSlots, prevAwake;
+    struct Support {
+        std::uint32_t solid;
+        Eigen::Vector3f point;  // sum of contact points, divided by weight when used
+        float weight;           // contacts seen
+    };
+    struct Links {  // what a piece touched when it was last awake; asleep, it still rests on it
+        std::vector<Support> solids;
+        std::vector<std::uint32_t> pieces;
+    };
+    std::vector<Links> links;
+    std::vector<std::uint32_t> touched, parent;
+    std::vector<Eigen::Vector3d> compImpulse, compBlow;
+    std::vector<double> compWeight, compMass;
+    std::vector<int> loadIndex;  // per solid: its entry in loads, or -1
+    std::vector<SolidLoad> loads;
+    std::vector<double> loadWeight;
+    double lastSeconds = 0;
+
+    // Solids each piece overlapped when it appeared, passed through until it is clear of them.
+    struct Ignore {
+        std::array<std::uint32_t, 4> solid{};
+        int n = 0;
+    };
+    std::vector<Ignore> ignore;
+    std::vector<std::uint32_t> ignoring;
+
+    class Listener final : public JPH::ContactListener {
+    public:
+        Impl* w = nullptr;
+        JPH::ValidateResult OnContactValidate(const JPH::Body& b1, const JPH::Body& b2, JPH::RVec3Arg,
+                                              const JPH::CollideShapeResult&) override {
+            std::uint64_t a = b1.GetUserData(), b = b2.GetUserData();
+            if (((a & kSolidBit) != 0) == ((b & kSolidBit) != 0)) return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+            if (a & kSolidBit) std::swap(a, b);
+            const Ignore& ig = w->ignore[a];
+            for (int k = 0; k < ig.n; ++k)
+                if (ig.solid[k] == std::uint32_t(b & ~kSolidBit)) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+            return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+        }
+        void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold& mf,
+                            JPH::ContactSettings&) override {
+            record(b1, b2, mf);
+        }
+        void OnContactPersisted(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold& mf,
+                                JPH::ContactSettings&) override {
+            record(b1, b2, mf);
+        }
+
+    private:
+        void record(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold& mf) {
+            const JPH::uint n = mf.mRelativeContactPointsOn2.size();
+            if (n == 0) return;
+            JPH::RVec3 sum = JPH::RVec3::sZero();
+            for (JPH::uint k = 0; k < n; ++k) sum += mf.GetWorldSpaceContactPointOn2(k);
+            sum /= JPH::Real(n);
+            const Rec r{b1.GetUserData(), b2.GetUserData(),
+                        Eigen::Vector3f(float(sum.GetX()), float(sum.GetY()), float(sum.GetZ()))};
+            const std::size_t t = std::size_t(threadSlot());
+            if (t < kThreadSlots) {
+                w->recs[t].push_back(r);
+            } else {
+                std::lock_guard<std::mutex> l(w->overflowMtx);
+                w->overflow.push_back(r);
+            }
+        }
+    };
+    Listener listener;
+
+    JPH::AABox bounds(JPH::BodyID id) const { return sys.GetBodyInterfaceNoLock().GetTransformedShape(id).GetWorldSpaceBounds(); }
+    void computeLoads(int steps);
+    std::uint32_t addSolidShape(const JPH::RefConst<JPH::Shape>& shape, const Eigen::Vector3d& centre,
+                                const Eigen::Quaterniond& rot, SolidKind kind);
+    void dropClearIgnores();
+
+    // Jolt doesn't wake what rests on a body when it is removed: wake everything near it first, or pieces
+    // asleep on a slab that breaks would stay floating where it was.
+    void wakeAround(JPH::BodyID id) {
+        JPH::AABox b = sys.GetBodyInterface().GetTransformedShape(id).GetWorldSpaceBounds();
+        b.ExpandBy(JPH::Vec3::sReplicate(0.05f));
+        sys.GetBodyInterface().ActivateBodiesInAABox(b, {}, {});
+    }
 
     JPH::RefConst<JPH::Shape> box(const Eigen::Vector3d& half) {
         const auto mm = [](double v) { return std::max(1, int(std::lround(v * 1000.0))); };
@@ -133,6 +274,187 @@ struct DebrisWorld::Impl {
     }
 };
 
+std::uint32_t DebrisWorld::Impl::addSolidShape(const JPH::RefConst<JPH::Shape>& shape, const Eigen::Vector3d& centre,
+                                               const Eigen::Quaterniond& rot, SolidKind kind) {
+    if (solids >= s.maxSolids) return kNone;
+    JPH::BodyCreationSettings bs(shape, toR(centre), toJ(rot), JPH::EMotionType::Kinematic, kSolid);
+    bs.mFriction = float(s.friction);
+    bs.mRestitution = float(s.restitution);
+    JPH::BodyInterface& bi = sys.GetBodyInterface();
+    JPH::Body* b = bi.CreateBody(bs);
+    if (!b) return kNone;
+    std::uint32_t id;
+    if (!freeSolids.empty()) {
+        id = freeSolids.back();
+        freeSolids.pop_back();
+    } else {
+        id = std::uint32_t(solid.size());
+        solid.emplace_back();
+        loadIndex.push_back(-1);
+    }
+    b->SetUserData(kSolidBit | id);
+    solid[id] = Solid{};
+    solid[id].body = b->GetID();
+    solid[id].kind = kind;
+    bi.AddBody(b->GetID(), JPH::EActivation::DontActivate);
+    ++solids;
+    return id;
+}
+
+void DebrisWorld::Impl::computeLoads(int steps) {
+    const double T = steps * h;
+    lastSeconds = T;
+    const JPH::BodyInterface& nl = sys.GetBodyInterfaceNoLock();
+
+    // Pieces awake at the start or the end of this advance: their velocity change, and contacts afresh.
+    touched.clear();
+    for (const std::uint32_t sl : prevAwake) touched.push_back(sl);
+    for (const std::uint32_t sl : awakeSlots) touched.push_back(sl);
+    std::sort(touched.begin(), touched.end());
+    touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+    std::vector<Eigen::Vector3f> dv;  // per touched piece
+    dv.reserve(touched.size());
+    for (const std::uint32_t sl : touched) {
+        if (piece[sl].IsInvalid()) {
+            dv.emplace_back(Eigen::Vector3f::Zero());
+            continue;
+        }
+        const bool on = nl.IsActive(piece[sl]);
+        const JPH::Vec3 v = on ? nl.GetLinearVelocity(piece[sl]) : JPH::Vec3::sZero();
+        const Eigen::Vector3f ve(v.GetX(), v.GetY(), v.GetZ());
+        dv.push_back(ve - vel[sl]);
+        vel[sl] = ve;
+        links[sl].solids.clear();
+        links[sl].pieces.clear();
+    }
+    prevAwake.swap(awakeSlots);
+
+    // This advance'sl contacts (only awake pieces report them; asleep, a piece keeps what it last touched).
+    auto addPieceLink = [this](std::uint32_t a, std::uint32_t b) {
+        auto& v = links[a].pieces;
+        if (std::find(v.begin(), v.end(), b) == v.end()) v.push_back(b);
+    };
+    auto take = [&](const Rec& r) {
+        std::uint64_t a = r.a, b = r.b;
+        if ((a & kSolidBit) && (b & kSolidBit)) return;
+        if (a & kSolidBit) std::swap(a, b);
+        const std::uint32_t pa = std::uint32_t(a);
+        if (pa >= piece.size() || piece[pa].IsInvalid()) return;
+        if (b & kSolidBit) {
+            const std::uint32_t id = std::uint32_t(b & ~kSolidBit);
+            auto& v = links[pa].solids;
+            auto it = std::find_if(v.begin(), v.end(), [id](const Support& x) { return x.solid == id; });
+            if (it == v.end()) v.push_back({id, r.p, 1.0f});
+            else it->point += r.p, it->weight += 1.0f;
+        } else {
+            const std::uint32_t pb = std::uint32_t(b);
+            if (pb >= piece.size() || piece[pb].IsInvalid()) return;
+            addPieceLink(pa, pb);
+            addPieceLink(pb, pa);
+        }
+    };
+    for (std::vector<Rec>& v : recs) {
+        for (const Rec& r : v) take(r);
+        v.clear();
+    }
+    for (const Rec& r : overflow) take(r);
+    overflow.clear();
+
+    // Piles: pieces linked by contact. Each pile'sl contacts with solids share its momentum change.
+    const std::uint32_t n = std::uint32_t(piece.size());
+    parent.resize(n);
+    std::iota(parent.begin(), parent.end(), 0u);
+    auto find = [this](std::uint32_t x) {
+        while (parent[x] != x) x = parent[x] = parent[parent[x]];
+        return x;
+    };
+    for (std::uint32_t sl = 0; sl < n; ++sl)
+        if (!piece[sl].IsInvalid())
+            for (const std::uint32_t o : links[sl].pieces)
+                if (o < n && !piece[o].IsInvalid()) {
+                    const std::uint32_t ra = find(sl), rb = find(o);
+                    if (ra != rb) parent[ra] = rb;
+                }
+    compImpulse.assign(n, Eigen::Vector3d::Zero());
+    compBlow.assign(n, Eigen::Vector3d::Zero());
+    compWeight.assign(n, 0.0);
+    compMass.assign(n, 0.0);
+    for (std::uint32_t sl = 0; sl < n; ++sl)
+        if (!piece[sl].IsInvalid())
+            for (const Support& sp : links[sl].solids) compWeight[find(sl)] += sp.weight;
+    constexpr double g = 9.81;
+    std::size_t k = 0;
+    for (std::uint32_t sl = 0; sl < n; ++sl) {
+        if (piece[sl].IsInvalid()) continue;
+        while (k < touched.size() && touched[k] < sl) ++k;
+        const std::uint32_t r = find(sl);
+        compImpulse[r].z() += double(mass[sl]) * g * T;  // its weight, held up by the pile's supports
+        compMass[r] += double(mass[sl]);
+        const bool nowSupported = compWeight[r] > 0;
+        if (nowSupported && !supported[sl] && k < touched.size() && touched[k] == sl) {
+            // Landing: it came down faster than 0.5 m/s from the air onto something that rests on a solid. The
+            // blow is its momentum change beyond its weight, at most a full stop and bounce. A piece already
+            // resting there gives no blows as its support moves: that is its inertia (see SolidLoad).
+            const double vin = double(vel[sl].z() - dv[k].z()), taken = double(dv[k].z());
+            if (vin < -0.5 && taken > 0)
+                compBlow[r].z() += double(mass[sl]) * std::min(taken, -vin * (1.0 + s.restitution));
+        }
+        supported[sl] = nowSupported ? 1 : 0;
+    }
+    for (SolidLoad& l : loads) loadIndex[l.solid] = -1;
+    loads.clear();
+    loadWeight.clear();
+    for (std::uint32_t sl = 0; sl < n; ++sl) {
+        if (piece[sl].IsInvalid() || links[sl].solids.empty()) continue;
+        const std::uint32_t r = find(sl);
+        if (compWeight[r] <= 0) continue;
+        for (const Support& sp : links[sl].solids) {
+            if (sp.solid >= solid.size() || solid[sp.solid].body.IsInvalid()) continue;
+            int& li = loadIndex[sp.solid];
+            if (li < 0) {
+                li = int(loads.size());
+                loads.push_back({sp.solid, 0.0, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()});
+                loadWeight.push_back(0.0);
+            }
+            const double share = sp.weight / compWeight[r];
+            loads[std::size_t(li)].mass += share * compMass[r];
+            loads[std::size_t(li)].weight -= share * compImpulse[r];
+            loads[std::size_t(li)].blow -= share * compBlow[r];
+            loads[std::size_t(li)].point += (sp.point / sp.weight).cast<double>() * sp.weight;
+            loadWeight[std::size_t(li)] += sp.weight;
+        }
+    }
+    for (std::size_t i = 0; i < loads.size(); ++i) loads[i].point /= loadWeight[i];
+}
+
+void DebrisWorld::Impl::dropClearIgnores() {
+    for (std::size_t i = 0; i < ignoring.size();) {
+        const std::uint32_t sl = ignoring[i];
+        Ignore& ig = ignore[sl];
+        if (!piece[sl].IsInvalid()) {
+            JPH::AABox pb = bounds(piece[sl]);
+            pb.ExpandBy(JPH::Vec3::sReplicate(0.02f));
+            for (int k = 0; k < ig.n;) {
+                const std::uint32_t id = ig.solid[std::size_t(k)];
+                if (id < solid.size() && !solid[id].body.IsInvalid() && pb.Overlaps(bounds(solid[id].body))) {
+                    ++k;
+                } else {
+                    ig.solid[std::size_t(k)] = ig.solid[std::size_t(ig.n - 1)];
+                    --ig.n;
+                }
+            }
+        } else {
+            ig.n = 0;
+        }
+        if (ig.n == 0) {
+            ignoring[i] = ignoring.back();
+            ignoring.pop_back();
+        } else {
+            ++i;
+        }
+    }
+}
+
 DebrisWorld::DebrisWorld(const DebrisSettings& s) : m(std::make_unique<Impl>()) {
     initJolt();
     m->s = s;
@@ -145,6 +467,8 @@ DebrisWorld::DebrisWorld(const DebrisSettings& s) : m(std::make_unique<Impl>()) 
                                                          std::max(0, s.threads - 1));
     m->sys.Init(maxBodies, 0, maxContacts, maxContacts, m->bp, m->objBp, m->pairs);
     m->sys.SetGravity(JPH::Vec3(0, 0, -9.81f));
+    m->listener.w = m.get();
+    m->sys.SetContactListener(&m->listener);
 }
 
 DebrisWorld::~DebrisWorld() {
@@ -165,13 +489,14 @@ std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::
                                     const Eigen::Vector3d& half, double massKg, const Eigen::Vector3d& velocity,
                                     const Eigen::Vector3d& angularVelocity) {
     if (m->pieces >= m->s.maxPieces) return kNone;
-    JPH::BodyCreationSettings bs(m->box(half), toR(centre), toJ(rot),
-                                 JPH::EMotionType::Dynamic, kMoving);
+    const JPH::RefConst<JPH::Shape> shape = m->box(half);
+    JPH::BodyCreationSettings bs(shape, toR(centre), toJ(rot), JPH::EMotionType::Dynamic, kMoving);
     bs.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
     bs.mMassPropertiesOverride.mMass = float(std::max(0.01, massKg));
     bs.mFriction = float(m->s.friction);
     bs.mRestitution = float(m->s.restitution);
     bs.mLinearDamping = 0.0f;  // Jolt's default 0.05 /s slows a fall by about 1 %; air drag on steel is far less
+    bs.mMaxLinearVelocity = 150.0f;  // a fall from 1 km; Jolt's default is 500 m/s
     bs.mLinearVelocity = toJ(velocity);
     bs.mAngularVelocity = toJ(angularVelocity);
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
@@ -187,8 +512,34 @@ std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::
         m->prev.emplace_back();
         m->cur.emplace_back();
         m->stamp.push_back(0);
+        m->vel.emplace_back();
+        m->mass.push_back(0);
+        m->supported.push_back(0);
+        m->links.emplace_back();
+        m->ignore.emplace_back();
     }
     b->SetUserData(slot);
+    m->vel[slot] = velocity.cast<float>();
+    m->mass[slot] = float(std::max(0.01, massKg));
+    m->supported[slot] = 0;
+    m->links[slot] = Impl::Links{};
+    // Structure it appears inside of (it was part of the same joint) is passed through until it is clear.
+    m->ignore[slot] = Impl::Ignore{};
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+    JPH::CollideShapeSettings cs;
+    m->sys.GetNarrowPhaseQuery().CollideShape(
+        shape, JPH::Vec3::sOne(), JPH::RMat44::sRotationTranslation(toJ(rot), toR(centre)), cs, JPH::RVec3::sZero(),
+        hits, JPH::SpecifiedBroadPhaseLayerFilter(kBpSolid), JPH::SpecifiedObjectLayerFilter(kSolid));
+    for (const JPH::CollideShapeResult& r : hits.mHits) {
+        Impl::Ignore& ig = m->ignore[slot];
+        const std::uint64_t ud = bi.GetUserData(r.mBodyID2);
+        const std::uint32_t id = std::uint32_t(ud & ~kSolidBit);
+        if (r.mPenetrationDepth < 0.005f || !(ud & kSolidBit) || id >= m->solid.size() ||
+            m->solid[id].kind == SolidKind::Ground || ig.n == int(ig.solid.size()))
+            continue;
+        ig.solid[std::size_t(ig.n++)] = id;
+    }
+    if (m->ignore[slot].n > 0) m->ignoring.push_back(slot);
     m->piece[slot] = b->GetID();
     bi.AddBody(b->GetID(), JPH::EActivation::Activate);
     m->cur[slot] = m->prev[slot] = m->read(b->GetID());
@@ -202,9 +553,13 @@ std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::
 void DebrisWorld::removePiece(std::uint32_t slot) {
     if (!hasPiece(slot)) return;
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
+    m->wakeAround(m->piece[slot]);
     bi.RemoveBody(m->piece[slot]);
     bi.DestroyBody(m->piece[slot]);
     m->piece[slot] = JPH::BodyID();
+    m->links[slot] = Impl::Links{};
+    m->ignore[slot] = Impl::Ignore{};
+    m->vel[slot] = Eigen::Vector3f::Zero();
     m->freePieces.push_back(slot);
     --m->pieces;
 }
@@ -214,27 +569,19 @@ std::uint32_t DebrisWorld::pieceCount() const { return m->pieces; }
 std::uint32_t DebrisWorld::slotCount() const { return std::uint32_t(m->piece.size()); }
 
 std::uint32_t DebrisWorld::addSolid(const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot,
-                                    const Eigen::Vector3d& half) {
-    if (m->solids >= m->s.maxSolids) return kNone;
-    JPH::BodyCreationSettings bs(m->box(half), toR(centre), toJ(rot),
-                                 JPH::EMotionType::Kinematic, kSolid);
-    bs.mFriction = float(m->s.friction);
-    bs.mRestitution = float(m->s.restitution);
-    JPH::BodyInterface& bi = m->sys.GetBodyInterface();
-    JPH::Body* b = bi.CreateBody(bs);
-    if (!b) return kNone;
-    std::uint32_t id;
-    if (!m->freeSolids.empty()) {
-        id = m->freeSolids.back();
-        m->freeSolids.pop_back();
-    } else {
-        id = std::uint32_t(m->solid.size());
-        m->solid.emplace_back();
-    }
-    m->solid[id] = Impl::Solid{b->GetID()};
-    bi.AddBody(b->GetID(), JPH::EActivation::DontActivate);
-    ++m->solids;
-    return id;
+                                    const Eigen::Vector3d& half, SolidKind kind) {
+    return m->addSolidShape(m->box(half), centre, rot, kind);
+}
+
+std::uint32_t DebrisWorld::addCapsuleSolid(const Eigen::Vector3d& centre, double halfHeight, double radius) {
+    // Jolt's capsules run along Y; this one stands up along Z.
+    const Eigen::Quaterniond upright(Eigen::AngleAxisd(0.5 * 3.14159265358979, Eigen::Vector3d::UnitX()));
+    JPH::Shape::ShapeResult made =
+        JPH::RotatedTranslatedShapeSettings(JPH::Vec3::sZero(), toJ(upright),
+                                            new JPH::CapsuleShapeSettings(float(halfHeight), float(radius)))
+            .Create();
+    if (made.HasError()) return kNone;
+    return m->addSolidShape(made.Get(), centre, Eigen::Quaterniond::Identity(), SolidKind::Structure);
 }
 
 void DebrisWorld::moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot) {
@@ -249,6 +596,7 @@ void DebrisWorld::moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, con
 void DebrisWorld::removeSolid(std::uint32_t id) {
     if (id >= m->solid.size() || m->solid[id].body.IsInvalid()) return;
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
+    m->wakeAround(m->solid[id].body);
     bi.RemoveBody(m->solid[id].body);
     bi.DestroyBody(m->solid[id].body);
     m->solid[id] = Impl::Solid{};
@@ -281,7 +629,9 @@ int DebrisWorld::advance(double dt) {
     }
 
     const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();  // nothing else touches the world meanwhile
+    m->awakeSlots.clear();
     for (int i = 0; i < steps; ++i) {
+        m->awake = 0;
         m->active.clear();
         m->sys.GetActiveBodies(JPH::EBodyType::RigidBody, m->active);
         for (const JPH::BodyID id : m->active) {
@@ -296,12 +646,17 @@ int DebrisWorld::advance(double dt) {
             const JPH::uint64 slot = nl.GetUserData(id);
             if (nl.GetMotionType(id) != JPH::EMotionType::Dynamic || slot >= m->cur.size()) continue;
             m->cur[slot] = m->read(id);
+            ++m->awake;
+            if (i == steps - 1) m->awakeSlots.push_back(std::uint32_t(slot));
             if (m->stamp[slot] != m->advanceNo) {
                 m->stamp[slot] = m->advanceNo;
                 m->moved.push_back(std::uint32_t(slot));
             }
         }
     }
+
+    m->computeLoads(steps);
+    m->dropClearIgnores();
 
     // Moved solids stop where they were sent.
     for (const std::uint32_t id : m->pendingSolids) {
@@ -327,7 +682,23 @@ Pose DebrisWorld::pose(std::uint32_t slot) const {
     return o;
 }
 
-std::uint32_t DebrisWorld::activePieces() const { return m->sys.GetNumActiveBodies(JPH::EBodyType::RigidBody); }
+std::uint32_t DebrisWorld::activePieces() const { return m->awake; }
+const std::vector<SolidLoad>& DebrisWorld::solidLoads() const { return m->loads; }
+double DebrisWorld::lastAdvanceSeconds() const { return m->lastSeconds; }
 double DebrisWorld::lastAdvanceMs() const { return m->lastMs; }
+
+void DebrisWorld::stats(float& minZ, float& maxZ, float& maxSpeed) const {
+    minZ = maxZ = maxSpeed = 0;
+    bool any = false;
+    const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();
+    for (std::uint32_t s = 0; s < m->piece.size(); ++s) {
+        if (m->piece[s].IsInvalid()) continue;
+        const float z = m->cur[s].p.z(), v = nl.GetLinearVelocity(m->piece[s]).Length();
+        minZ = any ? std::min(minZ, z) : z;
+        maxZ = any ? std::max(maxZ, z) : z;
+        maxSpeed = std::max(maxSpeed, v);
+        any = true;
+    }
+}
 
 }  // namespace dc::physics

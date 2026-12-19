@@ -48,7 +48,8 @@ The core loop: walk up to a building, damage its structure, watch it respond.
       kinematic bodies that debris lands on, impacts passed to the structure solver, the player's capsule
       pushing debris. Benchmark: a collapse's debris at 120 fps.
       *Done: Jolt, instances, members and slabs, the benchmark (4000 pieces at 7.0 ms p99,
-      docs/spikes/debris.md). Still to do: impacts on the structure, the player.*
+      docs/spikes/debris.md), debris loading the structure (mass and landing blows), the player's capsule in
+      the debris world. Still to do: check the player pushing debris in the game.*
 
 ## M2: Midtown Manhattan
 

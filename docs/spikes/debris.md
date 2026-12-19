@@ -91,12 +91,24 @@ Lumen updates its surface cache for every moving instance. They are left out by 
 Side by side, the only difference is slightly lighter gaps inside a pile; screen-space traces still shade most
 of them. A later step could put pieces back once they come to rest, when they cost Lumen nothing per frame.
 
+With debris loading the structure (a contact listener recording every contact, piles found and their mass
+shared among the members and slabs they touch, each advance), the same script:
+
+| Pieces | frame p50 | frame p99 | game thread p50 |
+|---|---|---|---|
+| 250 | 5.4 ms | 7.2 ms | 1.7 ms |
+| 1000 | 5.4 ms | 7.2 ms | 2.1 ms |
+| 2000 | 5.4 ms | 7.4 ms | 2.6 ms |
+| 4000 | 5.5 ms | 7.3 ms | 3.6 ms |
+
+The loads cost the game thread about 0.3 ms at 4000 pieces.
+
 ## Not covered
 
 - Chaos at a fixed 1/120 s step (its async physics mode); compared instead with Jolt at Chaos's step lengths.
 - A packaged build for the Chaos runs (the editor binary is about 20 % slower overall).
 - Jolt inside Unreal: what the instanced rendering of its bodies costs. Read-back alone is under 0.3 ms.
-- Other shapes (convex fragments, concrete chunks), and debris hitting the structure.
+- Other shapes (convex fragments, concrete chunks).
 
 Rerun: `tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/debris.txt`, then
 `tools/csv_summary.py --benches Saved/Profiling/CSV/<newest>.csv`; Jolt as in `spikes/jolt_debris/CMakeLists.txt`,

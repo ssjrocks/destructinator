@@ -32,5 +32,8 @@ target_link_libraries(dc_tests PRIVATE DestructCore)
 add_executable(dc_bench bench/BenchMain.cpp)
 target_link_libraries(dc_bench PRIVATE DestructCore)
 
+add_executable(dc_collapse bench/CollapseProbe.cpp)
+target_link_libraries(dc_collapse PRIVATE DestructCore)
+
 enable_testing()
 add_test(NAME dc_tests COMMAND dc_tests)

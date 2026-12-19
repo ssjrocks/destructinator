@@ -1,0 +1,10 @@
+# Collapse video: the test block from the overview camera; one interior ground column cut, then 12 s of frames
+# at 30 fps (game time steps 1/30 s per frame however long rendering takes). Frames land in
+# Saved/Screenshots/LinuxEditor (or Linux, packaged); tools/video.sh turns them into an MP4.
+waitshaders 600
+wait 3
+cam -45 -45 22 -14 45
+wait 2
+cut 0 2 2 0
+record 12 30
+quit

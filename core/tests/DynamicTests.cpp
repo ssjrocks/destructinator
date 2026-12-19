@@ -84,6 +84,28 @@ TEST(dynamic_cantilever_settles_to_the_static_deflection) {
     std::printf("    stable step %.2g s\n", f.stableStep());
 }
 
+TEST(dynamic_added_mass_weighs_and_slows) {
+    // Debris resting on the tip as added mass: the same deflection as its weight as a force, and a blow on the
+    // tip moves node and debris together.
+    Rod r = cantilever();
+    const double P = 0.01 * r.EI / (r.L * r.L), mass = P / 9.81;
+    DynamicSettings ds;
+    ds.massDamping = 50;
+    DynamicFrame f(r.m, ds);
+    f.setNodeAddedMass(r.ids.back(), mass);
+    f.advance(3.0);
+    CHECK_REL(f.displacement(r.ids.back()).z(), -P * r.L * r.L * r.L / (3 * r.EI), 5e-3);
+    const std::uint32_t tip = r.ids.back();
+    const Eigen::Vector3d v0 = f.velocity(tip);
+    f.applyImpulse(tip, {0, 0, -100.0});
+    CHECK_REL(f.velocity(tip).z() - v0.z(), -100.0 / (f.nodeMass(tip) + mass), 1e-9);
+    // Taken off again, the tip comes back up.
+    f.setNodeAddedMass(tip, 0);
+    f.advance(3.0);
+    // (to within what the rest test leaves: this frame is damped so heavily that it creeps the last bit)
+    CHECK(std::abs(f.displacement(tip).z()) < 0.03 * P * r.L * r.L * r.L / (3 * r.EI));
+}
+
 TEST(dynamic_cantilever_large_deflection_matches_the_elastica) {
     // Bisshopp & Drucker (1945): tip load with P L^2 / EI = 1 gives a tip drop of 0.30174 L and a
     // horizontal pull-in of 0.05643 L.
@@ -406,6 +428,31 @@ TEST(cutting_into_members_weakens_them) {
     // Cut right through, the root lets go and the rest falls away.
     f.setMemberRemaining(0, 0);
     CHECK(f.member(0).failed);
+}
+
+TEST(dynamic_fallen_slab_takes_its_load_off_the_beams) {
+    // One bay, one storey: two adjacent edge beams break, the slab can't span any more and falls (it becomes
+    // debris), so its floor load leaves the other two beams as well: only steel is left.
+    TowerSpec spec;
+    spec.baysX = spec.baysY = 1;
+    spec.floors = 1;
+    const Tower t = designSteelTower(spec);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    DynamicFrame f(t.model, ds);
+    CHECK(f.panelActive(0));
+    f.breakMember(t.beams[0]);  // edge 0 (y = 0)
+    f.breakMember(t.beams[2]);  // edge 3 (x = 0)
+    f.step(f.stableStep());
+    CHECK(!f.panelActive(0));
+    double steel = 0;
+    const Model& m = t.model;
+    for (std::uint32_t i = 0; i < m.members.size(); ++i) {
+        if (i == t.beams[0] || i == t.beams[2]) continue;
+        const Member& mem = m.members[i];
+        steel += m.sections[mem.section].massPerLength * (m.nodes[mem.n1].pos - m.nodes[mem.n0].pos).norm();
+    }
+    CHECK_REL(f.totalMass(), steel, 1e-9);
 }
 
 TEST(dynamic_results_do_not_depend_on_the_thread_count) {

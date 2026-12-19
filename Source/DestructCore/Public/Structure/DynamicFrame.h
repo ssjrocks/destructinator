@@ -123,6 +123,7 @@ public:
     Eigen::Vector3d velocity(std::uint32_t node) const { return v_[node]; }
     Eigen::Quaterniond orientation(std::uint32_t node) const { return q_[node]; }
     double nodeMass(std::uint32_t node) const { return m_[node]; }
+    double nodeAddedMass(std::uint32_t node) const { return addedMass_[node]; }
     bool nodeSupported(std::uint32_t node) const { return supported_[node] != 0; }
     double kineticEnergy() const;
     double totalMass() const;
@@ -137,7 +138,8 @@ public:
     // Whether a floor panel still has beams to span between (two opposite edges connected).
     bool panelActive(std::size_t p) const { return panelActive_[p] != 0; }
 
-    // External force on a node (N), on top of gravity, until changed.
+    // External force on a node (N), on top of gravity, until changed. Wakes a frame at rest only once it
+    // differs from the force the frame came to rest under by over 1 N and 2 % of the node's weight.
     void setNodeForce(std::uint32_t node, const Eigen::Vector3d& f);
     // Share of a member's cross-section left (tools remove material): stiffness and strength scale with it.
     // Zero removes the member.
@@ -146,7 +148,11 @@ public:
     void releaseEnd(std::uint32_t i, int end, FailureMode why = FailureMode::None);
     // Remove a member at once (cut through, blown away). Its mass and load leave with it.
     void breakMember(std::uint32_t i, FailureMode why = FailureMode::None);
-    // A blow: changes the node's velocity by impulse / mass (N s), in its free directions.
+    // Mass resting on a node (debris), on top of its own, until changed: it moves with the node and adds its
+    // weight. Wakes a frame at rest only once it differs by over 1 kg and 2 % of the node's own mass from what
+    // the frame came to rest with. Massless nodes ignore it.
+    void setNodeAddedMass(std::uint32_t node, double kg);
+    // A blow: changes the node's velocity by impulse / mass (N s; added mass included), in its free directions.
     void applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse);
     // The node nearest to a point, among nodes that still carry mass.
     std::uint32_t nearestNode(const Eigen::Vector3d& p) const;
@@ -192,6 +198,7 @@ private:
     void updateStability();
     std::uint32_t addNodeCopy(std::uint32_t from);
     void updatePanels();
+    void dropFloorLoad(std::uint32_t member, double share);
 
     Model model_;
     DynamicSettings settings_;
@@ -205,6 +212,8 @@ private:
     std::vector<std::uint32_t> nodeAdjStart_, nodeAdj_;
     // Nodes.
     std::vector<Eigen::Vector3d> x0_, x_, v_, w_, fext_, fuser_, fcontact_, mcontact_;
+    std::vector<Eigen::Vector3d> fwake_;  // per node: the user force the frame last moved under
+    std::vector<double> addedMass_, massWake_;  // per node: mass resting on it, and what the frame last moved with
     std::vector<Eigen::Quaterniond> q_;
     std::vector<double> m_, J_, physicalJ_, radius_;
     // Per node, what contact may add without leaving the explicit step's stability region: contact
@@ -212,12 +221,18 @@ private:
     std::vector<double> contactW_, slideStop_, spinStop_;
     std::vector<std::uint8_t> fixed_;
     std::vector<std::uint8_t> supported_;  // node still connected to a support
+    std::vector<std::uint32_t> piece_;     // per node: its connected piece (a node index naming it)
+    std::vector<std::uint8_t> touching_;   // per piece name: some node of it is on the ground or a slab this step
     std::vector<std::uint8_t> panelCorner_; // node is a corner of some panel (bit per panel is too much)
     std::vector<std::uint32_t> origin_;     // the model node a node was copied from (itself if original)
+    // Per node: the panels it is through (below their mid-planes, or came in from the side, and hasn't cleared
+    // them), and the panels it was on (within reach above). Four: a node at a column is at the corners of four.
+    std::vector<std::array<std::uint32_t, 4>> through_, on_;
     // Panels: edge members (between consecutive corners), whether active, and contacts this step.
     std::vector<std::array<std::uint32_t, 4>> panelEdges_;  // member index or UINT32_MAX
     std::vector<std::uint8_t> panelActive_;
     std::vector<std::uint8_t> braced_;      // per member: active panels it edges (the slab braces it)
+    std::vector<std::uint8_t> floorPanels_; // per member: panels it edged at the start (shares of its floor load)
     double punchStress_ = 0, punchDepth_ = 0;
     std::vector<std::uint8_t> hasContact_;
     std::vector<PanelContact> contact_;

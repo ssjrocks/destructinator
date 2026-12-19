@@ -74,6 +74,9 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     w_.assign(nN, Eigen::Vector3d::Zero());
     fext_.assign(nN, Eigen::Vector3d::Zero());
     fuser_.assign(nN, Eigen::Vector3d::Zero());
+    fwake_.assign(nN, Eigen::Vector3d::Zero());
+    addedMass_.assign(nN, 0.0);
+    massWake_.assign(nN, 0.0);
     fcontact_.assign(nN, Eigen::Vector3d::Zero());
     mcontact_.assign(nN, Eigen::Vector3d::Zero());
     q_.assign(nN, Eigen::Quaterniond::Identity());
@@ -83,7 +86,12 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     fixed_.resize(nN);
     for (std::size_t i = 0; i < nN; ++i) fixed_[i] = model.nodes[i].fixed;
     supported_.assign(nN, 1);
+    piece_.resize(nN);
+    for (std::uint32_t n = 0; n < nN; ++n) piece_[n] = n;
+    touching_.assign(nN, 0);
     origin_.resize(nN);
+    through_.assign(nN, {kNone, kNone, kNone, kNone});
+    on_.assign(nN, {kNone, kNone, kNone, kNone});
     for (std::uint32_t n = 0; n < nN; ++n) origin_[n] = n;
     hasContact_.assign(nN, 0);
     contact_.resize(nN);
@@ -157,6 +165,7 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     for (std::size_t p = 0; p < nP; ++p)
         for (std::uint32_t mi : panelEdges_[p])
             if (mi != kNone) ++braced_[mi];
+    floorPanels_.assign(braced_.begin(), braced_.end());
     for (std::size_t i = 0; i < nM; ++i)
         if (braced_[i] && !state_[i].failed) setElementProperties(i);
     // Punching shear of the slab (ACI 318-19 22.6.5.2: 0.33 sqrt(f'c) on a perimeter d/2 out from the load).
@@ -222,10 +231,31 @@ void DynamicFrame::updatePanels() {
         if ((edge[0] && edge[2]) || (edge[1] && edge[3])) continue;
         panelActive_[p] = 0;
         for (std::uint32_t mi : panelEdges_[p]) {
-            if (mi == kNone || braced_[mi] == 0) continue;
+            if (mi == kNone) continue;
+            // The slab falls (it becomes debris): its floor load and mass leave the beams it bore on, each of
+            // which carried an equal share for every slab it bordered.
+            if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);
+            if (braced_[mi] == 0) continue;
             if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
         }
     }
+}
+
+void DynamicFrame::dropFloorLoad(std::uint32_t i, double share) {
+    const Eigen::Vector3d& w = model_.members[i].lineLoad;
+    const double g = model_.gravity.norm();
+    const double dm = g > 0 ? share * std::max(0.0, w.dot(model_.gravity / g)) / g : 0.0;
+    Element& e = el_[i];
+    const Eigen::Vector3d dw = share * w;
+    e.wDist -= dw;
+    lineMass_[i] = std::max(0.0, lineMass_[i] - dm);
+    const double half = 0.5 * dm * e.L0;
+    for (std::uint32_t n : {e.n0, e.n1}) {
+        m_[n] = std::max(0.0, m_[n] - half);
+        physicalJ_[n] = std::max(0.0, physicalJ_[n] - half * e.L0 * e.L0 / 12.0);
+        fext_[n] -= 0.5 * e.L0 * dw;
+    }
+    stabilityDirty_ = true;
 }
 
 void DynamicFrame::updateStability() {
@@ -245,7 +275,11 @@ void DynamicFrame::updateStability() {
         for (std::uint32_t n = 0; n < nN; ++n)
             if (fixed_[n]) rootHeld[find(n)] = 1;
         supported_.resize(nN);
-        for (std::uint32_t n = 0; n < nN; ++n) supported_[n] = rootHeld[find(n)];
+        piece_.resize(nN);
+        for (std::uint32_t n = 0; n < nN; ++n) {
+            piece_[n] = find(n);
+            supported_[n] = rootHeld[piece_[n]];
+        }
     }
     std::vector<double> kt(nN, 0.0), kr(nN, 0.0);
     for (std::size_t i = 0; i < el_.size(); ++i) {
@@ -335,8 +369,13 @@ void DynamicFrame::memberFrame(std::uint32_t i, Eigen::Vector3d& a, Eigen::Vecto
 }
 
 void DynamicFrame::setNodeForce(std::uint32_t node, const Eigen::Vector3d& f) {
+    // A frame at rest wakes only once the force has moved away from the one it came to rest under by more than
+    // 1 N and 2 % of the node's weight: debris settling on a floor shares its weight a little differently
+    // every step, and small changes going back and forth mustn't keep the frame (and the debris) awake.
     fuser_[node] = f;
-    wake();
+    const bool big = (f - fwake_[node]).norm() > std::max(1.0, 0.02 * m_[node] * 9.81);
+    if (big || !atRest()) fwake_[node] = f;  // moving, the frame follows every change anyway
+    if (big) wake();
 }
 
 void DynamicFrame::setMemberRemaining(std::uint32_t i, double remaining) {
@@ -360,6 +399,9 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     q_.push_back(q_[from]);
     fext_.push_back(Eigen::Vector3d::Zero());
     fuser_.push_back(Eigen::Vector3d::Zero());
+    fwake_.push_back(Eigen::Vector3d::Zero());
+    addedMass_.push_back(0.0);
+    massWake_.push_back(0.0);
     fcontact_.push_back(Eigen::Vector3d::Zero());
     mcontact_.push_back(Eigen::Vector3d::Zero());
     m_.push_back(0.0);
@@ -368,8 +410,12 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     radius_.push_back(0.05);
     fixed_.push_back(0);
     supported_.push_back(1);
+    piece_.push_back(static_cast<std::uint32_t>(piece_.size()));
+    touching_.push_back(0);
     panelCorner_.push_back(0);
     origin_.push_back(origin_[from]);
+    through_.push_back(through_[from]);
+    on_.push_back(on_[from]);
     hasContact_.push_back(0);
     contact_.emplace_back();
     return nn;
@@ -426,9 +472,19 @@ void DynamicFrame::breakMember(std::uint32_t i, FailureMode why) {
     wake();
 }
 
+void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
+    kg = std::max(0.0, kg);
+    addedMass_[node] = kg;
+    // As for forces: a frame at rest wakes once the mass has moved 2 % of the node's own (and 1 kg) away from
+    // what it came to rest with.
+    const bool big = std::abs(kg - massWake_[node]) > std::max(1.0, 0.02 * m_[node]);
+    if (big || !atRest()) massWake_[node] = kg;
+    if (big) wake();
+}
+
 void DynamicFrame::applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse) {
     if (m_[node] <= 0 || fixed_[node] == kFixAll) return;
-    v_[node] += impulse / m_[node];
+    v_[node] += impulse / (m_[node] + addedMass_[node]);
     for (int k = 0; k < 3; ++k)
         if (fixed_[node] & (1u << k)) v_[node][k] = 0;
     wake();
@@ -678,12 +734,29 @@ void DynamicFrame::findPanelContacts(double dt) {
             PanelContact best{};
             Eigen::Vector3d bestNormal = Eigen::Vector3d::UnitZ();
             const double reach = radius_[n] + half;
+            // A node that has gone below a slab's mid-plane is through it (it crushed its way through, or came
+            // from below) until it is clear of the slab again; so is one that came in from the side, already
+            // deeper than it could have sunk from above in a step (it meets the slab's edge, not its top). Only
+            // a node that came down onto the top is pushed out of it: from deep inside, the push is the full
+            // punching force all the way out, and that throws a light beam end tens of metres a second.
+            std::array<std::uint32_t, 4> through = {kNone, kNone, kNone, kNone}, on = through;
+            int throughCount = 0, onCount = 0;
+            const auto& was = through_[n];
+            const auto& wasOn = on_[n];
+            auto add = [](std::array<std::uint32_t, 4>& a, int& count, std::uint32_t p) {
+                for (int k = 0; k < count; ++k)
+                    if (a[k] == p) return;
+                if (count < 4) a[count++] = p;
+            };
             // A slab sits on its own beams and columns (the model puts its plane through their axes), so
             // nothing that was part of its edges collides with it, even after letting go.
             const std::uint32_t o = origin_[n];
             for (auto it = range.first; it != range.second; ++it) {
                 const auto& c = model_.panels[it->second];
                 if (c[0] == o || c[1] == o || c[2] == o || c[3] == o) continue;
+                const std::uint32_t pid = it->second;
+                const bool wasThrough = was[0] == pid || was[1] == pid || was[2] == pid || was[3] == pid;
+                const bool wasOnIt = wasOn[0] == pid || wasOn[1] == pid || wasOn[2] == pid || wasOn[3] == pid;
                 static constexpr int tri[2][3] = {{0, 1, 2}, {0, 2, 3}};
                 for (const auto& t : tri) {
                     const Eigen::Vector3d& p0 = x_[c[t[0]]];
@@ -694,14 +767,23 @@ void DynamicFrame::findPanelContacts(double dt) {
                     nrm /= len;
                     if (nrm.z() < 0) nrm = -nrm;
                     const double dist = (x - p0).dot(nrm) - model_.panelLift;
-                    if (dist > reach || dist < 0) continue;  // from above only: below the mid-plane it's through
+                    if (dist > reach || dist < -2.0 * reach) continue;
                     const Eigen::Vector3d v2 = x - dist * nrm - p0;
                     const double d00 = v0.dot(v0), d01 = v0.dot(v1), d11 = v1.dot(v1);
                     const double d20 = v2.dot(v0), d21 = v2.dot(v1), den = d00 * d11 - d01 * d01;
                     const double wb = (d11 * d20 - d01 * d21) / den, wd = (d00 * d21 - d01 * d20) / den;
                     const double wa = 1.0 - wb - wd;
                     if (wa < -1e-6 || wb < -1e-6 || wd < -1e-6) continue;
+                    // From above only: below the mid-plane it's through, and stays through on the way back up.
                     const double pen = reach - dist;
+                    // How far it can have sunk in since the last step, coming down onto the top.
+                    const Eigen::Vector3d vs = wa * v_[c[t[0]]] + wb * v_[c[t[1]]] + wd * v_[c[t[2]]];
+                    const double entry = 0.01 + 2.0 * dt * std::max(0.0, -(v_[n] - vs).dot(nrm));
+                    if (dist < 0 || wasThrough || (!wasOnIt && pen > entry)) {
+                        add(through, throughCount, pid);
+                        continue;
+                    }
+                    add(on, onCount, pid);
                     if (pen > bestPen) {
                         bestPen = pen;
                         best.corner[0] = c[t[0]];
@@ -714,12 +796,28 @@ void DynamicFrame::findPanelContacts(double dt) {
                     }
                 }
             }
+            through_[n] = through;
+            on_[n] = on;
             if (bestPen <= 0) continue;
             Eigen::Vector3d vSurface = Eigen::Vector3d::Zero();
             for (int k = 0; k < 3; ++k) vSurface += best.w[k] * v_[best.corner[k]];
             const Eigen::Vector3d vrel = v_[n] - vSurface;
             const double vn = vrel.dot(bestNormal);
-            const double wc = contactW_[n], k = m_[n] * wc * wc, c = 2.0 * zeta * m_[n] * wc;
+            // The reaction goes to the panel's corners, so the spring is sized for the pair: node and the
+            // panel's mass at the contact point (reduced mass), at the lowest contact frequency any of them
+            // can take. Sized for the node alone, a heavy node (debris resting on it) or a stiff light corner
+            // (its slabs fallen) is driven past its stable step, and the pair blows apart.
+            double inv = 0, wc = contactW_[n];
+            for (int k = 0; k < 3; ++k) {
+                const std::uint32_t cn = best.corner[k];
+                const double mc = m_[cn] + addedMass_[cn];
+                if (mc <= 0 || fixed_[cn] == kFixAll || best.w[k] <= 0) continue;
+                inv += best.w[k] * best.w[k] / mc;
+                wc = std::min(wc, contactW_[cn]);
+            }
+            const double mn = m_[n] + addedMass_[n];
+            const double me = inv > 0 ? mn / (1.0 + mn * inv) : mn;  // 1 / (1/mn + inv)
+            const double k = me * wc * wc, c = 2.0 * zeta * me * wc;
             // The slab can't push back harder than its punching shear: past that, whatever landed on it
             // crushes its way through (and falls on once below the mid-plane).
             const double side = 2.0 * radius_[n] + punchDepth_;
@@ -728,7 +826,7 @@ void DynamicFrame::findPanelContacts(double dt) {
             const Eigen::Vector3d vt = vrel - vn * bestNormal;
             const double vtl = vt.norm();
             Eigen::Vector3d f = fn * bestNormal;
-            if (vtl > 1e-9) f -= vt / vtl * std::min(mu * fn, slideStop_[n] * m_[n] * vtl / dt);
+            if (vtl > 1e-9) f -= vt / vtl * std::min(mu * fn, slideStop_[n] * me * vtl / dt);
             best.force = f;
             best.moment = rollingResistance(w_[n], fn, radius_[n], J_[n], dt, spinStop_[n]);
             contact_[n] = best;
@@ -760,32 +858,34 @@ void DynamicFrame::moveNodes(std::size_t begin, std::size_t end, double dt) {
             w_[n].setZero();
             continue;
         }
-        Eigen::Vector3d f = fext_[n] + fuser_[n] + fcontact_[n], mom = mcontact_[n];
+        // Debris resting on the node moves with it: its mass adds to the node's, and its weight to the loads.
+        const double me = m_[n] + addedMass_[n];
+        Eigen::Vector3d f = fext_[n] + fuser_[n] + fcontact_[n] + addedMass_[n] * model_.gravity, mom = mcontact_[n];
         for (std::uint32_t k = nodeAdjStart_[n]; k < nodeAdjStart_[n + 1]; ++k) {
             const std::uint32_t a = nodeAdj_[k], i = a >> 1;
             if (state_[i].failed) continue;
             f += out_[i].f[a & 1u];
             mom += out_[i].m[a & 1u];
         }
-        if (supported_[n]) {
-            f -= c * m_[n] * v_[n];
+        if (supported_[n] || touching_[piece_[n]]) {
+            f -= c * me * v_[n];
             mom -= c * J_[n] * w_[n];
         }
         if (ground) {
             const double pen = settings_.groundZ + radius_[n] - x_[n].z();
             if (pen > 0) {
-                const double wc = contactW_[n], k = m_[n] * wc * wc, cn = 2.0 * zeta * m_[n] * wc;
+                const double wc = contactW_[n], k = me * wc * wc, cn = 2.0 * zeta * me * wc;
                 const double fn = k * pen - cn * v_[n].z();
                 if (fn > 0) {
                     f.z() += fn;
                     const Eigen::Vector2d vt = v_[n].head<2>();
                     const double vtl = vt.norm();
-                    if (vtl > 1e-9) f.head<2>() -= vt / vtl * std::min(mu * fn, slideStop_[n] * m_[n] * vtl / dt);
+                    if (vtl > 1e-9) f.head<2>() -= vt / vtl * std::min(mu * fn, slideStop_[n] * me * vtl / dt);
                     mom += rollingResistance(w_[n], fn, std::max(radius_[n], 0.05), J_[n], dt, spinStop_[n]);
                 }
             }
         }
-        v_[n] += dt / m_[n] * f;
+        v_[n] += dt / me * f;
         w_[n] += dt / J_[n] * mom;
         for (int k = 0; k < 3; ++k) {
             if (fx & (1u << k)) v_[n][k] = 0;
@@ -817,8 +917,20 @@ void DynamicFrame::step(double dt) {
         updateStability();
         stabilityDirty_ = false;
     }
-    if (settings_.contact && !model_.panels.empty()) findPanelContacts(dt);
+    const bool panels = settings_.contact && !model_.panels.empty();
+    if (panels) findPanelContacts(dt);
     const std::size_t nN = x_.size();
+    // A loose piece lying on the ground or a slab is damped like the standing frame (the damping stands for the
+    // steel's own, and a beam lying across a slab edge otherwise rings for ever); one in free fall is not.
+    std::fill(touching_.begin(), touching_.end(), 0);
+    if (settings_.contact) {
+        const bool ground = std::isfinite(settings_.groundZ);
+        for (std::size_t n = 0; n < nN; ++n) {
+            if (supported_[n] || m_[n] <= 0) continue;
+            if ((panels && hasContact_[n]) || (ground && x_[n].z() < settings_.groundZ + radius_[n]))
+                touching_[piece_[n]] = 1;
+        }
+    }
     parallelFor(nN, std::max<std::size_t>(256, nN / (4 * threads) + 1),
                 [&](std::size_t b, std::size_t e) { moveNodes(b, e, dt); });
     time_ += dt;

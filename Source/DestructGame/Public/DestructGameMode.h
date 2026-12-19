@@ -18,6 +18,10 @@
 //   exec CMD...           run a console command
 //   report 1|0            open / close the "Report a problem" dialog
 //   debris N X Y          drop N test debris pieces over world (X, Y) m (docs/spikes/debris.md); 0 clears
+//   debrisat N DX DY DZ   drop N test debris pieces at (DX, DY, DZ) m from the first building's origin
+//   debrisinfo            log the debris (count, heights, fastest) and each building's motion and debris load
+//   record S FPS          save every frame of the next S seconds of game time as MovieFrame*.png, game time
+//                         stepped 1/FPS a frame (tools/video.sh makes an MP4 of them)
 //   sendreport S TEXT...  send TEXT as a problem report and wait (at most S seconds) for the server's answer
 // The update check runs only without a script, or with -DcUpdateCheck.
 //   bench S NAME          record frame times for S seconds into Saved/Bench/NAME.csv and the log
@@ -63,7 +67,7 @@ private:
     TArray<FString> Script;
     int32 Next = 0;
     double WaitUntil = 0;
-    enum class EWait : uint8 { Time, Rest, Shaders, Report };
+    enum class EWait : uint8 { Time, Rest, Shaders, Report, Record };
     bool bReportAnswered = false;
     EWait WaitFor = EWait::Time;
     double LastRealTime = 0;

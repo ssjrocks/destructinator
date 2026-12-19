@@ -83,6 +83,10 @@ public:
     // (1.5 x 0.3 x 0.3 m, 100 kg) as a ten-layer block centred over Where (world cm), through the game's own
     // debris path. N = 0 only clears.
     void DropTestDebris(int32 N, const FVector& Where);
+    // What debris put on this building's members and slabs over the last debris step of Seconds: the mass
+    // resting there is carried by their nodes until the next call; blows strike now.
+    void SetDebrisLoads(TArrayView<const struct FDebrisLoad> Loads, double Seconds);
+    FString DescribeMotion() const;  // fastest node, top, debris load: for logs
 
 protected:
     virtual void OnConstruction(const FTransform& Transform) override;
@@ -122,6 +126,8 @@ private:
     void RemoveSolids();
     TArray<int32> InstanceSolid;
     TArray<int32> SlabSolid;
+    TArray<uint32> DebrisNodes;  // nodes carrying debris as added mass
+    double DebrisMass = 0;       // kg, all of it
 
     UPROPERTY()
     TObjectPtr<UStaticMesh> Cube;

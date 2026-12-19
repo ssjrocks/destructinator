@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "DestructDebris.h"
 
+#include "DestructBuilding.h"
+
 #include "Physics/DebrisWorld.h"
 
+#include "Components/CapsuleComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "GameFramework/Character.h"
+#include "Kismet/GameplayStatics.h"
 #include "HAL/IConsoleManager.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
@@ -26,6 +31,10 @@ TAutoConsoleVariable<int32> CVarDebrisLumen(
     TEXT("GPU time at 4000 pieces (docs/spikes/debris.md); the look differs little (screen traces still shade piles)."));
 
 // Unreal transforms (cm, the unit cube scaled to the box's size in m) to the debris world's boxes (m).
+bool Finite(const FTransform& T) {
+    return !T.ContainsNaN() && T.GetLocation().GetAbsMax() < 1e8;  // within 1000 km
+}
+
 void ToBox(const FTransform& T, Eigen::Vector3d& Centre, Eigen::Quaterniond& Rot, Eigen::Vector3d& Half) {
     const FVector L = T.GetLocation() / 100.0, S = T.GetScale3D().GetAbs() * 0.5;
     const FQuat Q = T.GetRotation();
@@ -65,8 +74,9 @@ dc::physics::DebrisWorld& ADestructDebris::W() {
         S.maxPieces = 32768;
         S.maxSolids = 65536;
         Sim = MakeShared<DebrisWorld>(S);
-        // The ground: the test block's 2 km square, top at z = 0.
-        Sim->addSolid(Eigen::Vector3d(0, 0, -1), Eigen::Quaterniond::Identity(), Eigen::Vector3d(1000, 1000, 1));
+        // The ground: the test block's 2 km square, top at z = 0, 100 m deep so nothing fast goes through it.
+        Sim->addSolid(Eigen::Vector3d(0, 0, -50), Eigen::Quaterniond::Identity(), Eigen::Vector3d(1000, 1000, 50),
+                      dc::physics::SolidKind::Ground);
     }
     return *Sim;
 }
@@ -88,6 +98,7 @@ void ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVe
             Changed.Add(static_cast<int32>(Old));
         }
     }
+    if (!Finite(World) || VelocityCmS.ContainsNaN()) return;
     if (OrderHead > 4096 && OrderHead * 2 > Order.Num()) {
         Order.RemoveAt(0, OrderHead);
         OrderHead = 0;
@@ -121,16 +132,20 @@ void ADestructDebris::Clear() {
     OrderHead = 0;
 }
 
-int32 ADestructDebris::AddSolid(const FTransform& World) {
+int32 ADestructDebris::AddSolid(const FTransform& World, ADestructBuilding* Owner, int32 Tag) {
+    if (!Finite(World)) return INDEX_NONE;
     Eigen::Vector3d C, H;
     Eigen::Quaterniond R;
     ToBox(World, C, R, H);
     const uint32 Id = W().addSolid(C, R, H);
-    return Id == UINT32_MAX ? INDEX_NONE : static_cast<int32>(Id);
+    if (Id == UINT32_MAX) return INDEX_NONE;
+    if (SolidOwner.Num() <= int32(Id)) SolidOwner.SetNum(Id + 1);
+    SolidOwner[Id] = {Owner, Tag};
+    return static_cast<int32>(Id);
 }
 
 void ADestructDebris::MoveSolid(int32 Id, const FTransform& World) {
-    if (Id == INDEX_NONE) return;
+    if (Id == INDEX_NONE || !Finite(World)) return;
     Eigen::Vector3d C, H;
     Eigen::Quaterniond R;
     ToBox(World, C, R, H);
@@ -138,7 +153,9 @@ void ADestructDebris::MoveSolid(int32 Id, const FTransform& World) {
 }
 
 void ADestructDebris::RemoveSolid(int32 Id) {
-    if (Id != INDEX_NONE) W().removeSolid(static_cast<uint32>(Id));
+    if (Id == INDEX_NONE) return;
+    W().removeSolid(static_cast<uint32>(Id));
+    if (SolidOwner.IsValidIndex(Id)) SolidOwner[Id] = {};
 }
 
 void ADestructDebris::Optimize() { W().optimize(); }
@@ -146,6 +163,14 @@ void ADestructDebris::Optimize() { W().optimize(); }
 int32 ADestructDebris::NumPieces() const { return Sim ? static_cast<int32>(Sim->pieceCount()) : 0; }
 int32 ADestructDebris::NumActive() const { return Sim ? static_cast<int32>(Sim->activePieces()) : 0; }
 double ADestructDebris::LastStepMs() const { return Sim ? Sim->lastAdvanceMs() : 0.0; }
+
+FString ADestructDebris::Describe() const {
+    if (!Sim) return TEXT("no debris");
+    float Lo, Hi, V;
+    Sim->stats(Lo, Hi, V);
+    return FString::Printf(TEXT("%u debris pieces, %u moving, centres at %.2f to %.2f m, fastest %.2f m/s"),
+                           Sim->pieceCount(), Sim->activePieces(), Lo, Hi, V);
+}
 
 void ADestructDebris::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
@@ -156,8 +181,53 @@ void ADestructDebris::Tick(float DeltaSeconds) {
         Pieces->MarkRenderStateDirty();
     }
     if (!Sim) return;
-    Sim->advance(DeltaSeconds);
+    SyncPlayer();
+    if (Sim->advance(DeltaSeconds) > 0) DispatchLoads();
     Redraw();
+}
+
+void ADestructDebris::DispatchLoads() {
+    // Each building gets the loads on its members and slabs, or none: a building given loads last time and
+    // none now has had its debris leave.
+    for (auto& [B, L] : ByOwner) L.Reset();
+    for (const dc::physics::SolidLoad& L : Sim->solidLoads()) {
+        if (!SolidOwner.IsValidIndex(int32(L.solid))) continue;
+        const FOwner& O = SolidOwner[int32(L.solid)];
+        if (!O.Building.IsValid()) continue;
+        ByOwner.FindOrAdd(O.Building).Add({O.Tag, L.mass, FVector(L.weight.x(), L.weight.y(), L.weight.z()),
+                                            FVector(L.blow.x(), L.blow.y(), L.blow.z()),
+                                            FVector(L.point.x(), L.point.y(), L.point.z()) * 100.0});
+    }
+    const double Seconds = Sim->lastAdvanceSeconds();
+    TArray<TWeakObjectPtr<ADestructBuilding>> Now;
+    for (auto& [B, L] : ByOwner)
+        if (L.Num() > 0 || Loaded.Contains(B)) {
+            if (ADestructBuilding* Building = B.Get()) Building->SetDebrisLoads(L, Seconds);
+            if (L.Num() > 0) Now.Add(B);
+        }
+    Loaded = MoveTemp(Now);
+    for (auto It = ByOwner.CreateIterator(); It; ++It)
+        if (!It->Key.IsValid()) It.RemoveCurrent();
+}
+
+void ADestructDebris::SyncPlayer() {
+    // The player's capsule pushes debris aside (debris doesn't push the player back yet).
+    const ACharacter* C = UGameplayStatics::GetPlayerCharacter(this, 0);
+    const UCapsuleComponent* Cap = C ? C->GetCapsuleComponent() : nullptr;
+    if (!Cap || Cap->GetCollisionEnabled() == ECollisionEnabled::NoCollision) {
+        if (PlayerSolid != INDEX_NONE) W().removeSolid(uint32(PlayerSolid));
+        PlayerSolid = INDEX_NONE;
+        return;
+    }
+    const FVector At = Cap->GetComponentLocation() / 100.0;
+    if (PlayerSolid == INDEX_NONE) {
+        const double R = Cap->GetScaledCapsuleRadius() / 100.0, HalfH = Cap->GetScaledCapsuleHalfHeight() / 100.0;
+        const uint32 Id = W().addCapsuleSolid(Eigen::Vector3d(At.X, At.Y, At.Z), FMath::Max(0.0, HalfH - R), R);
+        PlayerSolid = Id == UINT32_MAX ? INDEX_NONE : int32(Id);
+    } else if (!At.Equals(PlayerAt, 1e-4)) {
+        W().moveSolid(uint32(PlayerSolid), Eigen::Vector3d(At.X, At.Y, At.Z), Eigen::Quaterniond::Identity());
+    }
+    PlayerAt = At;
 }
 
 void ADestructDebris::Redraw() {

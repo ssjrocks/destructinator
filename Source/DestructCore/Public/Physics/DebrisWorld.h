@@ -23,6 +23,27 @@ struct Pose {
     Eigen::Quaternionf q = Eigen::Quaternionf::Identity();
 };
 
+// What debris put on one solid over the last advance() that stepped, in world axes, and where on average:
+// - mass: what rests on it (kg; a pile shares its mass among the solids it touches, by contact);
+// - weight: that mass's weight as an impulse over the advance (N s; / seconds gives N);
+// - blow: what landed on it this advance, the downward momentum it came in with (N s, once).
+// A structure takes the mass as its own (it moves with it), then the blow.
+// Debris riding on a moving solid doesn't push back with its inertia: fed back one step late to a structure
+// that is stepped on its own, that inertia makes the two drive each other unstable (the added-mass problem of
+// partitioned coupling) once the debris is heavy compared with the nodes it rests on.
+struct SolidLoad {
+    std::uint32_t solid = 0;
+    double mass = 0;
+    Eigen::Vector3d weight = Eigen::Vector3d::Zero();
+    Eigen::Vector3d blow = Eigen::Vector3d::Zero();
+    Eigen::Vector3d point = Eigen::Vector3d::Zero();
+};
+
+// Ground: pieces are always pushed out of it. Structure (members, slabs): a piece that appears overlapping one
+// (half a beam still reaching into its column) passes through it until it is clear of it, so the overlap
+// doesn't throw it out, nor put a load on the structure that isn't there.
+enum class SolidKind : std::uint8_t { Structure, Ground };
+
 struct DebrisSettings {
     double stepHz = 120.0;       // fixed simulation rate
     int maxStepsPerAdvance = 4;  // a slower frame drops the rest of its time: the debris runs slow, not unstable
@@ -50,7 +71,10 @@ public:
 
     // A box the debris lands on and is pushed by, moved only by the caller (kinematic). Returns its id, or
     // UINT32_MAX when maxSolids are in use.
-    std::uint32_t addSolid(const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot, const Eigen::Vector3d& half);
+    std::uint32_t addSolid(const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot, const Eigen::Vector3d& half,
+                           SolidKind kind = SolidKind::Structure);
+    // An upright capsule (the player): half the length of its straight part, and its radius.
+    std::uint32_t addCapsuleSolid(const Eigen::Vector3d& centre, double halfHeight, double radius);
     // Moves it there over the next advance(), so what it hits is pushed with its speed (a teleport when
     // nothing is stepped before the next move).
     void moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot);
@@ -68,6 +92,14 @@ public:
     // A slot's pose between the last two steps, by how far the clock is into the next one.
     Pose pose(std::uint32_t slot) const;
     std::uint32_t activePieces() const;  // pieces awake (not asleep at rest)
+
+    // The loads debris put on solids during the last advance() that stepped (none on a solid means none), and
+    // that advance's length in seconds: impulse / seconds is the mean force. Pieces resting asleep still
+    // count, with their weight. A pile shares its load among the solids it touches, by contact.
+    const std::vector<SolidLoad>& solidLoads() const;
+    double lastAdvanceSeconds() const;
+    // Lowest and highest piece centre (z) and the fastest piece's speed (m/s); all 0 without pieces.
+    void stats(float& minZ, float& maxZ, float& maxSpeed) const;
     double lastAdvanceMs() const;        // wall time of the last advance()
 
 private:

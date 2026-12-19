@@ -2,6 +2,17 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-19: debris loads the structure as added mass and landing blows
+
+- **Resting debris becomes mass on the frame's nodes; landing debris gives a blow once.** The two solvers
+  step separately (Jolt for debris, our frame for the structure), so their coupling is partitioned. Feeding
+  every contact reaction back (momentum each step) blew the frame apart: debris riding a light floor that
+  decelerates pushes back, the floor moves more, and so on, the added-mass instability that partitioned
+  fluid-structure coupling is known for. Weight alone missed the pile's inertia, so a loaded floor swung like
+  an empty one. As added mass, debris moves with the node it rests on and its inertia is part of that node's
+  mass in every step; the blow is counted only on a piece's change from falling to supported. Piles share their
+  mass among the members and slabs they touch, by contact count.
+
 ## 2026-12-19: debris rigid bodies in Jolt Physics, drawn as instances
 
 - **Falling debris is simulated in Jolt Physics (MIT) inside our own module and drawn as instanced meshes,
