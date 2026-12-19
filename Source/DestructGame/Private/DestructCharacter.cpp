@@ -2,6 +2,7 @@
 #include "DestructCharacter.h"
 
 #include "DestructBuilding.h"
+#include "DestructGameMode.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -91,6 +92,8 @@ void ADestructCharacter::EnsureInput() {
     Mapping->MapKey(Action(TEXT("Faster"), EInputActionValueType::Boolean), EKeys::Period);
     Mapping->MapKey(Action(TEXT("RealTime"), EInputActionValueType::Boolean), EKeys::Slash);
     Mapping->MapKey(Action(TEXT("Freeze"), EInputActionValueType::Boolean), EKeys::P);
+    Mapping->MapKey(Action(TEXT("Report"), EInputActionValueType::Boolean), EKeys::F8);
+    Mapping->MapKey(Action(TEXT("Update"), EInputActionValueType::Boolean), EKeys::F9);
     const FKey Digits[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven};
     for (int32 K = 0; K < UE_ARRAY_COUNT(Digits); ++K) {
         UInputAction* A = NewObject<UInputAction>(this, *FString::Printf(TEXT("Tool%d"), K + 1));
@@ -134,6 +137,8 @@ void ADestructCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
     In->BindAction(A(TEXT("Faster")), ETriggerEvent::Started, this, &ADestructCharacter::Faster);
     In->BindAction(A(TEXT("RealTime")), ETriggerEvent::Started, this, &ADestructCharacter::RealTime);
     In->BindAction(A(TEXT("Freeze")), ETriggerEvent::Started, this, &ADestructCharacter::ToggleFreeze);
+    In->BindAction(A(TEXT("Report")), ETriggerEvent::Started, this, &ADestructCharacter::ReportProblem);
+    In->BindAction(A(TEXT("Update")), ETriggerEvent::Started, this, &ADestructCharacter::OpenUpdatePage);
     for (int32 K = 0; K < ToolKeys.Num(); ++K)
         In->BindAction(ToolKeys[K].Get(), ETriggerEvent::Started, this, &ADestructCharacter::SelectTool, K);
 }
@@ -218,6 +223,15 @@ void ADestructCharacter::RealTime() { SetTimeScale(1.f); }
 void ADestructCharacter::ToggleFreeze() {
     bFrozen = !bFrozen;
     for (TActorIterator<ADestructBuilding> It(GetWorld()); It; ++It) It->bSimulate = !bFrozen;
+}
+
+void ADestructCharacter::ReportProblem() {
+    bUsing = false;
+    if (ADestructGameMode* GM = GetWorld()->GetAuthGameMode<ADestructGameMode>()) GM->OpenReportDialog();
+}
+
+void ADestructCharacter::OpenUpdatePage() {
+    if (ADestructGameMode* GM = GetWorld()->GetAuthGameMode<ADestructGameMode>()) GM->OpenUpdatePage();
 }
 
 void ADestructCharacter::UseStarted() {

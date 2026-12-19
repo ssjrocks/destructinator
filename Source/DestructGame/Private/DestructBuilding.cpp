@@ -19,6 +19,8 @@
 using namespace dc::structure;
 using dc::ue::ToUE;
 
+DEFINE_LOG_CATEGORY_STATIC(LogDestructBuilding, Log, All);
+
 namespace {
 
 // Per-instance data the structure material reads: base colour (linear RGB), metallic, roughness.
@@ -380,7 +382,9 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     if (!Frame) return;
     ColourTimer += DeltaSeconds;
+    const double TC = FPlatformTime::Seconds();
     if (bColoursDirty || (bShowUtilisation && ColourTimer > 0.1)) UpdateColours();
+    const double ColoursMs = (FPlatformTime::Seconds() - TC) * 1e3;
     if (!bSimulate || Frame->atRest()) {
         LastSimMs = 0;
         LastSteps = 0;
@@ -388,12 +392,25 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     }
     const double T0 = FPlatformTime::Seconds();
     LastSteps = Frame->advance(FMath::Min<double>(DeltaSeconds, MaxSimPerFrame));
-    LastSimMs = (FPlatformTime::Seconds() - T0) * 1e3;
+    const double T1 = FPlatformTime::Seconds();
+    LastSimMs = (T1 - T0) * 1e3;
+    int32 Pieces = 0;
     for (const DynamicEvent& Ev : Frame->takeEvents()) {
         ++EventCount;
-        if (Ev.kind == DynamicEvent::Kind::Removed) SpawnMemberDebris(static_cast<int32>(Ev.member));
+        if (Ev.kind == DynamicEvent::Kind::Removed) {
+            SpawnMemberDebris(static_cast<int32>(Ev.member));
+            ++Pieces;
+        }
     }
+    const double T2 = FPlatformTime::Seconds();
     SyncInstances(false);
+    const double T3 = FPlatformTime::Seconds();
+    // Hitch hunting: say where the time went whenever this tick costs more than a 120 fps frame.
+    const double TotalMs = (T3 - TC) * 1e3;
+    if (TotalMs > 8.0)
+        UE_LOG(LogDestructBuilding, Log,
+               TEXT("%s: slow tick %.1f ms: colours %.1f, solver %.1f (%d steps), debris %.1f (%d members), sync %.1f"),
+               *GetName(), TotalMs, ColoursMs, LastSimMs, LastSteps, (T2 - T1) * 1e3, Pieces, (T3 - T2) * 1e3);
 }
 
 int32 ADestructBuilding::MemberFromHit(const FHitResult& Hit) const {

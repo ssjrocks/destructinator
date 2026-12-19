@@ -81,22 +81,30 @@ frame through the X socket, about 40 ms a frame at 1080p (measured with perf: 82
 
 ## Frame time
 
-`tools/scripts/bench.txt`, 1920 x 1080, Lumen with hardware ray tracing, uncapped, editor binary in `-game`
-mode (a packaged build will be somewhat faster), RTX 5080, 2026-12-19:
+`tools/scripts/bench.txt`: 1920 x 1080, Lumen with hardware ray tracing, uncapped, not presented
+(`--no-present`), RTX 5080 + 24-thread CPU, 2026-12-19. "Collapse" is the 8 s from the moment an interior ground
+column of the 10-storey tower is cut.
 
-| | frame p50 | frame p99 | worst | structure solver p50 / p99 | GPU p50 |
-|---|---|---|---|---|---|
-| Both towers at rest | 5.9 ms (170 fps) | 8.5 ms (117 fps) | 9.8 ms | 0 | 5.4 ms |
-| First 8 s after an interior column is cut | 7.6 ms (131 fps) | 10.1 ms (99 fps) | 59 ms | 1.8 / 3.0 ms | 7.2 ms |
+| Build | | frame p50 | frame p99 | worst | solver p50 / p99 | GPU p50 |
+|---|---|---|---|---|---|---|
+| Packaged (Development) | at rest | 4.7 ms (212 fps) | 6.3 ms (158 fps) | 8.4 ms | 0 | 4.4 ms |
+| Packaged (Development) | collapse | 6.0 ms (167 fps) | 7.9 ms (126 fps) | 10.5 ms | 1.4 / 2.3 ms | |
+| Editor binary, `-game` | at rest | 5.9 ms (170 fps) | 8.5 ms (117 fps) | 9.8 ms | 0 | 5.4 ms |
+| Editor binary, `-game` | collapse | 7.6 ms (131 fps) | 10.1 ms (99 fps) | | 1.8 / 3.0 ms | 7.2 ms |
 
-So the median holds 120 fps during a collapse, the 99th percentile doesn't yet. The CSV profile puts the
-collapse's extra game-thread time in ticking the building (2 ms: the solver), Chaos debris (1.3 ms physics,
-0.85 ms syncing bodies) and instance updates on the render thread. The single 59 ms frame is not explained
-yet (suspected: debris actors and their materials created on the first collapse frame).
+So the packaged game holds 120 fps through a collapse, at the 99th percentile, on this PC. The worst frame
+(10.5 ms) is the one in which the column goes.
 
+The first run of a fresh install is slower for its first 10-20 s: the graphics driver compiles a few hundred
+pipelines (`LogPSOHitching` in the log; 10.9 ms p50 and 31 ms p99 frames in that window). The driver keeps
+them, so later runs don't. Shipping a pipeline cache with the game would fix the first run too.
+
+Measuring pitfall: Unreal's CSV profiler acts on `csvprofile start` / `stop` a frame late and then writes its
+file, dumps async loads and benchmarks itself, about 50 ms in one frame. An earlier version of the bench script
+stopped and restarted it in the frame of the cut and measured that as a 59 ms hitch.
 ## Known problems
 
-- The 99th percentile during a collapse is about 10 ms, short of 8.3 ms.
+- The first 10-20 s of the first run stutter while the driver compiles pipelines (no bundled pipeline cache yet).
 - Debris is one actor per piece with its own material instance; it should be pooled and instanced.
 - Members draw as plain boxes and plates; the modular Nanite kit is still to do.
 - The structure solver slows when debris piles up on slabs (docs/structure-solver.md).

@@ -10,6 +10,11 @@
 			"LoadingPhase": "PreDefault"
 		},
 		{
+			"Name": "DestructReports",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault"
+		},
+		{
 			"Name": "DestructGame",
 			"Type": "Runtime",
 			"LoadingPhase": "Default",

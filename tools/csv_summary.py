@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 """Summarise Unreal CSV profiler captures (Saved/Profiling/CSV/*.csv): median and 99th percentile of the
 frame, the game/render/RHI threads and the GPU, then the costliest other stats by median.
-    tools/csv_summary.py FILE.csv [FILE.csv ...] [--top 15]
+    tools/csv_summary.py FILE.csv [FILE.csv ...] [--top 15] [--worst]
+--worst also lists the costliest stats of the slowest frame (a hitch).
 """
 import csv
 import statistics
@@ -14,7 +15,7 @@ def pct(values, p):
     return v[min(len(v) - 1, int(p * (len(v) - 1)))]
 
 
-def summarise(path, top):
+def summarise(path, top, worst=False):
     with open(path, newline="") as f:
         rows = list(csv.reader(f))
     header = rows[0]
@@ -45,6 +46,13 @@ def summarise(path, top):
     print("  costliest stats (median ms):")
     for med, n in rest[:top]:
         print(f"    {n:<60} {med:8.2f}")
+    if worst and "FrameTime" in cols:
+        i = max(range(len(data)), key=lambda k: cols["FrameTime"][k])
+        print(f"  slowest frame: #{i}, {cols['FrameTime'][i]:.2f} ms; its costliest stats:")
+        stats = sorted(((v[i], n) for n, v in cols.items()
+                        if n.startswith("Exclusive/") and "EventWait" not in n and "Idle" not in n), reverse=True)
+        for v, n in stats[:top]:
+            print(f"    {n:<60} {v:8.2f}")
 
 
 def main():
@@ -54,8 +62,10 @@ def main():
         i = args.index("--top")
         top = int(args[i + 1])
         del args[i:i + 2]
+    worst = "--worst" in args
+    args = [a for a in args if a != "--worst"]
     for p in args:
-        summarise(p, top)
+        summarise(p, top, worst)
 
 
 if __name__ == "__main__":

@@ -4,8 +4,13 @@
 #include "DestructBuilding.h"
 #include "DestructCharacter.h"
 #include "DestructHUD.h"
+#include "DestructReportDialog.h"
+#include "DestructReports.h"
+#include "DestructUpdateCheck.h"
 
+#include "Engine/GameViewportClient.h"
 #include "EngineUtils.h"
+#include "GeneralProjectSettings.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformTime.h"
 #include "Kismet/GameplayStatics.h"
@@ -39,6 +44,70 @@ void ADestructGameMode::BeginPlay() {
     Script.RemoveAll([](const FString& S) { return S.IsEmpty() || S.StartsWith(TEXT("#")); });
     if (Script.Num()) UE_LOG(LogDestructScript, Log, TEXT("DcScript: %d commands"), Script.Num());
     LastRealTime = FPlatformTime::Seconds();
+    // Scripted (test) runs don't ask GitHub for updates.
+    if ((Script.Num() == 0 || FParse::Param(FCommandLine::Get(), TEXT("DcUpdateCheck"))) &&
+        !FParse::Param(FCommandLine::Get(), TEXT("NoUpdateCheck"))) {
+        UpdateCheck = MakeShared<FDestructUpdateCheck>();
+        UpdateCheck->Start(Version());
+    }
+}
+
+void ADestructGameMode::EndPlay(const EEndPlayReason::Type Reason) {
+    CloseReportDialog();
+    UpdateCheck.Reset();
+    Super::EndPlay(Reason);
+}
+
+FString ADestructGameMode::Version() { return GetDefault<UGeneralProjectSettings>()->ProjectVersion; }
+
+FString ADestructGameMode::UpdateNotice() const {
+    if (!UpdateCheck || UpdateCheck->NewVersion.IsEmpty()) return FString();
+    return FString::Printf(TEXT("Destructinator %s is out: F9 opens its download page"), *UpdateCheck->NewVersion);
+}
+
+void ADestructGameMode::OpenUpdatePage() {
+    if (UpdateCheck && !UpdateCheck->PageUrl.IsEmpty()) FPlatformProcess::LaunchURL(*UpdateCheck->PageUrl, nullptr, nullptr);
+}
+
+TMap<FString, FString> ADestructGameMode::GameStateForReport() const {
+    TMap<FString, FString> S;
+    S.Add(TEXT("map"), GetWorld()->GetMapName());
+    S.Add(TEXT("time_dilation"), FString::SanitizeFloat(GetWorldSettings()->TimeDilation));
+    S.Add(TEXT("frame_ms"), FString::Printf(TEXT("%.2f"), FApp::GetDeltaTime() * 1e3));
+    FString Bs;
+    for (ADestructBuilding* B : Buildings()) {
+        int32 Gone = 0;
+        for (int32 M = 0; M < B->NumMembers(); ++M) Gone += B->IsMemberGone(M) ? 1 : 0;
+        Bs += FString::Printf(TEXT("%s: %d storeys, %d of %d members gone, %s; "), *B->GetName(), B->Floors, Gone,
+                              B->NumMembers(), B->IsAtRest() ? TEXT("at rest") : TEXT("moving"));
+    }
+    S.Add(TEXT("buildings"), Bs);
+    return S;
+}
+
+void ADestructGameMode::OpenReportDialog() {
+    APlayerController* PC = GetWorld()->GetFirstPlayerController();
+    UGameViewportClient* VP = GetWorld()->GetGameViewport();
+    if (ReportDialog || !PC || !VP) return;
+    ReportDialog = SNew(SDestructReportDialog)
+                       .GameState(GameStateForReport())
+                       .OnClose(FSimpleDelegate::CreateUObject(this, &ADestructGameMode::CloseReportDialog));
+    VP->AddViewportWidgetContent(ReportDialog.ToSharedRef(), 1000);
+    FInputModeUIOnly Mode;
+    Mode.SetWidgetToFocus(ReportDialog->FocusTarget());
+    PC->SetInputMode(Mode);
+    PC->SetShowMouseCursor(true);
+}
+
+void ADestructGameMode::CloseReportDialog() {
+    if (!ReportDialog) return;
+    if (UGameViewportClient* VP = GetWorld() ? GetWorld()->GetGameViewport() : nullptr)
+        VP->RemoveViewportWidgetContent(ReportDialog.ToSharedRef());
+    ReportDialog.Reset();
+    if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr) {
+        PC->SetInputMode(FInputModeGameOnly());
+        PC->SetShowMouseCursor(false);
+    }
 }
 
 TArray<ADestructBuilding*> ADestructGameMode::Buildings() const {
@@ -73,9 +142,11 @@ void ADestructGameMode::RunCommands() {
                 for (ADestructBuilding* B : Buildings()) bAllRest &= B->IsAtRest();
                 if (!bAllRest) return;
                 UE_LOG(LogDestructScript, Log, TEXT("DcScript: all buildings at rest"));
-            } else {
+            } else if (WaitFor == EWait::Shaders) {
                 if (GShaderCompilingManager && GShaderCompilingManager->GetNumRemainingJobs() > 0) return;
                 UE_LOG(LogDestructScript, Log, TEXT("DcScript: shaders compiled"));
+            } else if (!bReportAnswered) {
+                return;
             }
         } else if (WaitFor != EWait::Time) {
             UE_LOG(LogDestructScript, Warning, TEXT("DcScript: wait timed out"));
@@ -153,6 +224,21 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         BenchName = A[2];
         BenchFrameMs.Reset();
         BenchSimMs.Reset();
+    } else if (Cmd == TEXT("report") && A.Num() == 2) {
+        if (FCString::Atoi(*A[1]))
+            OpenReportDialog();
+        else
+            CloseReportDialog();
+    } else if (Cmd == TEXT("sendreport") && A.Num() >= 3) {
+        const FString Note = FString::Join(TArrayView<const FString>(A).RightChop(2), TEXT(" "));
+        bReportAnswered = false;
+        WaitUntil = Now + F(1);
+        WaitFor = EWait::Report;
+        TWeakObjectPtr<ADestructGameMode> Weak(this);
+        DestructReports::SendProblemReport(Note, GameStateForReport(), [Weak](bool bSent) {
+            UE_LOG(LogDestructScript, Log, TEXT("DcScript: report %s"), bSent ? TEXT("sent") : TEXT("not sent (queued or reports off)"));
+            if (ADestructGameMode* Self = Weak.Get()) Self->bReportAnswered = true;
+        });
     } else if (Cmd == TEXT("quit")) {
         if (PC) PC->ConsoleCommand(TEXT("quit"));
     } else {

@@ -13,5 +13,8 @@ public class DestructGame : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "DestructCore"
 		});
+		PrivateDependencyModuleNames.AddRange(new string[] {
+			"DestructReports", "EngineSettings", "HTTP", "Json", "Slate", "SlateCore"
+		});
 	}
 }

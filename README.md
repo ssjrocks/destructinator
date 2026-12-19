@@ -8,8 +8,8 @@ burning for as long as it really would, water flooding a hull until it capsizes.
 **Status: early, not playable by hand yet.** A test block with two steel-frame towers runs in Unreal, their
 structure simulated live: cut a column and the frame finds new load paths, or the floors above it come down.
 A first-person player has seven tools (hammer to C4), an inspect mode and time controls, all checked in
-scripted offscreen runs. The median frame holds 120 fps during a collapse; the 99th percentile doesn't yet.
-No release yet.
+scripted offscreen runs. The packaged game holds 120 fps through a collapse (99th percentile, 1080p, Lumen with
+hardware ray tracing, RTX 5080).
 
 ![Steel-frame tower after an interior column was cut](docs/images/test-block-collapse.jpg)
 
@@ -34,8 +34,29 @@ core/build/dc_tests        # unit tests against textbook results
 core/build/dc_bench        # structure solver benchmark
 ```
 
+## Crash reports and updates
+
+**Crash and problem reports.** Release builds send a report to the author's server:
+- when the game crashes or stops on a fatal error (sent the next time it starts);
+- when you press **F8, Report a problem**.
+
+A report holds:
+- the game's version and its recent log;
+- for a crash, where in the program it happened, and the list of the game's loaded libraries;
+- for a problem report, your note and the game's state: the map, the buildings and what is left of them, the
+  time scale and frame time;
+- your PC's maker and model, CPU, Linux version, kernel, and a random id made when the game first ran.
+
+File paths in the log and the library list can contain your user name. No saves, files or other personal data
+are sent. Builds from source send nothing (the server's address is only given to release builds), and test runs
+switch reports off with `-NoAppReports`.
+
+**Updates.** At start the game asks GitHub whether a newer release is out (pre-releases included) and, if so, says
+so on screen; F9 opens the release page. It downloads and installs nothing itself. `-NoUpdateCheck` turns this off.
+
 ## Licence
 
 Code: GNU GPL 3.0 or later, with an additional permission to link with Unreal Engine
 ([LICENSE](LICENSE), [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md)). Unreal Engine itself is under Epic's EULA.
-Art in this repository is openly licensed only. Map data: © OpenStreetMap contributors (ODbL) and NYC Open Data.
+Art in this repository is our own or CC0 ([docs/ASSETS.md](docs/ASSETS.md)); other components are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Map data: © OpenStreetMap contributors (ODbL) and NYC Open Data.

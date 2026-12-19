@@ -16,6 +16,9 @@
 //   use S                 hold the tool on what the crosshair is on for S seconds (C4: place a charge)
 //   alt                   the tool's second action (C4: detonate)
 //   exec CMD...           run a console command
+//   report 1|0            open / close the "Report a problem" dialog
+//   sendreport S TEXT...  send TEXT as a problem report and wait (at most S seconds) for the server's answer
+// The update check runs only without a script, or with -DcUpdateCheck.
 //   bench S NAME          record frame times for S seconds into Saved/Bench/NAME.csv and the log
 //   quit
 // Each command is logged with "DcScript:" so test runners can follow it.
@@ -34,8 +37,15 @@ class DESTRUCTGAME_API ADestructGameMode : public AGameModeBase {
 public:
     ADestructGameMode();
 
+    // F8: "Report a problem". F9: open the page of a newer release, if the update check found one.
+    void OpenReportDialog();
+    void OpenUpdatePage();
+    static FString Version();
+    FString UpdateNotice() const;  // empty when there is nothing newer (or the check hasn't answered)
+
 protected:
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     virtual void Tick(float DeltaSeconds) override;
 
 private:
@@ -43,11 +53,17 @@ private:
     bool RunOne(const TArray<FString>& Args);
     TArray<ADestructBuilding*> Buildings() const;
     void FinishBench();
+    void CloseReportDialog();
+    TMap<FString, FString> GameStateForReport() const;
+
+    TSharedPtr<class SDestructReportDialog> ReportDialog;
+    TSharedPtr<class FDestructUpdateCheck> UpdateCheck;
 
     TArray<FString> Script;
     int32 Next = 0;
     double WaitUntil = 0;
-    enum class EWait : uint8 { Time, Rest, Shaders };
+    enum class EWait : uint8 { Time, Rest, Shaders, Report };
+    bool bReportAnswered = false;
     EWait WaitFor = EWait::Time;
     double LastRealTime = 0;
     TWeakObjectPtr<class ADestructCharacter> UsingPlayer;  // released when the use wait ends

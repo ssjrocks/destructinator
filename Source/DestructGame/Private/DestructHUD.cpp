@@ -3,6 +3,7 @@
 
 #include "DestructBuilding.h"
 #include "DestructCharacter.h"
+#include "DestructGameMode.h"
 #include "DestructTools.h"
 
 #include "Engine/Canvas.h"
@@ -71,6 +72,14 @@ void ADestructHUD::DrawHUD() {
 
     float HY = Canvas->ClipY - 30.f * Scale;
     Lines(TEXT("WASD move  Space jump  F fly (E/Q up/down)  1-7 / wheel tools  LMB use  RMB detonate  "
-               "I inspect  , . time  / real time  P freeze"),
+               "I inspect  , . time  / real time  P freeze  F8 report a problem"),
           X, HY, Dim, Scale * 0.9f);
+    float VY = Canvas->ClipY - 30.f * Scale;
+    Lines(FString::Printf(TEXT("Destructinator %s"), *ADestructGameMode::Version()), Canvas->ClipX - 200.f * Scale, VY, Dim,
+          Scale * 0.9f);
+    if (const ADestructGameMode* GM = GetWorld()->GetAuthGameMode<ADestructGameMode>()) {
+        const FString Notice = GM->UpdateNotice();
+        float NY = Canvas->ClipY - 56.f * Scale;
+        if (!Notice.IsEmpty()) Lines(Notice, Canvas->ClipX - 480.f * Scale, NY, Warn, Scale);
+    }
 }

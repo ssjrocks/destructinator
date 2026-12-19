@@ -66,6 +66,8 @@ private:
     void Faster();
     void RealTime();
     void ToggleFreeze();
+    void ReportProblem();
+    void OpenUpdatePage();
 
     void UpdateTarget();
     void UseTool(float DeltaSeconds);
