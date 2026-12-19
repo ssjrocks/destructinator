@@ -1,0 +1,89 @@
+# Build plan
+
+Each milestone ends in something you can run, and lists exactly what was checked. The design behind it is in
+[DESIGN.md](DESIGN.md).
+
+This is a long project. Commercial games each take years over one of these areas (structural destruction,
+soft-body vehicles, ship flooding), so the plan builds the core first and widens from there. Every milestone
+keeps the 120 fps budget: benchmarks start in M0 and run from then on.
+
+## M0: Foundation
+
+- [ ] Unreal Engine 5.9 for Linux installed; C++ project `Destructinator` with the module layout from
+      DESIGN.md section 2.
+- [ ] `core/`: DestructCore builds standalone (CMake + Ninja) with unit tests and benchmarks.
+- [ ] Scripts: build (editor + game), headless tests (`-nullrhi`), offscreen runs and screenshots
+      (`-RenderOffscreen` under Xvfb, refuses while a game holds the GPU), benchmark runner writing frame-time
+      p50/p99 and Unreal Insights traces.
+- [ ] Public GitHub repo, GPL-3.0 + Unreal exception, asset manifest, third-party notices.
+- [ ] Packaged Linux build; GitHub release; in-game update check; app-reports crash reporting and
+      "Report a problem".
+
+## M1: A building you can take apart (on a test block)
+
+The core loop: walk up to a building, damage its structure, watch it respond.
+
+- [ ] Structural solver: frame elements, grillage slabs, wall panels; static equilibrium at load;
+      implicit dynamics; capacity checks; plastic hinges; breaking; loss of support -> falling clusters.
+      All of DESIGN.md section 12's structure tests pass.
+- [ ] Generated test block: a 1900s brick walk-up, a 1930s steel-frame tower and a modern concrete tower.
+- [ ] Modular Nanite kit for members, slabs, facades and glass; fracture patterns per member type.
+- [ ] Debris: rigid chunks, rubble particles, dust volume.
+- [ ] First-person player; tools: hammer, sledgehammer, jackhammer, angle grinder, oxy-fuel torch, thermal
+      lance, C4 with detonator, wrecking ball on a crane.
+- [ ] Inspect mode: member load and capacity, stress overlay.
+- [ ] Time controls and free camera.
+- [ ] Benchmarks: jackhammer a column to failure; drop a 30-storey tower; frame time at 120 fps or the
+      shortfall written down.
+- [ ] Spike, early in M1: how many Chaos debris bodies hold 120 fps. If too few, evaluate moving rigid bodies
+      to Jolt (MIT) before building more on Chaos.
+
+## M2: Midtown Manhattan
+
+- [ ] Map builder: OSM + NYC building footprints + MapPLUTO + USGS 3DEP for a bounding box, to our map format.
+- [ ] Archetype structures for every building (DESIGN.md section 3.3), sized by load.
+- [ ] Roads, sidewalks, street furniture, trees, parked cars as props.
+- [ ] Map streaming and simulation sleep at city scale; benchmark the whole map.
+- [ ] Map picker, credits screen.
+
+## M3: Fire and fuel
+
+- [ ] Compartment zone fire model, spread, heating of members, fire-induced collapse.
+- [ ] Smoke and fire volumes from the fire models.
+- [ ] Fuel tanks with compartments, orifice drainage, shallow-water spills, pool fires, radiant heating.
+- [ ] Gasoline tanker, LPG truck (BLEVE), storage tanks; vapour-cloud explosions.
+- [ ] Flamethrower, Molotov, thermite.
+
+## M4: Road vehicles and trains
+
+- [ ] Node-beam soft-body solver (shared with aircraft and ships' superstructures).
+- [ ] Drivable cars, trucks, buses with crash deformation; tankers driving.
+- [ ] Trains on the map's rail network, couplers, derailment.
+
+## M5: Water and ships
+
+- [ ] Rivers and harbour from map data; hull buoyancy by pressure integration.
+- [ ] Compartment flooding, bulkheads, free-surface effect, capsizing and sinking.
+- [ ] Boats, ferries, a cargo ship and a tanker; weapons against hulls.
+
+## M6: Aircraft and helicopters
+
+- [ ] Flight models, airframes as node-beam structures, fuel in the wings.
+- [ ] Crashes into buildings coupling into the structure solver and the fire model.
+
+## M7: Heavy weapons
+
+- [ ] Penetration models; rifles to anti-tank missiles and artillery.
+- [ ] GPU blast grid for urban channelling.
+- [ ] Large bombs, fuel-air explosive, the small nuclear device (blast, thermal pulse, fires, cloud).
+- [ ] City-wide event benchmark.
+
+## M8: More maps
+
+- [ ] Pick any place: the game builds a map from open data for the area you choose.
+- [ ] Small towns, Chicago, Sydney and others as ready-made maps.
+
+## Later
+
+- Windows builds (Windows VM with Visual Studio Build Tools; see decisions.md).
+- People as ragdolls, traffic, replays.

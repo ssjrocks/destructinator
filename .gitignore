@@ -1,0 +1,23 @@
+# Unreal generated
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+Plugins/*/Binaries/
+Plugins/*/Intermediate/
+*.code-workspace
+*.sln
+.vs/
+.vscode/
+.idea/
+
+# Standalone core build and local outputs
+core/build*/
+build/
+release/
+bench-results/local/
+*.utrace
+
+# Editors and OS
+*~
+.DS_Store

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+//
+// Designs the structure of a regular steel-frame tower: a rectangular grid of box columns and
+// I-section floor beams forming rigid (moment) frames, sized from the gravity loads the way an engineer
+// would for strength (LRFD: 1.2 D + 1.6 L, resistance factor 0.9). Slabs are not modelled as members
+// yet; their weight and the floor loads reach the beams as line loads by tributary width.
+//
+// This is the first, simplest archetype of DESIGN.md section 3.3. It has no wind design, so its
+// lateral stiffness comes only from the moment frames.
+#pragma once
+
+#include "Structure/StructuralModel.h"
+
+#include <cstdint>
+#include <vector>
+
+namespace dc::structure {
+
+struct TowerSpec {
+    int baysX = 4;
+    int baysY = 4;
+    int floors = 20;
+    double span = 9.0;         // m, column spacing in both directions
+    double storeyHeight = 4.0; // m
+    double deadLoad = 4.0e3;   // Pa: composite slab, finishes, services, partitions
+    double liveLoad = 2.5e3;   // Pa: design live load (office)
+    // Share of the design live load present at a random moment, used for the analysis loads.
+    // ASCE 7 / GSA use 0.5 L in extraordinary-event combinations; average office occupancy is lower.
+    double liveFraction = 0.5;
+    double fy = 345e6;         // steel yield strength
+    double columnReserve = 0.85; // columns are sized to this share of capacity, leaving room for moments
+};
+
+struct Tower {
+    Model model;
+    TowerSpec spec;
+    // Indexing: grid point (i, j), 0 <= i <= baysX, 0 <= j <= baysY; level 0 is the ground.
+    std::uint32_t node(int i, int j, int level) const;
+    // Column member at grid point (i, j) between level `storey` and storey + 1.
+    std::uint32_t column(int i, int j, int storey) const;
+    std::vector<std::uint32_t> columns;  // [storey][j][i] flattened
+    std::vector<std::uint32_t> beams;
+    // The floor load analysed (dead + liveFraction * live), Pa, and the factored design load, Pa.
+    double serviceLoad = 0, designLoad = 0;
+};
+
+Tower designSteelTower(const TowerSpec& spec);
+
+}  // namespace dc::structure
