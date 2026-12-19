@@ -9,10 +9,10 @@ public class DestructCore : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.NoPCHs;
 		CppStandard = CppStandardVersion.Cpp20;
-		PublicDependencyModuleNames.AddRange(new string[] { "Core" });
-		// Eigen ships with the engine (header-only, MPL2). Our public headers include it.
-		AddEngineThirdPartyPrivateStaticDependencies(Target, "Eigen");
-		PublicIncludePathModuleNames.Add("Eigen");
+		// Eigen ships with the engine (header-only, MPL2). Our public headers include it, and its module
+		// defines settings every user must share (its allocations go through Unreal's allocator), so it
+		// is a public dependency.
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "Eigen" });
 		PublicDefinitions.Add("DC_UNREAL=1");
 	}
 }

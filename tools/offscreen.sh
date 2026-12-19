@@ -10,6 +10,8 @@
 #     runs, and kills the whole run (SIGKILL: no crash reports) as soon as one appears.
 # Rendering runs should also pass Unreal's -RenderOffscreen and cap the frame rate (-ExecCmds="t.MaxFPS 30").
 # -nullrhi runs don't use the GPU: pass --no-gpu to skip the GPU checks for them.
+# WAYLAND_DISPLAY is removed and SDL is told to use X11: Unreal's SDL3 prefers Wayland when it can reach
+# the desktop's compositor, and its window would open on the real screens.
 # --stall LOG:MIN also kills the run if LOG hasn't grown for MIN minutes (a hung editor, an unseen dialog).
 #
 #   tools/offscreen.sh [--mem 32G] [--size 1600x900] [--no-gpu] [--stall LOG:MIN] -- CMD ARGS...
@@ -39,7 +41,8 @@ fi
 unit="destructinator-run-$$"
 systemd-run --user --scope --quiet --unit="$unit" \
     -p MemoryMax="$mem" -p MemorySwapMax=0 -p CPUWeight=20 -p IOWeight=20 -p OOMPolicy=kill -- \
-    nice -n $((10 - $(nice))) xvfb-run -a -s "-screen 0 ${size}x24 -nolisten tcp" "$@" &
+    nice -n $((10 - $(nice))) env -u WAYLAND_DISPLAY SDL_VIDEODRIVER=x11 \
+    xvfb-run -a -s "-screen 0 ${size}x24 -nolisten tcp" "$@" &
 pid=$!
 
 stop_run() {
