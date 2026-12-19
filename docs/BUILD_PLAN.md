@@ -9,12 +9,14 @@ keeps the 120 fps budget: benchmarks start in M0 and run from then on.
 
 ## M0: Foundation
 
-- [ ] Unreal Engine 5.9 for Linux installed; C++ project `Destructinator` with the module layout from
+- [x] Unreal Engine 5.9 for Linux installed; C++ project `Destructinator` with the module layout from
       DESIGN.md section 2.
-- [ ] `core/`: DestructCore builds standalone (CMake + Ninja) with unit tests and benchmarks.
+- [x] `core/`: DestructCore builds standalone (CMake + Ninja) with unit tests and benchmarks.
 - [ ] Scripts: build (editor + game), headless tests (`-nullrhi`), offscreen runs and screenshots
       (`-RenderOffscreen` under Xvfb, refuses while a game holds the GPU), benchmark runner writing frame-time
       p50/p99 and Unreal Insights traces.
+      *Done: build, offscreen editor and game runs, scripted screenshots, frame-time benchmark with the CSV
+      profiler (docs/game.md). Still to do: `-nullrhi` automation tests.*
 - [ ] Public GitHub repo, GPL-3.0 + Unreal exception, asset manifest, third-party notices.
 - [ ] Packaged Linux build; GitHub release; in-game update check; app-reports crash reporting and
       "Report a problem".
@@ -31,10 +33,13 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 - [ ] Debris: rigid chunks, rubble particles, dust volume.
 - [ ] First-person player; tools: hammer, sledgehammer, jackhammer, angle grinder, oxy-fuel torch, thermal
       lance, C4 with detonator, wrecking ball on a crane.
-- [ ] Inspect mode: member load and capacity, stress overlay.
-- [ ] Time controls and free camera.
+      *Done except the wrecking ball (docs/game.md).*
+- [x] Inspect mode: member load and capacity, stress overlay.
+- [x] Time controls and free camera.
 - [ ] Benchmarks: jackhammer a column to failure; drop a 30-storey tower; frame time at 120 fps or the
       shortfall written down.
+      *First numbers for a cut column on the test block in docs/game.md; the 30-storey drop and jackhammer
+      runs are still to do.*
 - [ ] Spike, early in M1: how many Chaos debris bodies hold 120 fps. If too few, evaluate moving rigid bodies
       to Jolt (MIT) before building more on Chaos.
 

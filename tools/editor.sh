@@ -3,9 +3,10 @@
 #
 # Runs the Unreal editor on the project on an invisible display (tools/offscreen.sh: capped, nice 10,
 # stopped if a game appears on the GPU), with sound off and the frame rate capped. Log: build/logs/editor.log
-#   tools/editor.sh [--shaders] [--mem 40G] [extra editor args...]
+#   tools/editor.sh [--shaders | --script FILE.py] [--mem 40G] [extra editor args...]
 # Unreal 5.9's built-in MCP server (port 8000) stays off in these runs.
 # --shaders: quit by itself once shader compiling is done (tools/editor/quit_when_shaders_done.py).
+# --script: run an editor Python script (e.g. tools/editor/make_content.py); the editor quits when it returns.
 # UE_ROOT picks the engine (default ~/Games/UnrealEngine/UE_5.9.0).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,6 +18,7 @@ extra=()
 while [[ $# -gt 0 ]]; do
     case $1 in
         --shaders) extra+=("-ExecutePythonScript=$root/tools/editor/quit_when_shaders_done.py"); shift ;;
+        --script) extra+=("-ExecutePythonScript=$(realpath "$2")"); shift 2 ;;
         --mem) mem=$2; shift 2 ;;
         *) extra+=("$1"); shift ;;
     esac

@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+#include "DestructCharacter.h"
+
+#include "DestructBuilding.h"
+
+#include "Camera/CameraComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/LocalPlayer.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
+#include "InputModifiers.h"
+#include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogDestructPlayer, Log, All);
+
+namespace {
+
+const float kTimeScales[] = {0.01f, 0.02f, 0.05f, 0.1f, 0.25f, 0.5f, 1.f, 2.f, 4.f};
+
+}  // namespace
+
+ADestructCharacter::ADestructCharacter() {
+    PrimaryActorTick.bCanEverTick = true;
+    GetCapsuleComponent()->InitCapsuleSize(35.f, 90.f);
+    Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
+    Camera->SetupAttachment(GetCapsuleComponent());
+    Camera->SetRelativeLocation(FVector(0, 0, 70.f));  // eye height 1.6 m above the floor
+    Camera->bUsePawnControlRotation = true;
+    Camera->SetFieldOfView(90.f);
+    bUseControllerRotationYaw = true;
+    UCharacterMovementComponent* Move = GetCharacterMovement();
+    Move->MaxWalkSpeed = 450.f;
+    Move->MaxFlySpeed = 3000.f;
+    Move->BrakingDecelerationFlying = 6000.f;
+    Move->JumpZVelocity = 420.f;
+}
+
+void ADestructCharacter::EnsureInput() {
+    if (Mapping) return;
+    Mapping = NewObject<UInputMappingContext>(this, TEXT("DestructMapping"));
+    auto Action = [this](const TCHAR* Name, EInputActionValueType Type) {
+        UInputAction* A = NewObject<UInputAction>(this, Name);
+        A->ValueType = Type;
+        Actions.Add(Name, A);
+        return A;
+    };
+    auto Swizzle = [this](FEnhancedActionKeyMapping& M) { M.Modifiers.Add(NewObject<UInputModifierSwizzleAxis>(this)); };
+    auto Negate = [this](FEnhancedActionKeyMapping& M, bool bX, bool bY) {
+        UInputModifierNegate* N = NewObject<UInputModifierNegate>(this);
+        N->bX = bX;
+        N->bY = bY;
+        N->bZ = false;
+        M.Modifiers.Add(N);
+    };
+    // Move: X right, Y forward.
+    UInputAction* MoveA = Action(TEXT("Move"), EInputActionValueType::Axis2D);
+    Swizzle(Mapping->MapKey(MoveA, EKeys::W));
+    {
+        FEnhancedActionKeyMapping& S = Mapping->MapKey(MoveA, EKeys::S);
+        Swizzle(S);
+        Negate(S, true, true);
+    }
+    Mapping->MapKey(MoveA, EKeys::D);
+    Negate(Mapping->MapKey(MoveA, EKeys::A), true, true);
+    UInputAction* LookA = Action(TEXT("Look"), EInputActionValueType::Axis2D);
+    Negate(Mapping->MapKey(LookA, EKeys::Mouse2D), false, true);
+    UInputAction* UpA = Action(TEXT("UpDown"), EInputActionValueType::Axis1D);
+    Mapping->MapKey(UpA, EKeys::E);
+    Negate(Mapping->MapKey(UpA, EKeys::Q), true, true);
+    Mapping->MapKey(Action(TEXT("Jump"), EInputActionValueType::Boolean), EKeys::SpaceBar);
+    Mapping->MapKey(Action(TEXT("Use"), EInputActionValueType::Boolean), EKeys::LeftMouseButton);
+    Mapping->MapKey(Action(TEXT("Alt"), EInputActionValueType::Boolean), EKeys::RightMouseButton);
+    Mapping->MapKey(Action(TEXT("NextTool"), EInputActionValueType::Boolean), EKeys::MouseScrollDown);
+    Mapping->MapKey(Action(TEXT("PrevTool"), EInputActionValueType::Boolean), EKeys::MouseScrollUp);
+    UInputAction* Inspect = Action(TEXT("Inspect"), EInputActionValueType::Boolean);
+    Mapping->MapKey(Inspect, EKeys::I);
+    Mapping->MapKey(Inspect, EKeys::Tab);
+    Mapping->MapKey(Action(TEXT("Fly"), EInputActionValueType::Boolean), EKeys::F);
+    Mapping->MapKey(Action(TEXT("Slower"), EInputActionValueType::Boolean), EKeys::Comma);
+    Mapping->MapKey(Action(TEXT("Faster"), EInputActionValueType::Boolean), EKeys::Period);
+    Mapping->MapKey(Action(TEXT("RealTime"), EInputActionValueType::Boolean), EKeys::Slash);
+    Mapping->MapKey(Action(TEXT("Freeze"), EInputActionValueType::Boolean), EKeys::P);
+    const FKey Digits[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven};
+    for (int32 K = 0; K < UE_ARRAY_COUNT(Digits); ++K) {
+        UInputAction* A = NewObject<UInputAction>(this, *FString::Printf(TEXT("Tool%d"), K + 1));
+        A->ValueType = EInputActionValueType::Boolean;
+        Mapping->MapKey(A, Digits[K]);
+        ToolKeys.Add(A);
+    }
+}
+
+void ADestructCharacter::NotifyControllerChanged() {
+    Super::NotifyControllerChanged();
+    EnsureInput();
+    if (const APlayerController* PC = Cast<APlayerController>(Controller))
+        if (UEnhancedInputLocalPlayerSubsystem* Sub =
+                ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+            Sub->AddMappingContext(Mapping, 0);
+}
+
+void ADestructCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) {
+    Super::SetupPlayerInputComponent(PlayerInputComponent);
+    EnsureInput();
+    UEnhancedInputComponent* In = Cast<UEnhancedInputComponent>(PlayerInputComponent);
+    if (!In) {
+        UE_LOG(LogDestructPlayer, Error, TEXT("Input component is not Enhanced Input; check DefaultInput.ini"));
+        return;
+    }
+    auto A = [this](const TCHAR* Name) { return Actions.FindRef(Name).Get(); };
+    In->BindAction(A(TEXT("Move")), ETriggerEvent::Triggered, this, &ADestructCharacter::Move);
+    In->BindAction(A(TEXT("Look")), ETriggerEvent::Triggered, this, &ADestructCharacter::Look);
+    In->BindAction(A(TEXT("UpDown")), ETriggerEvent::Triggered, this, &ADestructCharacter::UpDown);
+    In->BindAction(A(TEXT("Jump")), ETriggerEvent::Started, this, &ACharacter::Jump);
+    In->BindAction(A(TEXT("Jump")), ETriggerEvent::Completed, this, &ACharacter::StopJumping);
+    In->BindAction(A(TEXT("Use")), ETriggerEvent::Started, this, &ADestructCharacter::UseStarted);
+    In->BindAction(A(TEXT("Use")), ETriggerEvent::Completed, this, &ADestructCharacter::UseStopped);
+    In->BindAction(A(TEXT("Alt")), ETriggerEvent::Started, this, &ADestructCharacter::Alt);
+    In->BindAction(A(TEXT("NextTool")), ETriggerEvent::Started, this, &ADestructCharacter::NextTool);
+    In->BindAction(A(TEXT("PrevTool")), ETriggerEvent::Started, this, &ADestructCharacter::PrevTool);
+    In->BindAction(A(TEXT("Inspect")), ETriggerEvent::Started, this, &ADestructCharacter::ToggleInspect);
+    In->BindAction(A(TEXT("Fly")), ETriggerEvent::Started, this, &ADestructCharacter::ToggleFly);
+    In->BindAction(A(TEXT("Slower")), ETriggerEvent::Started, this, &ADestructCharacter::Slower);
+    In->BindAction(A(TEXT("Faster")), ETriggerEvent::Started, this, &ADestructCharacter::Faster);
+    In->BindAction(A(TEXT("RealTime")), ETriggerEvent::Started, this, &ADestructCharacter::RealTime);
+    In->BindAction(A(TEXT("Freeze")), ETriggerEvent::Started, this, &ADestructCharacter::ToggleFreeze);
+    for (int32 K = 0; K < ToolKeys.Num(); ++K)
+        In->BindAction(ToolKeys[K].Get(), ETriggerEvent::Started, this, &ADestructCharacter::SelectTool, K);
+}
+
+void ADestructCharacter::Move(const FInputActionValue& Value) {
+    const FVector2D V = Value.Get<FVector2D>();
+    const FRotator View = GetControlRotation();
+    if (bFlying) {
+        AddMovementInput(View.Vector(), V.Y);
+        AddMovementInput(FRotationMatrix(View).GetUnitAxis(EAxis::Y), V.X);
+    } else {
+        const FRotator Yaw(0, View.Yaw, 0);
+        AddMovementInput(FRotationMatrix(Yaw).GetUnitAxis(EAxis::X), V.Y);
+        AddMovementInput(FRotationMatrix(Yaw).GetUnitAxis(EAxis::Y), V.X);
+    }
+}
+
+void ADestructCharacter::Look(const FInputActionValue& Value) {
+    const FVector2D V = Value.Get<FVector2D>();
+    AddControllerYawInput(V.X);
+    AddControllerPitchInput(V.Y);
+}
+
+void ADestructCharacter::UpDown(const FInputActionValue& Value) {
+    if (bFlying) AddMovementInput(FVector::UpVector, Value.Get<float>());
+}
+
+void ADestructCharacter::SelectTool(int32 Index) {
+    if (Index < 0 || Index >= static_cast<int32>(EDestructTool::Count)) return;
+    Tool = static_cast<EDestructTool>(Index);
+    BlowTimer = 0.f;
+    ToolStatus.Reset();
+}
+
+void ADestructCharacter::NextTool() { SelectTool((static_cast<int32>(Tool) + 1) % static_cast<int32>(EDestructTool::Count)); }
+
+void ADestructCharacter::PrevTool() {
+    const int32 N = static_cast<int32>(EDestructTool::Count);
+    SelectTool((static_cast<int32>(Tool) + N - 1) % N);
+}
+
+void ADestructCharacter::SetFlying(bool bFly) {
+    bFlying = bFly;
+    GetCharacterMovement()->SetMovementMode(bFly ? MOVE_Flying : MOVE_Falling);
+    // The free camera passes through everything; traces for tools and inspect still work.
+    SetActorEnableCollision(!bFly);
+}
+
+void ADestructCharacter::ToggleFly() { SetFlying(!bFlying); }
+
+void ADestructCharacter::SetInspect(bool bOn) {
+    bInspect = bOn;
+    for (TActorIterator<ADestructBuilding> It(GetWorld()); It; ++It) It->SetShowUtilisation(bOn);
+}
+
+void ADestructCharacter::ToggleInspect() { SetInspect(!bInspect); }
+
+float ADestructCharacter::TimeScale() const { return UGameplayStatics::GetGlobalTimeDilation(this); }
+
+void ADestructCharacter::SetTimeScale(float Scale) { UGameplayStatics::SetGlobalTimeDilation(this, Scale); }
+
+void ADestructCharacter::Slower() {
+    const float Now = TimeScale();
+    for (int32 K = UE_ARRAY_COUNT(kTimeScales) - 1; K >= 0; --K)
+        if (kTimeScales[K] < Now * 0.99f) {
+            SetTimeScale(kTimeScales[K]);
+            return;
+        }
+}
+
+void ADestructCharacter::Faster() {
+    const float Now = TimeScale();
+    for (float S : kTimeScales)
+        if (S > Now * 1.01f) {
+            SetTimeScale(S);
+            return;
+        }
+}
+
+void ADestructCharacter::RealTime() { SetTimeScale(1.f); }
+
+void ADestructCharacter::ToggleFreeze() {
+    bFrozen = !bFrozen;
+    for (TActorIterator<ADestructBuilding> It(GetWorld()); It; ++It) It->bSimulate = !bFrozen;
+}
+
+void ADestructCharacter::UseStarted() {
+    bUsing = true;
+    BlowTimer = 0.f;
+    if (Tool == EDestructTool::C4) PlaceCharge();
+}
+
+void ADestructCharacter::UseStopped() { bUsing = false; }
+
+void ADestructCharacter::LookAt(const FVector& World) {
+    if (AController* C = GetController()) C->SetControlRotation((World - Camera->GetComponentLocation()).Rotation());
+    UpdateTarget();
+}
+
+void ADestructCharacter::Alt() {
+    if (Tool == EDestructTool::C4) Detonate();
+}
+
+void ADestructCharacter::UpdateTarget() {
+    TargetBuilding.Reset();
+    TargetMember = INDEX_NONE;
+    TargetDistance = 0.f;
+    const FVector Start = Camera->GetComponentLocation();
+    const FVector End = Start + Camera->GetForwardVector() * 30000.0;  // inspect reaches 300 m
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructTarget), false, this);
+    if (!GetWorld()->LineTraceSingleByChannel(TargetHit, Start, End, ECC_Visibility, Params)) return;
+    if (ADestructBuilding* B = Cast<ADestructBuilding>(TargetHit.GetActor())) {
+        const int32 M = B->MemberFromHit(TargetHit);
+        if (M != INDEX_NONE && !B->IsMemberGone(M)) {
+            TargetBuilding = B;
+            TargetMember = M;
+            TargetDistance = TargetHit.Distance;
+        }
+    }
+}
+
+void ADestructCharacter::UseTool(float DeltaSeconds) {
+    const FDestructToolSpec& Spec = DestructToolSpec(Tool);
+    ADestructBuilding* B = TargetBuilding.Get();
+    if (!B || TargetMember == INDEX_NONE || TargetDistance > Spec.Reach * 100.f) {
+        ToolStatus = TEXT("nothing in reach");
+        return;
+    }
+    const double Area = B->MemberArea(TargetMember);
+    const double Rate = Spec.CutRate[static_cast<int>(B->MemberMaterial(TargetMember))];
+    double Removed = 0;
+    if (Spec.BlowsPerSecond > 0) {
+        BlowTimer += DeltaSeconds;
+        const float Period = 1.f / Spec.BlowsPerSecond;
+        while (BlowTimer >= Period) {
+            BlowTimer -= Period;
+            Removed += Rate * Period;
+            B->ApplyImpulse(TargetHit.ImpactPoint, Camera->GetForwardVector() * Spec.Impulse);
+        }
+    } else {
+        Removed = Rate * DeltaSeconds;
+    }
+    const double Left = B->MemberRemaining(TargetMember);
+    if (Removed > 0) B->SetMemberRemaining(TargetMember, Left - Removed / Area);
+    const double Now = B->MemberRemaining(TargetMember);
+    if (Rate <= 0)
+        ToolStatus = TEXT("makes no impression on this material");
+    else if (Now <= 0)
+        ToolStatus = TEXT("cut through");
+    else
+        ToolStatus = FString::Printf(TEXT("%.1f %% of the section gone, %.0f s more to cut through"), (1.0 - Now) * 100.0,
+                                     Now * Area / Rate);
+}
+
+void ADestructCharacter::PlaceCharge() {
+    ADestructBuilding* B = TargetBuilding.Get();
+    if (!B || TargetMember == INDEX_NONE || TargetDistance > DestructToolSpec(EDestructTool::C4).Reach * 100.f) {
+        ToolStatus = TEXT("no member in reach to place a charge on");
+        return;
+    }
+    // The block, 28 x 5 x 5 cm, against the member's face.
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    const FTransform Xf(TargetHit.ImpactNormal.Rotation(), TargetHit.ImpactPoint + TargetHit.ImpactNormal * 2.5,
+                        FVector(0.05, 0.28, 0.05));
+    AStaticMeshActor* Mesh = GetWorld()->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Xf, Params);
+    if (Mesh) {
+        Mesh->SetMobility(EComponentMobility::Movable);
+        UStaticMeshComponent* C = Mesh->GetStaticMeshComponent();
+        C->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+        C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        if (UMaterialInterface* Base = B->Members->GetMaterial(0))
+            if (UMaterialInstanceDynamic* Mat = UMaterialInstanceDynamic::Create(Base, Mesh)) {
+                Mat->SetVectorParameterValue(TEXT("BaseColor"), FLinearColor(0.75f, 0.72f, 0.58f));
+                Mat->SetScalarParameterValue(TEXT("Metallic"), 0.f);
+                Mat->SetScalarParameterValue(TEXT("Roughness"), 0.7f);
+                C->SetMaterial(0, Mat);
+            }
+    }
+    Charges.Add({B, TargetMember, Mesh});
+    const double Need = C4ToCut(B->MemberMaterial(TargetMember), B->MemberArea(TargetMember), B->MemberDepth(TargetMember));
+    double OnThis = 0;
+    for (const FCharge& Ch : Charges)
+        if (Ch.Building == TargetBuilding && Ch.Member == TargetMember) OnThis += kC4BlockKg;
+    ToolStatus = FString::Printf(TEXT("%.2f kg on this member, %.1f kg cuts it through; right-click to detonate"), OnThis, Need);
+}
+
+void ADestructCharacter::Detonate() {
+    if (Charges.Num() == 0) {
+        ToolStatus = TEXT("no charges placed");
+        return;
+    }
+    // A contact charge cuts the share of the section its mass is of what a full cut needs.
+    TMap<TPair<ADestructBuilding*, int32>, double> Kg;
+    for (const FCharge& Ch : Charges) {
+        if (AActor* M = Ch.Mesh.Get()) M->Destroy();
+        if (ADestructBuilding* B = Ch.Building.Get()) Kg.FindOrAdd({B, Ch.Member}) += kC4BlockKg;
+    }
+    int32 Cut = 0;
+    for (const auto& [Key, Mass] : Kg) {
+        ADestructBuilding* B = Key.Key;
+        const int32 M = Key.Value;
+        if (B->IsMemberGone(M)) continue;
+        const double Need = C4ToCut(B->MemberMaterial(M), B->MemberArea(M), B->MemberDepth(M));
+        const double Left = B->MemberRemaining(M) - Mass / Need;
+        B->SetMemberRemaining(M, Left);
+        if (Left <= 0) ++Cut;
+    }
+    UE_LOG(LogDestructPlayer, Log, TEXT("Detonated %.2f kg of C4 on %d members, %d cut through"), PlacedC4Kg(), Kg.Num(), Cut);
+    ToolStatus = FString::Printf(TEXT("detonated %.2f kg: %d of %d members cut through"), PlacedC4Kg(), Cut, Kg.Num());
+    Charges.Reset();
+}
+
+void ADestructCharacter::Tick(float DeltaSeconds) {
+    Super::Tick(DeltaSeconds);
+    UpdateTarget();
+    if (bUsing && Tool != EDestructTool::C4) UseTool(DeltaSeconds);
+}

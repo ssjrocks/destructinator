@@ -9,6 +9,8 @@
 // lateral stiffness comes only from the moment frames.
 #pragma once
 
+#include "Core/Api.h"
+
 #include "Structure/StructuralModel.h"
 
 #include <cstdint>
@@ -31,7 +33,7 @@ struct TowerSpec {
     double columnReserve = 0.85; // columns are sized to this share of capacity, leaving room for moments
 };
 
-struct Tower {
+struct DC_API Tower {
     Model model;
     TowerSpec spec;
     // Indexing: grid point (i, j), 0 <= i <= baysX, 0 <= j <= baysY; level 0 is the ground.
@@ -44,6 +46,6 @@ struct Tower {
     double serviceLoad = 0, designLoad = 0;
 };
 
-Tower designSteelTower(const TowerSpec& spec);
+DC_API Tower designSteelTower(const TowerSpec& spec);
 
 }  // namespace dc::structure

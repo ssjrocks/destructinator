@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+//
+// Game mode: the player and HUD, and a small command script for unattended runs (screenshots,
+// scripted cuts, frame-time benchmarks), given on the command line:
+//   -DcScript="cam -40 -40 20 -15 45; wait 3; shot start; cut 0 2 2 0; wait 5; shot after; quit"
+//   -DcScriptFile=path/to/script.txt   (one command per line or ';'-separated)
+// Commands:
+//   cam X Y Z PITCH YAW   put the camera there (metres, Unreal axes) in free-camera mode
+//   wait S                wait S real seconds
+//   waitrest S            wait until every building is at rest, at most S seconds
+//   waitshaders S         wait until shader compiling is done, at most S seconds
+//   shot NAME             screenshot to Saved/Screenshots/NAME.png (with the HUD)
+//   cut B I J S           cut column (I, J) of storey S of building B (buildings sorted by name)
+//   tool N / inspect 0|1 / slomo X
+//   aim B I J S           turn the camera to the middle of that column
+//   use S                 hold the tool on what the crosshair is on for S seconds (C4: place a charge)
+//   alt                   the tool's second action (C4: detonate)
+//   exec CMD...           run a console command
+//   bench S NAME          record frame times for S seconds into Saved/Bench/NAME.csv and the log
+//   quit
+// Each command is logged with "DcScript:" so test runners can follow it.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/GameModeBase.h"
+#include "DestructGameMode.generated.h"
+
+class ADestructBuilding;
+
+UCLASS()
+class DESTRUCTGAME_API ADestructGameMode : public AGameModeBase {
+    GENERATED_BODY()
+
+public:
+    ADestructGameMode();
+
+protected:
+    virtual void BeginPlay() override;
+    virtual void Tick(float DeltaSeconds) override;
+
+private:
+    void RunCommands();
+    bool RunOne(const TArray<FString>& Args);
+    TArray<ADestructBuilding*> Buildings() const;
+    void FinishBench();
+
+    TArray<FString> Script;
+    int32 Next = 0;
+    double WaitUntil = 0;
+    enum class EWait : uint8 { Time, Rest, Shaders };
+    EWait WaitFor = EWait::Time;
+    double LastRealTime = 0;
+    TWeakObjectPtr<class ADestructCharacter> UsingPlayer;  // released when the use wait ends
+
+    bool bBench = false;
+    double BenchUntil = 0;
+    FString BenchName;
+    TArray<float> BenchFrameMs, BenchSimMs;
+};

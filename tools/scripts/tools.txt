@@ -1,0 +1,28 @@
+# Tools on the 10-storey tower's corner ground column (building 0, column 0 0, storey 0):
+# grinder and lance for a few seconds each, then five C4 blocks, detonate, and the frame settles.
+waitshaders 600
+wait 2
+cam -19.1 18 1.0 0 0
+aim 0 0 0 0
+tool 1
+use 1.2
+tool 4
+use 3
+shot tools_grinder
+tool 6
+use 5
+tool 7
+use 0.1
+use 0.1
+use 0.1
+use 0.1
+use 0.1
+shot tools_c4_placed
+alt
+wait 1
+cam -30 40 12 -15 -45
+wait 1
+shot tools_c4_after
+waitrest 60
+shot tools_rest
+quit

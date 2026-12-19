@@ -29,6 +29,8 @@
 // Each step runs in parallel (dc::parallelFor); results don't depend on the thread count.
 #pragma once
 
+#include "Core/Api.h"
+
 #include "Structure/FrameSolver.h"
 #include "Structure/StructuralModel.h"
 
@@ -96,7 +98,7 @@ struct DynamicEvent {
     int end = -1;  // for Released: which end
 };
 
-class DynamicFrame {
+class DC_API DynamicFrame {
 public:
     DynamicFrame(const Model& model, const DynamicSettings& settings = {});
 

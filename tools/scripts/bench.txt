@@ -1,0 +1,14 @@
+# Frame-time benchmark on the test block (run uncapped: tools/game.sh --fps 0).
+# 8 s with everything at rest, then 8 s from the moment an interior ground column of the 10-storey tower goes.
+waitshaders 600
+cam -45 -45 22 -14 45
+wait 4
+exec csvprofile start
+bench 8 tb_idle
+exec csvprofile stop
+cut 0 2 2 0
+exec csvprofile start
+bench 8 tb_collapse
+exec csvprofile stop
+wait 2
+quit

@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+"""Creates the project's generated content, so it can be rebuilt from the repository:
+the structure material, the ground material and the test-block map.
+
+Run inside the editor:  tools/editor.sh --script tools/editor/make_content.py
+The editor quits when the script returns. Everything it makes is overwritten on each run.
+"""
+import unreal
+
+AT = unreal.AssetToolsHelpers.get_asset_tools()
+MEL = unreal.MaterialEditingLibrary
+EAL = unreal.EditorAssetLibrary
+MP = unreal.MaterialProperty
+
+
+def log(msg):
+    unreal.log("make_content: " + msg)
+
+
+def existing(path, name):
+    """The material at path/name if it exists. Content runs never delete or empty an existing material:
+    deleting it cuts the links to it from classes and levels already loaded (the building class finds
+    M_Structure when the editor starts), and deleting its nodes trips an engine assertion
+    (UE 5.9, MarkAsGarbage on a rooted expression). An existing one only gets its defaults updated;
+    to change a graph, delete the .uasset while the editor is closed and run this again."""
+    full = path + "/" + name
+    return unreal.load_asset(full) if EAL.does_asset_exist(full) else None
+
+
+def set_defaults(mat, defaults):
+    """Sets the default values of a material's parameters by name ({name: value}), for the parameters that
+    feed its outputs directly or through one node (the custom-data nodes here)."""
+    seen = []
+    for prop in (MP.MP_BASE_COLOR, MP.MP_METALLIC, MP.MP_ROUGHNESS):
+        node = MEL.get_material_property_input_node(mat, prop)
+        if node:
+            seen.append(node)
+            seen.extend(n for n in MEL.get_inputs_for_material_expression(mat, node) if n)
+    done = set()
+    for e in seen:
+        try:
+            name = str(e.get_editor_property("parameter_name"))
+        except Exception:
+            continue
+        if name in defaults:
+            e.set_editor_property("default_value", defaults[name])
+            done.add(name)
+    if done != set(defaults):
+        raise RuntimeError("%s: parameters not found: %s" % (mat.get_name(), sorted(set(defaults) - done)))
+    MEL.recompile_material(mat)
+
+
+def connect(a, a_out, b, b_in):
+    # Pin names differ between "DefaultValue" and its display name in some versions.
+    for name in (b_in, b_in.replace("Value", " Value")):
+        if MEL.connect_material_expressions(a, a_out, b, name):
+            return
+    raise RuntimeError("could not connect to input %s" % b_in)
+
+
+STEEL = unreal.LinearColor(0.20, 0.21, 0.23, 1.0)  # matches kSteel in DestructBuilding.cpp
+
+
+def structure_material():
+    """Members and slabs: colour, metallic and roughness from per-instance custom data (0-2, 3, 4), so
+    one instanced mesh can show steel, concrete and inspect colours. Plain meshes (debris, charges) get
+    the BaseColor / Metallic / Roughness parameters instead."""
+    path, name = "/Game/Destruct", "M_Structure"
+    defaults = {"BaseColor": STEEL, "Metallic": 0.45, "Roughness": 0.55}
+    mat = existing(path, name)
+    if mat:
+        set_defaults(mat, defaults)
+    else:
+        mat = AT.create_asset(name, path, unreal.Material, unreal.MaterialFactoryNew())
+        base = MEL.create_material_expression(mat, unreal.MaterialExpressionVectorParameter, -900, -200)
+        base.set_editor_property("parameter_name", "BaseColor")
+        base.set_editor_property("default_value", defaults["BaseColor"])
+        rgb = MEL.create_material_expression(mat, unreal.MaterialExpressionPerInstanceCustomData3Vector, -500, -200)
+        rgb.set_editor_property("data_index", 0)
+        connect(base, "", rgb, "DefaultValue")
+        MEL.connect_material_property(rgb, "", MP.MP_BASE_COLOR)
+        for index, pname, prop, y in ((3, "Metallic", MP.MP_METALLIC, 100), (4, "Roughness", MP.MP_ROUGHNESS, 250)):
+            param = MEL.create_material_expression(mat, unreal.MaterialExpressionScalarParameter, -900, y)
+            param.set_editor_property("parameter_name", pname)
+            param.set_editor_property("default_value", defaults[pname])
+            data = MEL.create_material_expression(mat, unreal.MaterialExpressionPerInstanceCustomData, -500, y)
+            data.set_editor_property("data_index", index)
+            connect(param, "", data, "DefaultValue")
+            MEL.connect_material_property(data, "", prop)
+        mat.set_editor_property("used_with_instanced_static_meshes", True)
+        MEL.recompile_material(mat)
+    EAL.save_asset(path + "/" + name)
+    log(name)
+
+
+def ground_material():
+    path, name = "/Game/Destruct", "M_Ground"
+    if existing(path, name):
+        log(name + " kept")
+        return
+    mat = AT.create_asset(name, path, unreal.Material, unreal.MaterialFactoryNew())
+    colour = MEL.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -500, -100)
+    colour.set_editor_property("constant", unreal.LinearColor(0.16, 0.16, 0.15, 1.0))  # weathered asphalt
+    MEL.connect_material_property(colour, "", MP.MP_BASE_COLOR)
+    rough = MEL.create_material_expression(mat, unreal.MaterialExpressionConstant, -500, 100)
+    rough.set_editor_property("r", 0.9)
+    MEL.connect_material_property(rough, "", MP.MP_ROUGHNESS)
+    MEL.recompile_material(mat)
+    EAL.save_asset(path + "/" + name)
+    log(name)
+
+
+def movable(actor):
+    actor.root_component.set_mobility(unreal.ComponentMobility.MOVABLE)
+
+
+def test_block():
+    les = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    path = "/Game/Maps/TestBlock"
+    if EAL.does_asset_exist(path):
+        # Rebuilt in place: deleting a map the editor has open (it is the startup map) doesn't free its
+        # name until the editor restarts, so a new one can't be made there in the same run.
+        if not les.load_level(path):
+            raise RuntimeError("load_level failed")
+        for a in eas.get_all_level_actors():
+            if not isinstance(a, (unreal.WorldSettings, unreal.Brush)):
+                eas.destroy_actor(a)
+    elif not les.new_level(path):
+        raise RuntimeError("new_level failed")
+
+    def spawn(cls, x=0.0, y=0.0, z=0.0, pitch=0.0, yaw=0.0, label=None):
+        a = eas.spawn_actor_from_class(cls, unreal.Vector(x, y, z), unreal.Rotator(roll=0.0, pitch=pitch, yaw=yaw))
+        if label:
+            a.set_actor_label(label)
+        return a
+
+    # Lighting: everything dynamic (no baked light; buildings break). Sun in physical units (lux).
+    sun = spawn(unreal.DirectionalLight, z=3000, pitch=-38, yaw=-55, label="Sun")
+    movable(sun)
+    light = sun.get_component_by_class(unreal.DirectionalLightComponent)
+    light.set_editor_property("intensity", 75000.0)
+    light.set_editor_property("atmosphere_sun_light", True)
+    spawn(unreal.SkyAtmosphere, label="SkyAtmosphere")
+    sky = spawn(unreal.SkyLight, z=3000, label="SkyLight")
+    movable(sky)
+    sky.get_component_by_class(unreal.SkyLightComponent).set_editor_property("real_time_capture", True)
+    fog = spawn(unreal.ExponentialHeightFog, label="Fog")
+    fog.get_component_by_class(unreal.ExponentialHeightFogComponent).set_editor_property("fog_density", 0.008)
+    ppv = spawn(unreal.PostProcessVolume, label="PostProcess")
+    ppv.set_editor_property("unbound", True)
+
+    # Ground: 2 km square, top at z = 0 (the buildings' ground plane).
+    cube = unreal.load_asset("/Engine/BasicShapes/Cube.Cube")
+    ground = spawn(unreal.StaticMeshActor, z=-50, label="Ground")
+    ground.set_actor_scale3d(unreal.Vector(2000, 2000, 1))
+    smc = ground.static_mesh_component
+    smc.set_static_mesh(cube)
+    smc.set_material(0, unreal.load_asset("/Game/Destruct/M_Ground"))
+
+    # The test block: a 10-storey 4x4-bay and a 30-storey 6x6-bay steel tower, 100 m apart.
+    for x, floors, bays, label in ((0, 10, 4, "Tower10"), (10000, 30, 6, "Tower30")):
+        b = spawn(unreal.DestructBuilding, x=x, label=label)
+        b.set_editor_property("floors", floors)
+        b.set_editor_property("bays_x", bays)
+        b.set_editor_property("bays_y", bays)
+
+    spawn(unreal.PlayerStart, x=-5000, y=-5000, z=100, yaw=45, label="PlayerStart")
+    if not les.save_current_level():
+        raise RuntimeError("save_current_level failed")
+    log("TestBlock saved")
+
+
+structure_material()
+ground_material()
+test_block()
+log("done")

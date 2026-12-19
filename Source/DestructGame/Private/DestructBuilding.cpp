@@ -1,0 +1,515 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+#include "DestructBuilding.h"
+
+#include "DcConvert.h"
+#include "Structure/DynamicFrame.h"
+#include "Structure/FrameSolver.h"
+#include "Structure/TowerDesigner.h"
+
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/CollisionProfile.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/World.h"
+#include "HAL/PlatformTime.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/ConstructorHelpers.h"
+
+using namespace dc::structure;
+using dc::ue::ToUE;
+
+namespace {
+
+// Per-instance data the structure material reads: base colour (linear RGB), metallic, roughness.
+constexpr int32 kCustomFloats = 5;
+constexpr int32 kMaxDebris = 600;
+constexpr const TCHAR* kStructureMaterialPath = TEXT("/Game/Destruct/M_Structure.M_Structure");
+constexpr double kConcreteDensity = 2400.0;  // kg/m^3, normal-weight reinforced concrete
+
+struct FLook {
+    float R, G, B, Metallic, Roughness;
+};
+// Linear albedo. New structural steel wears blue-grey mill scale (iron oxide: dark, part metallic); where a
+// tool has been at it, it turns to heat-tinted bare metal. Cast concrete reflects about 30 % of daylight.
+constexpr FLook kSteel{0.20f, 0.21f, 0.23f, 0.45f, 0.55f};
+constexpr FLook kCutSteel{0.34f, 0.26f, 0.20f, 0.9f, 0.45f};
+constexpr FLook kConcrete{0.33f, 0.32f, 0.30f, 0.f, 0.9f};
+
+FLook Lerp(const FLook& A, const FLook& B, float T) {
+    return {FMath::Lerp(A.R, B.R, T), FMath::Lerp(A.G, B.G, T), FMath::Lerp(A.B, B.B, T),
+            FMath::Lerp(A.Metallic, B.Metallic, T), FMath::Lerp(A.Roughness, B.Roughness, T)};
+}
+
+// Inspect colours: blue (idle) through green and yellow to red (at capacity); magenta once it has failed.
+FLook UtilisationLook(const DynamicMemberState& St) {
+    if (St.buckled || St.released[0] || St.released[1]) return {0.8f, 0.05f, 0.9f, 0.f, 0.6f};
+    static const float Stops[4][4] = {{0.0f, 0.10f, 0.30f, 1.00f},
+                                      {0.5f, 0.10f, 0.90f, 0.20f},
+                                      {0.8f, 1.00f, 0.90f, 0.10f},
+                                      {1.0f, 1.00f, 0.10f, 0.05f}};
+    const float U = FMath::Clamp(static_cast<float>(St.utilisation), 0.f, 1.f);
+    int K = 0;
+    while (K < 2 && U > Stops[K + 1][0]) ++K;
+    const float T = (U - Stops[K][0]) / (Stops[K + 1][0] - Stops[K][0]);
+    return {FMath::Lerp(Stops[K][1], Stops[K + 1][1], T), FMath::Lerp(Stops[K][2], Stops[K + 1][2], T),
+            FMath::Lerp(Stops[K][3], Stops[K + 1][3], T), 0.f, 0.6f};
+}
+
+const FTransform kHidden(FQuat::Identity, FVector(0, 0, -100000.0), FVector(1e-3));
+
+}  // namespace
+
+ADestructBuilding::ADestructBuilding() {
+    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.TickGroup = TG_PrePhysics;
+    RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+    RootComponent->SetMobility(EComponentMobility::Movable);
+
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> MaterialFinder(
+        kStructureMaterialPath);
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> FallbackFinder(
+        TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    Cube = CubeFinder.Object;
+    StructureMaterial = MaterialFinder.Succeeded() ? MaterialFinder.Object : FallbackFinder.Object;
+
+    auto Make = [this](const TCHAR* Name) {
+        UInstancedStaticMeshComponent* C = CreateDefaultSubobject<UInstancedStaticMeshComponent>(Name);
+        C->SetupAttachment(RootComponent);
+        C->SetMobility(EComponentMobility::Movable);
+        C->SetStaticMesh(Cube);
+        C->SetMaterial(0, StructureMaterial);
+        C->NumCustomDataFloats = kCustomFloats;
+        C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+        C->SetCanEverAffectNavigation(false);
+        return C;
+    };
+    Members = Make(TEXT("Members"));
+    Slabs = Make(TEXT("Slabs"));
+}
+
+void ADestructBuilding::OnConstruction(const FTransform& Transform) {
+    Super::OnConstruction(Transform);
+    // In the editor, show the designed building as it stands unloaded; play rebuilds it in BeginPlay.
+    const UWorld* World = GetWorld();
+    if (World && !World->IsGameWorld()) {
+        Design();
+        CreateInstances();
+    }
+}
+
+void ADestructBuilding::BeginPlay() {
+    Super::BeginPlay();
+    Design();
+    // Start from the static equilibrium under its own weight and floor loads, then let the small
+    // difference between the static and dynamic load models settle.
+    const SolveResult Static = solveStatic(Tower->model);
+    if (Static.ok) Frame->startFromStatic(Static);
+    Frame->advance(0.2);
+    Frame->takeEvents();
+    CreateInstances();
+}
+
+void ADestructBuilding::Design() {
+    TowerSpec Spec;
+    Spec.baysX = BaysX;
+    Spec.baysY = BaysY;
+    Spec.floors = Floors;
+    Spec.span = Span;
+    Spec.storeyHeight = StoreyHeight;
+    Tower = MakeShared<dc::structure::Tower>(designSteelTower(Spec));
+    Centre = FVector(BaysX * Span * 0.5, BaysY * Span * 0.5, 0.0);
+    DynamicSettings Settings;
+    Settings.groundZ = 0.0;
+    Frame = MakeShared<DynamicFrame>(Tower->model, Settings);
+}
+
+FVector ADestructBuilding::NodeLocal(uint32 Node) const {
+    return ToUE(Frame->position(Node) - Eigen::Vector3d(Centre.X, Centre.Y, Centre.Z));
+}
+
+FVector ADestructBuilding::MemberCentre(int32 Member) const {
+    if (!Frame || Member < 0 || Member >= static_cast<int32>(Frame->memberCount())) return GetActorLocation();
+    Eigen::Vector3d A, B;
+    Eigen::Matrix3d Axes;
+    Frame->memberFrame(static_cast<uint32>(Member), A, B, Axes);
+    const Eigen::Vector3d C(Centre.X, Centre.Y, Centre.Z);
+    return GetActorTransform().TransformPosition(ToUE(0.5 * (A + B) - C));
+}
+
+FVector ADestructBuilding::NodeVelocity(uint32 Node) const {
+    return dc::ue::DirToUE(Frame->velocity(Node)) * 100.0;
+}
+
+void ADestructBuilding::MemberTransforms(int32 Member, TArray<FTransform, TInlineAllocator<3>>& Out) const {
+    Out.Reset();
+    Eigen::Vector3d A, B;
+    Eigen::Matrix3d Axes;
+    Frame->memberFrame(static_cast<uint32>(Member), A, B, Axes);
+    const Eigen::Vector3d C(Centre.X, Centre.Y, Centre.Z);
+    const FVector UA = ToUE(A - C), UB = ToUE(B - C);
+    const FVector Mid = 0.5 * (UA + UB);
+    const double L = FVector::Dist(UA, UB) / 100.0;  // the cube is 1 m, so scale is in metres
+    const FQuat Q = dc::ue::AxesToUE(Axes);
+    const Model& M = Frame->model();
+    const Section& S = M.sections[M.members[Member].section];
+    if (S.shape == SectionShape::I) {
+        const FVector Off = Q.RotateVector(FVector(0, 0.5 * (S.depth - S.flange) * 100.0, 0));
+        Out.Add(FTransform(Q, Mid, FVector(L, S.depth - 2.0 * S.flange, S.web)));
+        Out.Add(FTransform(Q, Mid + Off, FVector(L, S.flange, S.width)));
+        Out.Add(FTransform(Q, Mid - Off, FVector(L, S.flange, S.width)));
+    } else {
+        Out.Add(FTransform(Q, Mid, FVector(L, S.depth, S.width)));
+    }
+}
+
+bool ADestructBuilding::SlabTransform(int32 Panel, FTransform& Out) const {
+    const Model& M = Frame->model();
+    const auto& Corner = M.panels[Panel];
+    FVector C[4];
+    for (int K = 0; K < 4; ++K) C[K] = NodeLocal(Corner[K]);
+    const FVector X = 0.5 * ((C[1] - C[0]) + (C[2] - C[3]));
+    const FVector Y = 0.5 * ((C[3] - C[0]) + (C[2] - C[1]));
+    const double LX = X.Size(), LY = Y.Size();
+    if (LX < 1.0 || LY < 1.0) return false;
+    FVector Z = FVector::CrossProduct(X, Y);
+    if (Z.Z < 0) Z = -Z;
+    Z.Normalize();
+    const FVector XN = X / LX;
+    const FVector YN = FVector::CrossProduct(Z, XN);
+    const FQuat Q = FMatrix(XN, YN, Z, FVector::ZeroVector).ToQuat();
+    const FVector Mid = 0.25 * (C[0] + C[1] + C[2] + C[3]) + Z * (M.panelLift * 100.0);
+    Out = FTransform(Q, Mid, FVector(LX / 100.0, LY / 100.0, M.panelThickness));
+    return true;
+}
+
+void ADestructBuilding::CreateInstances() {
+    if (!Frame) return;
+    // The material reads each instance's colour from its custom data. Set it here as well as in the
+    // constructor: a level saved while the class couldn't find the material would otherwise keep none.
+    if (!StructureMaterial || StructureMaterial->GetPathName() != kStructureMaterialPath)
+        if (UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, kStructureMaterialPath)) StructureMaterial = M;
+    Members->SetMaterial(0, StructureMaterial);
+    Slabs->SetMaterial(0, StructureMaterial);
+    Members->ClearInstances();
+    Slabs->ClearInstances();
+    Members->SetNumCustomDataFloats(kCustomFloats);
+    Slabs->SetNumCustomDataFloats(kCustomFloats);
+    const Model& M = Frame->model();
+    const int32 NM = static_cast<int32>(M.members.size());
+    MemberFirst.SetNum(NM);
+    MemberCount.SetNum(NM);
+    MemberHidden.Init(0, NM);
+    SyncedEnds.SetNum(2 * NM);
+    InstanceMember.Reset();
+    TArray<FTransform> All;
+    TArray<FTransform, TInlineAllocator<3>> X;
+    for (int32 I = 0; I < NM; ++I) {
+        MemberTransforms(I, X);
+        MemberFirst[I] = All.Num();
+        MemberCount[I] = static_cast<uint8>(X.Num());
+        for (const FTransform& T : X) {
+            All.Add(T);
+            InstanceMember.Add(I);
+        }
+        SyncedEnds[2 * I] = FVector3f(NodeLocal(Frame->memberNode(I, 0)));
+        SyncedEnds[2 * I + 1] = FVector3f(NodeLocal(Frame->memberNode(I, 1)));
+    }
+    Members->PreAllocateInstancesMemory(All.Num());
+    Members->AddInstances(All, false, false, false);
+
+    const int32 NP = static_cast<int32>(M.panels.size());
+    SlabShown.Init(1, NP);
+    SlabSynced.SetNum(NP);
+    TArray<FTransform> SlabXf;
+    for (int32 P = 0; P < NP; ++P) {
+        FTransform T;
+        if (!SlabTransform(P, T)) T = kHidden;
+        SlabXf.Add(T);
+        SlabSynced[P] = FVector3f(T.GetLocation());
+    }
+    Slabs->AddInstances(SlabXf, false, false, false);
+    const float Data[kCustomFloats] = {kConcrete.R, kConcrete.G, kConcrete.B, kConcrete.Metallic, kConcrete.Roughness};
+    for (int32 P = 0; P < NP; ++P) Slabs->SetCustomData(P, MakeArrayView(Data, kCustomFloats), false);
+    Slabs->MarkRenderStateDirty();
+    bColoursDirty = true;
+    UpdateColours();
+}
+
+void ADestructBuilding::SyncInstances(bool bAll) {
+    TArray<FTransform, TInlineAllocator<3>> X;
+    bool bMembersMoved = false, bSlabsMoved = false;
+    const int32 NM = MemberFirst.Num();
+    constexpr float MinMove2 = 0.3f * 0.3f;  // cm^2: closer than 3 mm isn't worth a transform update
+    for (int32 I = 0; I < NM; ++I) {
+        if (MemberHidden[I]) continue;
+        const DynamicMemberState& St = Frame->member(static_cast<uint32>(I));
+        if (St.failed) {
+            for (int32 K = 0; K < MemberCount[I]; ++K)
+                Members->UpdateInstanceTransform(MemberFirst[I] + K, kHidden, false, false, true);
+            MemberHidden[I] = 1;
+            bMembersMoved = true;
+            continue;
+        }
+        const FVector3f A(NodeLocal(Frame->memberNode(I, 0))), B(NodeLocal(Frame->memberNode(I, 1)));
+        if (!bAll && (A - SyncedEnds[2 * I]).SizeSquared() < MinMove2 && (B - SyncedEnds[2 * I + 1]).SizeSquared() < MinMove2)
+            continue;
+        MemberTransforms(I, X);
+        for (int32 K = 0; K < X.Num(); ++K) Members->UpdateInstanceTransform(MemberFirst[I] + K, X[K], false, false, true);
+        SyncedEnds[2 * I] = A;
+        SyncedEnds[2 * I + 1] = B;
+        bMembersMoved = true;
+    }
+    for (int32 P = 0; P < SlabShown.Num(); ++P) {
+        if (!SlabShown[P]) continue;
+        if (!Frame->panelActive(P)) {
+            BreakSlab(P);
+            bSlabsMoved = true;
+            continue;
+        }
+        FTransform T;
+        if (!SlabTransform(P, T)) continue;
+        const FVector3f L(T.GetLocation());
+        if (!bAll && (L - SlabSynced[P]).SizeSquared() < MinMove2) continue;
+        Slabs->UpdateInstanceTransform(P, T, false, false, true);
+        SlabSynced[P] = L;
+        bSlabsMoved = true;
+    }
+    if (bMembersMoved) Members->MarkRenderStateDirty();
+    if (bSlabsMoved) Slabs->MarkRenderStateDirty();
+}
+
+void ADestructBuilding::BreakSlab(int32 Panel) {
+    SlabShown[Panel] = 0;
+    FTransform T;
+    const bool bOk = SlabTransform(Panel, T);
+    Slabs->UpdateInstanceTransform(Panel, kHidden, false, false, true);
+    if (!bOk) return;
+    // The slab cracks along its middle both ways (where its sagging moment peaks) and falls as four
+    // pieces with the speed its corners had.
+    const auto& Corner = Frame->model().panels[Panel];
+    FVector Vel = FVector::ZeroVector;
+    for (uint32 N : Corner) Vel += 0.25 * NodeVelocity(N);
+    const FTransform& ToWorld = Slabs->GetComponentTransform();
+    Vel = ToWorld.TransformVectorNoScale(Vel);
+    const FVector S = T.GetScale3D();
+    const FQuat Q = T.GetRotation();
+    const double Mass = 0.25 * S.X * S.Y * S.Z * kConcreteDensity;
+    for (int DX : {-1, 1})
+        for (int DY : {-1, 1}) {
+            const FVector Off = Q.RotateVector(FVector(DX * S.X * 25.0, DY * S.Y * 25.0, 0));
+            const FTransform Piece(Q, T.GetLocation() + Off, FVector(S.X * 0.5, S.Y * 0.5, S.Z));
+            SpawnDebris(Piece * ToWorld, Mass, Vel, true);
+        }
+}
+
+void ADestructBuilding::SpawnMemberDebris(int32 Member) {
+    // A member taken out (cut through, blown) falls as two halves.
+    Eigen::Vector3d A, B;
+    Eigen::Matrix3d Axes;
+    Frame->memberFrame(static_cast<uint32>(Member), A, B, Axes);
+    const Eigen::Vector3d C(Centre.X, Centre.Y, Centre.Z);
+    const FVector UA = ToUE(A - C), UB = ToUE(B - C);
+    const double L = FVector::Dist(UA, UB) / 100.0;
+    if (L < 0.05) return;
+    const Model& M = Frame->model();
+    const Section& S = M.sections[M.members[Member].section];
+    const FQuat Q = dc::ue::AxesToUE(Axes);
+    const FTransform& ToWorld = Members->GetComponentTransform();
+    const FVector Vel = ToWorld.TransformVectorNoScale(
+        0.5 * (NodeVelocity(Frame->memberNode(Member, 0)) + NodeVelocity(Frame->memberNode(Member, 1))));
+    const double Mass = 0.5 * S.massPerLength * L;
+    const FVector Mid = 0.5 * (UA + UB), Off = Q.RotateVector(FVector(L * 25.0, 0, 0));
+    for (int Side : {-1, 1}) {
+        const FTransform Piece(Q, Mid + Side * Off, FVector(0.5 * L, S.depth, S.width));
+        SpawnDebris(Piece * ToWorld, Mass, Vel, false);
+    }
+}
+
+void ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, bool bConcrete) {
+    UWorld* W = GetWorld();
+    if (!W || !Cube) return;
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    AStaticMeshActor* A = W->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), World, Params);
+    if (!A) return;
+    A->SetMobility(EComponentMobility::Movable);
+    UStaticMeshComponent* C = A->GetStaticMeshComponent();
+    C->SetStaticMesh(Cube);
+    const FLook& L = bConcrete ? kConcrete : kSteel;
+    if (UMaterialInstanceDynamic* Mat = UMaterialInstanceDynamic::Create(StructureMaterial, A)) {
+        Mat->SetVectorParameterValue(TEXT("BaseColor"), FLinearColor(L.R, L.G, L.B));
+        Mat->SetScalarParameterValue(TEXT("Metallic"), L.Metallic);
+        Mat->SetScalarParameterValue(TEXT("Roughness"), L.Roughness);
+        C->SetMaterial(0, Mat);
+    }
+    C->SetCollisionProfileName(UCollisionProfile::PhysicsActor_ProfileName);
+    C->SetSimulatePhysics(true);
+    C->SetMassOverrideInKg(NAME_None, static_cast<float>(MassKg), true);
+    C->SetPhysicsLinearVelocity(Velocity);
+    Debris.Add(A);
+    while (Debris.Num() > kMaxDebris) {
+        if (AActor* Old = Debris[0].Get()) Old->Destroy();
+        Debris.RemoveAt(0);
+    }
+}
+
+void ADestructBuilding::UpdateColours() {
+    if (!Frame) return;
+    bColoursDirty = false;
+    ColourTimer = 0;
+    const Model& M = Frame->model();
+    for (int32 I = 0; I < MemberFirst.Num(); ++I) {
+        const DynamicMemberState& St = Frame->member(static_cast<uint32>(I));
+        FLook L;
+        if (bShowUtilisation) {
+            L = UtilisationLook(St);
+        } else {
+            const bool bConcrete = M.materials[M.members[I].material].kind != MaterialKind::Steel;
+            L = bConcrete ? kConcrete : Lerp(kSteel, kCutSteel, static_cast<float>(1.0 - St.remaining));
+        }
+        const float Data[kCustomFloats] = {L.R, L.G, L.B, L.Metallic, L.Roughness};
+        for (int32 K = 0; K < MemberCount[I]; ++K)
+            Members->SetCustomData(MemberFirst[I] + K, MakeArrayView(Data, kCustomFloats), false);
+    }
+    Members->MarkRenderStateDirty();
+}
+
+void ADestructBuilding::Tick(float DeltaSeconds) {
+    Super::Tick(DeltaSeconds);
+    if (!Frame) return;
+    ColourTimer += DeltaSeconds;
+    if (bColoursDirty || (bShowUtilisation && ColourTimer > 0.1)) UpdateColours();
+    if (!bSimulate || Frame->atRest()) {
+        LastSimMs = 0;
+        LastSteps = 0;
+        return;
+    }
+    const double T0 = FPlatformTime::Seconds();
+    LastSteps = Frame->advance(FMath::Min<double>(DeltaSeconds, MaxSimPerFrame));
+    LastSimMs = (FPlatformTime::Seconds() - T0) * 1e3;
+    for (const DynamicEvent& Ev : Frame->takeEvents()) {
+        ++EventCount;
+        if (Ev.kind == DynamicEvent::Kind::Removed) SpawnMemberDebris(static_cast<int32>(Ev.member));
+    }
+    SyncInstances(false);
+}
+
+int32 ADestructBuilding::MemberFromHit(const FHitResult& Hit) const {
+    if (Hit.GetComponent() != Members || !InstanceMember.IsValidIndex(Hit.Item)) return INDEX_NONE;
+    return InstanceMember[Hit.Item];
+}
+
+int32 ADestructBuilding::NumMembers() const { return Frame ? static_cast<int32>(Frame->memberCount()) : 0; }
+
+bool ADestructBuilding::IsMemberGone(int32 Member) const {
+    return !Frame || Frame->member(static_cast<uint32>(Member)).failed;
+}
+
+double ADestructBuilding::MemberRemaining(int32 Member) const {
+    if (!Frame) return 0;
+    const DynamicMemberState& St = Frame->member(static_cast<uint32>(Member));
+    return St.failed ? 0.0 : St.remaining;
+}
+
+double ADestructBuilding::MemberArea(int32 Member) const {
+    const Model& M = Frame->model();
+    return M.sections[M.members[Member].section].A;
+}
+
+double ADestructBuilding::MemberDepth(int32 Member) const {
+    const Model& M = Frame->model();
+    return M.sections[M.members[Member].section].depth;
+}
+
+EDestructMaterial ADestructBuilding::MemberMaterial(int32 Member) const {
+    const Model& M = Frame->model();
+    switch (M.materials[M.members[Member].material].kind) {
+        case MaterialKind::Steel: return EDestructMaterial::Steel;
+        case MaterialKind::ReinforcedConcrete: return EDestructMaterial::Concrete;
+        case MaterialKind::Masonry: return EDestructMaterial::Masonry;
+        case MaterialKind::Timber: return EDestructMaterial::Timber;
+    }
+    return EDestructMaterial::Steel;
+}
+
+void ADestructBuilding::SetMemberRemaining(int32 Member, double Remaining) {
+    if (!Frame || Member < 0 || Member >= NumMembers()) return;
+    Frame->setMemberRemaining(static_cast<uint32>(Member), Remaining);
+    bColoursDirty = true;
+}
+
+void ADestructBuilding::ApplyImpulse(const FVector& WorldLocation, const FVector& Impulse) {
+    if (!Frame) return;
+    const FTransform& ToWorld = Members->GetComponentTransform();
+    const Eigen::Vector3d P =
+        dc::ue::ToCore(ToWorld.InverseTransformPosition(WorldLocation)) + Eigen::Vector3d(Centre.X, Centre.Y, Centre.Z);
+    const uint32 Node = Frame->nearestNode(P);
+    Frame->applyImpulse(Node, dc::ue::DirToCore(ToWorld.InverseTransformVectorNoScale(Impulse)));
+}
+
+int32 ADestructBuilding::Column(int32 I, int32 J, int32 Storey) const {
+    if (!Tower || I < 0 || J < 0 || Storey < 0 || I > Tower->spec.baysX || J > Tower->spec.baysY ||
+        Storey >= Tower->spec.floors)
+        return INDEX_NONE;
+    return static_cast<int32>(Tower->column(I, J, Storey));
+}
+
+void ADestructBuilding::SetShowUtilisation(bool bShow) {
+    if (bShowUtilisation == bShow) return;
+    bShowUtilisation = bShow;
+    bColoursDirty = true;
+}
+
+bool ADestructBuilding::IsAtRest() const { return !Frame || Frame->atRest(); }
+
+double ADestructBuilding::TotalMassTonnes() const { return Frame ? Frame->totalMass() / 1000.0 : 0.0; }
+
+FString ADestructBuilding::DescribeMember(int32 Member) const {
+    if (!Frame || Member < 0 || Member >= NumMembers()) return FString();
+    const Model& M = Frame->model();
+    const dc::structure::Member& Mem = M.members[Member];
+    const Section& S = M.sections[Mem.section];
+    const Material& Mat = M.materials[Mem.material];
+    const DynamicMemberState& St = Frame->member(static_cast<uint32>(Member));
+    const double ZLow = FMath::Min(M.nodes[Mem.n0].pos.z(), M.nodes[Mem.n1].pos.z());
+    const int32 Level = FMath::RoundToInt(ZLow / StoreyHeight);
+
+    FString What;
+    switch (Mem.role) {
+        case MemberRole::Column: What = FString::Printf(TEXT("Column, storey %d"), Level + 1); break;
+        case MemberRole::Beam: What = FString::Printf(TEXT("Floor beam, floor %d"), Level); break;
+        default: What = TEXT("Member"); break;
+    }
+    FString Shape;
+    switch (S.shape) {
+        case SectionShape::I:
+            Shape = FString::Printf(TEXT("I %.0f x %.0f mm (web %.1f, flanges %.1f)"), S.depth * 1e3, S.width * 1e3,
+                                    S.web * 1e3, S.flange * 1e3);
+            break;
+        case SectionShape::Box:
+            Shape = FString::Printf(TEXT("box %.0f x %.0f x %.1f mm"), S.depth * 1e3, S.width * 1e3, S.web * 1e3);
+            break;
+        default: Shape = FString::Printf(TEXT("%.0f x %.0f mm"), S.depth * 1e3, S.width * 1e3); break;
+    }
+    const FString Grade = Mat.kind == MaterialKind::Steel ? FString::Printf(TEXT("steel, fy %.0f MPa"), Mat.fy / 1e6)
+                                                         : FString::Printf(TEXT("f'c %.0f MPa"), Mat.fc / 1e6);
+    const double Mmax = FMath::Max(FMath::Max(FMath::Abs(St.my[0]), FMath::Abs(St.mz[0])),
+                                   FMath::Max(FMath::Abs(St.my[1]), FMath::Abs(St.mz[1])));
+    const double Hinge = FMath::Max(FMath::Sqrt(St.hinge[0].y * St.hinge[0].y + St.hinge[0].z * St.hinge[0].z),
+                                    FMath::Sqrt(St.hinge[1].y * St.hinge[1].y + St.hinge[1].z * St.hinge[1].z));
+    FString State;
+    if (St.failed) State = TEXT("removed");
+    else if (St.released[0] && St.released[1]) State = St.buckled ? TEXT("crushed, fallen free") : TEXT("fallen free");
+    else if (St.released[0] || St.released[1])
+        State = FString::Printf(TEXT("connection let go at one end (%s)"), ANSI_TO_TCHAR(toString(St.failure)));
+    else if (St.buckled) State = TEXT("buckled, folding at 30 % of its buckling load");
+    else if (St.hinge[0].yielding || St.hinge[1].yielding) State = FString::Printf(TEXT("yielding, hinge %.0f mrad"), Hinge * 1e3);
+    else if (Hinge > 1e-4) State = FString::Printf(TEXT("bent, hinge %.0f mrad"), Hinge * 1e3);
+    else State = TEXT("intact");
+    return FString::Printf(TEXT("%s\n%s, %s\naxial %.0f kN %s, moment %.0f kN m, utilisation %.0f %%\nsection left %.0f %%, %s"),
+                           *What, *Shape, *Grade, FMath::Abs(St.axial) / 1e3,
+                           St.axial >= 0 ? TEXT("tension") : TEXT("compression"), Mmax / 1e3, St.utilisation * 100.0,
+                           St.remaining * 100.0, *State);
+}

@@ -8,6 +8,8 @@ public class DestructCore : ModuleRules
 	public DestructCore(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.NoPCHs;
+		// Files keep file-local helpers with the same names; unity builds would merge them.
+		bUseUnity = false;
 		CppStandard = CppStandardVersion.Cpp20;
 		// Eigen ships with the engine (header-only, MPL2). Our public headers include it, and its module
 		// defines settings every user must share (its allocations go through Unreal's allocator), so it

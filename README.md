@@ -5,14 +5,19 @@ jackhammer its columns, cut a fuel tanker open, hole a cargo ship at the waterli
 and watch what physics says happens next: loads finding new paths through the structure, fuel draining and
 burning for as long as it really would, water flooding a hull until it capsizes.
 
-**Status: just started.** The design and plan are written, and the first piece of the structure solver
-(3D frame analysis with member capacity checks) runs and passes its textbook tests. The Unreal project comes
-next. Nothing is playable yet.
+**Status: early, not playable by hand yet.** A test block with two steel-frame towers runs in Unreal, their
+structure simulated live: cut a column and the frame finds new load paths, or the floors above it come down.
+A first-person player has seven tools (hammer to C4), an inspect mode and time controls, all checked in
+scripted offscreen runs. The median frame holds 120 fps during a collapse; the 99th percentile doesn't yet.
+No release yet.
+
+![Steel-frame tower after an interior column was cut](docs/images/test-block-collapse.jpg)
 
 - Design: [docs/DESIGN.md](docs/DESIGN.md)
 - Build plan and milestones: [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md)
 - Decisions and reasons: [docs/decisions.md](docs/decisions.md)
 - Structure solver status and measurements: [docs/structure-solver.md](docs/structure-solver.md)
+- The game so far (controls, tools, test scripts, frame time): [docs/game.md](docs/game.md)
 
 Targets: 120 fps on an RTX 5080-class PC, Linux first, Windows later. The first map is Midtown Manhattan,
 built from OpenStreetMap and NYC open data.

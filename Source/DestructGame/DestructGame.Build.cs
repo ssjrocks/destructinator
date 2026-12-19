@@ -8,6 +8,8 @@ public class DestructGame : ModuleRules
 	public DestructGame(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		// Files keep file-local helpers with the same names; unity builds would merge them.
+		bUseUnity = false;
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "DestructCore"
 		});

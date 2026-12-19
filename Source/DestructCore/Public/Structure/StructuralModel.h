@@ -10,6 +10,8 @@
 // local y (the strong axis of a beam whose up hint is +Z), Iy for bending that deflects along local z.
 #pragma once
 
+#include "Core/Api.h"
+
 #include "DcEigen.h"
 
 #include <array>
@@ -31,10 +33,10 @@ struct Material {
 };
 
 // Structural steel, e.g. A992 / S355 (fy 345 MPa).
-Material makeSteel(double fy = 345e6);
+DC_API Material makeSteel(double fy = 345e6);
 // Reinforced concrete with cylinder strength fc and rebar yield fyRebar. E follows ACI 318
 // (4700 sqrt(fc[MPa]) MPa).
-Material makeConcrete(double fc = 40e6, double fyRebar = 420e6);
+DC_API Material makeConcrete(double fc = 40e6, double fyRebar = 420e6);
 
 enum class SectionShape : std::uint8_t { Rectangle, I, Box };
 
@@ -59,12 +61,12 @@ struct Section {
 };
 
 // Steel I-section: depth h along local y, flange width b along local z.
-Section makeSteelI(const Material& steel, double h, double b, double tw, double tf);
+DC_API Section makeSteelI(const Material& steel, double h, double b, double tw, double tf);
 // Square hollow steel box, outer width b, wall thickness t.
-Section makeSteelBox(const Material& steel, double b, double t);
+DC_API Section makeSteelBox(const Material& steel, double b, double t);
 // Rectangular RC section: width b along local z, depth h along local y, total rebar ratio
 // rho = As / Ag split equally between the four faces, cover to the bar centres.
-Section makeConcreteRect(const Material& concrete, double b, double h, double rho, double cover);
+DC_API Section makeConcreteRect(const Material& concrete, double b, double h, double rho, double cover);
 
 enum class MemberRole : std::uint8_t { Column, Beam, Brace, SlabStrip, Wall };
 
@@ -99,7 +101,7 @@ struct NodalLoad {
     Eigen::Vector3d moment = Eigen::Vector3d::Zero();  // N m
 };
 
-struct Model {
+struct DC_API Model {
     std::vector<Node> nodes;
     std::vector<Material> materials;
     std::vector<Section> sections;

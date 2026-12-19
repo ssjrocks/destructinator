@@ -7,6 +7,8 @@
 // large rotations and plastic hinges build on the same element and assembly code.
 #pragma once
 
+#include "Core/Api.h"
+
 #include "Structure/StructuralModel.h"
 
 #include "DcEigen.h"
@@ -19,7 +21,7 @@ namespace dc::structure {
 
 enum class FailureMode : std::uint8_t { None, Tension, Compression, Buckling, Bending, Shear };
 
-const char* toString(FailureMode m);
+DC_API const char* toString(FailureMode m);
 
 struct MemberResult {
     bool active = false;  // false: failed, or not connected to the ground (falling)
@@ -36,7 +38,7 @@ struct MemberResult {
     FailureMode governing = FailureMode::None;
 };
 
-struct SolveResult {
+struct DC_API SolveResult {
     bool ok = false;
     std::string error;
     int dofs = 0;
@@ -53,7 +55,7 @@ struct SolveResult {
 };
 
 // Solve the model under its loads (self-weight, member line loads and nodal loads).
-SolveResult solveStatic(const Model& model);
+DC_API SolveResult solveStatic(const Model& model);
 
 struct FailureEvent {
     int round = 0;
@@ -73,6 +75,6 @@ struct ProgressiveResult {
 // Repeatedly solve, break every member over capacity, and solve again until nothing more breaks.
 // Members are treated as brittle for now: a member over capacity is removed. Marks failed members in
 // `model`.
-ProgressiveResult runProgressiveFailure(Model& model, int maxRounds = 100);
+DC_API ProgressiveResult runProgressiveFailure(Model& model, int maxRounds = 100);
 
 }  // namespace dc::structure

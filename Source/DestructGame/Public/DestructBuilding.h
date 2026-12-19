@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+//
+// A building whose frame is simulated by DestructCore's dynamic solver and drawn from it every frame:
+// members as instanced plates (an I-beam is a web and two flanges), floor slabs as instanced boxes on
+// their beams. A slab whose supports have gone breaks into rigid-body (Chaos) pieces.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "DestructBuilding.generated.h"
+
+class UInstancedStaticMeshComponent;
+class UMaterialInterface;
+class UStaticMesh;
+
+namespace dc::structure {
+class DynamicFrame;
+struct Tower;
+}  // namespace dc::structure
+
+UENUM(BlueprintType)
+enum class EDestructMaterial : uint8 { Steel, Concrete, Masonry, Timber };
+
+UCLASS()
+class DESTRUCTGAME_API ADestructBuilding : public AActor {
+    GENERATED_BODY()
+
+public:
+    ADestructBuilding();
+
+    // The tower to design (DestructCore's steel moment-frame designer).
+    UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 1, ClampMax = 20))
+    int32 BaysX = 4;
+    UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 1, ClampMax = 20))
+    int32 BaysY = 4;
+    UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 1, ClampMax = 120))
+    int32 Floors = 10;
+    UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 4, ClampMax = 15, Units = "m"))
+    float Span = 9.f;
+    UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 3, ClampMax = 6, Units = "m"))
+    float StoreyHeight = 4.f;
+
+    // Simulated time per frame is capped here: if the solver can't keep up, the building runs slow
+    // rather than taking ever longer frames.
+    UPROPERTY(EditAnywhere, Category = "Simulation", meta = (Units = "s"))
+    float MaxSimPerFrame = 1.f / 30.f;
+    UPROPERTY(EditAnywhere, Category = "Simulation")
+    bool bSimulate = true;
+
+    UPROPERTY(VisibleAnywhere, Category = "Building")
+    TObjectPtr<UInstancedStaticMeshComponent> Members;
+    UPROPERTY(VisibleAnywhere, Category = "Building")
+    TObjectPtr<UInstancedStaticMeshComponent> Slabs;
+
+    // --- Used by tools, the HUD and test scripts -------------------------------------------------
+    // The member a hit on this building landed on, or INDEX_NONE.
+    int32 MemberFromHit(const FHitResult& Hit) const;
+    int32 NumMembers() const;
+    bool IsMemberGone(int32 Member) const;
+    // Share of the member's section left (1 intact), and its full section area (m^2).
+    double MemberRemaining(int32 Member) const;
+    double MemberArea(int32 Member) const;
+    double MemberDepth(int32 Member) const;  // m
+    EDestructMaterial MemberMaterial(int32 Member) const;
+    // Take section away (tools); at zero the member is gone.
+    void SetMemberRemaining(int32 Member, double Remaining);
+    // A blow at a world location (N s, Unreal axes) on the nearest node.
+    void ApplyImpulse(const FVector& WorldLocation, const FVector& Impulse);
+    // Column (i, j) of storey s (0 = ground storey), or INDEX_NONE.
+    int32 Column(int32 I, int32 J, int32 Storey) const;
+    FVector MemberCentre(int32 Member) const;  // world, cm
+    // Inspect text: what the member is and what it's carrying.
+    FString DescribeMember(int32 Member) const;
+    void SetShowUtilisation(bool bShow);
+    bool IsAtRest() const;
+    double TotalMassTonnes() const;
+
+    double LastSimMs = 0;
+    int32 LastSteps = 0;
+    int32 EventCount = 0;
+
+protected:
+    virtual void OnConstruction(const FTransform& Transform) override;
+    virtual void BeginPlay() override;
+    virtual void Tick(float DeltaSeconds) override;
+
+private:
+    void Design();
+    void CreateInstances();
+    void SyncInstances(bool bAll);
+    void MemberTransforms(int32 Member, TArray<FTransform, TInlineAllocator<3>>& Out) const;
+    bool SlabTransform(int32 Panel, FTransform& Out) const;
+    void BreakSlab(int32 Panel);
+    FVector NodeLocal(uint32 Node) const;  // component space, cm
+    FVector NodeVelocity(uint32 Node) const;  // component space, cm/s
+    void UpdateColours();
+    void SpawnMemberDebris(int32 Member);
+    void SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, bool bConcrete);
+
+    // Shared pointers: they destroy the solver with its full type known, wherever the last one goes.
+    TSharedPtr<dc::structure::Tower> Tower;
+    TSharedPtr<dc::structure::DynamicFrame> Frame;
+    FVector Centre = FVector::ZeroVector;  // core coordinates of the building's centre, m
+
+    TArray<int32> MemberFirst;     // first instance of each member
+    TArray<uint8> MemberCount;     // its instance count (I: 3 plates, box and rectangle: 1)
+    TArray<int32> InstanceMember;  // instance -> member
+    TArray<FVector3f> SyncedEnds;  // per member, both ends' positions at the last instance update
+    TArray<uint8> MemberHidden;
+    TArray<uint8> SlabShown;
+    TArray<FVector3f> SlabSynced;  // slab centre at the last instance update
+    bool bShowUtilisation = false;
+    bool bColoursDirty = true;
+    double ColourTimer = 0;
+    TArray<TWeakObjectPtr<AActor>> Debris;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMesh> Cube;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> StructureMaterial;
+};
