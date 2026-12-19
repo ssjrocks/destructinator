@@ -117,6 +117,10 @@ checksum, holds no run data and starts; a problem report, an Unreal fatal error 
 the release when the game is told it is 0.0.9 and shows the notice, and says 0.1.0 is the newest otherwise.
 Not checked: F9 opening the release page in a browser (it would open on the desktop).
 
+Checked for 0.2.0 (2026-12-20): the packaged game passes `test_game.sh` (24 checks, the walk-up's among them);
+the downloaded archive matches its checksum, holds no run data, starts and draws the block. Reports and the
+update check weren't changed since 0.1.0 and weren't checked again.
+
 Use `--no-present` for anything timed: NVIDIA's Vulkan driver can't present to Xvfb directly and copies every
 frame through the X socket, about 40 ms a frame at 1080p (measured with perf: 82 % of the RHI thread in
 `xcb_put_image`). Screenshots work either way.
