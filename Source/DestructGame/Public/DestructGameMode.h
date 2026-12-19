@@ -6,6 +6,7 @@
 //   -DcScriptFile=path/to/script.txt   (one command per line or ';'-separated)
 // Commands:
 //   cam X Y Z PITCH YAW   put the camera there (metres, Unreal axes) in free-camera mode
+//   walk DX DY S          leave free-camera mode and walk towards (DX, DY) (Unreal axes) for S seconds
 //   wait S                wait S real seconds
 //   waitrest S            wait until every building is at rest, at most S seconds
 //   waitshaders S         wait until shader compiling is done, at most S seconds
@@ -72,6 +73,8 @@ private:
     EWait WaitFor = EWait::Time;
     double LastRealTime = 0;
     TWeakObjectPtr<class ADestructCharacter> UsingPlayer;  // released when the use wait ends
+    FVector WalkDir = FVector::ZeroVector;
+    double WalkUntil = 0;
 
     bool bBench = false;
     double BenchUntil = 0;

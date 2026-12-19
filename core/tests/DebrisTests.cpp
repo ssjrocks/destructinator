@@ -234,6 +234,20 @@ TEST(debris_pushed_by_capsule) {
     CHECK(std::abs(w.pose(s).p.y()) > 0.3);  // shoved aside or ahead
 }
 
+TEST(debris_untouched_by_teleport) {
+    // A capsule teleported from one side of a resting piece to the other leaves it where it was. (Moved there in
+    // one advance, its swept path crosses the piece and presses it 5 cm into the ground.)
+    DebrisWorld w(settings());
+    ground(w);
+    const std::uint32_t s = w.addPiece(Vector3d(0, 0, 0.15), Quaterniond::Identity(), kPieceHalf, 20);
+    run(w, 1.0);
+    const auto rest = w.pose(s).p;
+    const std::uint32_t cap = w.addCapsuleSolid(Vector3d(0, -1.5, 0.9), 0.5, 0.35);
+    w.teleportSolid(cap, Vector3d(0, 1.5, 0.9), Quaterniond::Identity());
+    run(w, 1.0);
+    CHECK((w.pose(s).p - rest).norm() < 1e-4);
+}
+
 TEST(debris_slots_and_interpolation) {
     DebrisWorld w(settings());
     const Quaterniond I = Quaterniond::Identity();

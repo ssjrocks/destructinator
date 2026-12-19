@@ -78,6 +78,9 @@ public:
     // Moves it there over the next advance(), so what it hits is pushed with its speed (a teleport when
     // nothing is stepped before the next move).
     void moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot);
+    // Puts a solid somewhere else at once, without sweeping through what lies between (a respawn, a teleport):
+    // moveSolid would carry it there within one advance, shoving whatever is in the way.
+    void teleportSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot);
     void removeSolid(std::uint32_t id);
     std::uint32_t solidCount() const;
 

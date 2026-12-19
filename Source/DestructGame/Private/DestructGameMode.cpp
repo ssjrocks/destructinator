@@ -131,6 +131,9 @@ void ADestructGameMode::Tick(float DeltaSeconds) {
         if (Now >= BenchUntil) FinishBench();
     }
     LastRealTime = Now;
+    if (Now < WalkUntil)
+        if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+            if (APawn* P = PC->GetPawn()) P->AddMovementInput(WalkDir);
     RunCommands();
 }
 
@@ -190,6 +193,10 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("waitshaders") && A.Num() == 2) {
         WaitUntil = Now + F(1);
         WaitFor = EWait::Shaders;
+    } else if (Cmd == TEXT("walk") && A.Num() == 4 && Player) {
+        Player->SetFlying(false);
+        WalkDir = FVector(F(1), F(2), 0.0).GetSafeNormal();
+        WalkUntil = WaitUntil = Now + F(3);
     } else if (Cmd == TEXT("cam") && A.Num() == 6 && Player && PC) {
         Player->SetFlying(true);
         Player->SetActorLocation(FVector(F(1), F(2), F(3)) * 100.0);

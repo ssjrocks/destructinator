@@ -593,6 +593,18 @@ void DebrisWorld::moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, con
     sd.targetRot = toJ(rot);
 }
 
+void DebrisWorld::teleportSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot) {
+    if (id >= m->solid.size() || m->solid[id].body.IsInvalid()) return;
+    Impl::Solid& sd = m->solid[id];
+    JPH::BodyInterface& bi = m->sys.GetBodyInterface();
+    m->wakeAround(sd.body);  // what rested on it falls
+    bi.SetPositionAndRotation(sd.body, toR(centre), toJ(rot), JPH::EActivation::DontActivate);
+    bi.SetLinearAndAngularVelocity(sd.body, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+    m->wakeAround(sd.body);  // what it lands in is pushed out
+    sd.target = toR(centre);  // a move still pending goes nowhere
+    sd.targetRot = toJ(rot);
+}
+
 void DebrisWorld::removeSolid(std::uint32_t id) {
     if (id >= m->solid.size() || m->solid[id].body.IsInvalid()) return;
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();

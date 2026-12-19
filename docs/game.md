@@ -125,8 +125,9 @@ stopped and restarted it in the frame of the cut and measured that as a 59 ms hi
 ## Known problems
 
 - The first 10-20 s of the first run stutter while the driver compiles pipelines (no bundled pipeline cache yet).
-- Debris loads the structure it rests on and strikes it on landing (docs/structure-solver.md). The player's
-  capsule is in the debris world and pushes pieces in the core tests, but it hasn't been checked in the game.
+- Debris loads the structure it rests on and strikes it on landing (docs/structure-solver.md). The player
+  pushes debris aside (`tools/test_game.sh` walks into a pile), but debris doesn't push back: the player walks
+  through a pile of steel like a bulldozer, and stands on the ground under it.
 - Frames now take 15-60 s to come to rest after a cut (16 s before fallen slabs took their load off the
   beams): light loose beams settle slowly.
 - `dc.Debris.Load` sets what debris does to buildings (1 its resting mass, 2 landing blows, 3 both, the default;

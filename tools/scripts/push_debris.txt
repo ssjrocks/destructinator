@@ -1,0 +1,20 @@
+# The player pushes debris: a pile dropped on open ground settles, then the player walks into it. Run headless:
+#   tools/game.sh --nullrhi -DcScriptFile=$PWD/tools/scripts/push_debris.txt
+# The debrisinfo lines show the pile asleep, then pieces moving while the player walks through.
+waitshaders 600
+cam 36 -60 1.5 0 0
+walk 0 0 1
+debris 40 50 -60
+wait 5
+debrisinfo
+walk 1 0 2
+debrisinfo
+walk 1 0 1
+debrisinfo
+walk 1 0 1
+debrisinfo
+walk 1 0 1
+debrisinfo
+wait 3
+debrisinfo
+quit
