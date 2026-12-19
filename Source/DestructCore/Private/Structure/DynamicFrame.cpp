@@ -426,6 +426,28 @@ void DynamicFrame::breakMember(std::uint32_t i, FailureMode why) {
     wake();
 }
 
+void DynamicFrame::applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse) {
+    if (m_[node] <= 0 || fixed_[node] == kFixAll) return;
+    v_[node] += impulse / m_[node];
+    for (int k = 0; k < 3; ++k)
+        if (fixed_[node] & (1u << k)) v_[node][k] = 0;
+    wake();
+}
+
+std::uint32_t DynamicFrame::nearestNode(const Eigen::Vector3d& p) const {
+    std::uint32_t best = 0;
+    double bestD = std::numeric_limits<double>::infinity();
+    for (std::uint32_t n = 0; n < x_.size(); ++n) {
+        if (m_[n] <= 0) continue;
+        const double d = (x_[n] - p).squaredNorm();
+        if (d < bestD) {
+            bestD = d;
+            best = n;
+        }
+    }
+    return best;
+}
+
 std::vector<DynamicEvent> DynamicFrame::takeEvents() {
     std::vector<DynamicEvent> out;
     out.swap(events_);
@@ -671,7 +693,7 @@ void DynamicFrame::findPanelContacts(double dt) {
                     if (len < 1e-9) continue;
                     nrm /= len;
                     if (nrm.z() < 0) nrm = -nrm;
-                    const double dist = (x - p0).dot(nrm);
+                    const double dist = (x - p0).dot(nrm) - model_.panelLift;
                     if (dist > reach || dist < 0) continue;  // from above only: below the mid-plane it's through
                     const Eigen::Vector3d v2 = x - dist * nrm - p0;
                     const double d00 = v0.dot(v0), d01 = v0.dot(v1), d11 = v1.dot(v1);

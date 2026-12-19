@@ -110,6 +110,8 @@ struct Model {
     std::vector<std::array<std::uint32_t, 4>> panels;
     double panelThickness = 0.15;  // m, for contact and drawing
     double panelStrength = 30e6;   // Pa, concrete cylinder strength of the panels (sets punching shear)
+    // The slabs sit on their beams: mid-plane this far above the plane of the corner nodes, m.
+    double panelLift = 0.0;
     Eigen::Vector3d gravity{0.0, 0.0, -9.81};
     bool selfWeight = true;
 

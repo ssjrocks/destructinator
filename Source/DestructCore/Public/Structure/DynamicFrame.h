@@ -144,6 +144,10 @@ public:
     void releaseEnd(std::uint32_t i, int end, FailureMode why = FailureMode::None);
     // Remove a member at once (cut through, blown away). Its mass and load leave with it.
     void breakMember(std::uint32_t i, FailureMode why = FailureMode::None);
+    // A blow: changes the node's velocity by impulse / mass (N s), in its free directions.
+    void applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse);
+    // The node nearest to a point, among nodes that still carry mass.
+    std::uint32_t nearestNode(const Eigen::Vector3d& p) const;
 
     // Failures since the last call.
     std::vector<DynamicEvent> takeEvents();

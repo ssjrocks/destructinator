@@ -134,6 +134,8 @@ Tower designSteelTower(const TowerSpec& spec) {
         }
         const std::uint32_t id = m.addMember(a, b, sec, mat, MemberRole::Beam);
         m.members[id].lineLoad = {0.0, 0.0, -wService};
+        // The slab bears on the beams' top flanges.
+        m.panelLift = std::max(m.panelLift, 0.5 * h + 0.5 * m.panelThickness);
         t.beams.push_back(id);
     };
     for (int level = 1; level <= spec.floors; ++level) {
