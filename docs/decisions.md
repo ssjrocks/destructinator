@@ -2,6 +2,14 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-19: Lumen with hardware ray tracing
+
+- **Lumen traces with hardware ray tracing, not software (distance fields).** Software Lumen traces mesh
+  distance fields, which are precomputed per mesh asset. Pieces broken off at runtime have none, so they would
+  neither block nor bounce light. Hardware ray tracing rebuilds acceleration structures for changed geometry,
+  and the target RTX 5080 has the hardware for it. Turning it off later recompiles every shader, so it is set
+  from the start. Its cost against 120 fps gets measured in M1.
+
 ## 2026-12-19: explicit dynamics for structures
 
 - **The dynamic structure solver steps explicitly (corotational beams), not implicitly as first planned.**
