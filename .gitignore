@@ -22,3 +22,6 @@ bench-results/local/
 # Editors and OS
 *~
 .DS_Store
+
+# Python
+__pycache__/
