@@ -16,10 +16,12 @@ namespace {
 std::string Utf8(const FString& S) { return std::string(TCHAR_TO_UTF8(*S)); }
 
 // Unreal's log lines (Log and more important) go into the reporter's in-memory ring, sent with each report.
+// Except the CSV profiler's "loginid" line: a per-machine id that the report needs no more than its install id.
 class FLogForwarder : public FOutputDevice {
 public:
     virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category) override {
         if ((Verbosity & ELogVerbosity::VerbosityMask) > ELogVerbosity::Log) return;
+        if (FCString::Strstr(V, TEXT("loginid=")) != nullptr) return;
         appreports::log(Utf8(FString::Printf(TEXT("%s: %s"), *Category.ToString(), V)));
     }
     virtual bool CanBeUsedOnAnyThread() const override { return true; }

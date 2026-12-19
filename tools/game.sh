@@ -6,7 +6,7 @@
 #   tools/game.sh [--mem 24G] [--size 1920x1080] [--fps 30|0] [--map /Game/Maps/TestBlock] [--no-present | --nullrhi] [extra args...]
 # Reports and the update check are off unless --reports (sends real reports: release builds only have a server)
 # or --update-check (asks GitHub even in scripted runs) is given.
-# --packaged runs the packaged game (tools/package.sh) instead; its Saved folder is ~/.config/Epic/Destructinator/Saved.
+# --packaged runs the packaged game (tools/package.sh) instead; its Saved folder is build/package/Linux/Destructinator/Saved.
 # --no-present renders without presenting to the window (-RenderOffscreen). Use it for frame-time benchmarks:
 # NVIDIA's Vulkan driver can't present to Xvfb directly and copies each frame through the X socket
 # (xcb_put_image), about 40 ms a frame at 1080p, which would swamp the game's own time.

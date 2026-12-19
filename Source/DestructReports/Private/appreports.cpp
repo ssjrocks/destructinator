@@ -520,6 +520,22 @@ std::string gzip(const std::string &in) {
     return r == Z_STREAM_END ? out : std::string{};
 }
 
+// A libcurl built without a CA bundle of its own (Unreal Engine's, other bundled copies) can verify no server:
+// give it the system's. nullptr when libcurl has one, or none of the usual places has a bundle.
+const char *caBundle() {
+    static const char *const path = []() -> const char * {
+        const curl_version_info_data *v = curl_version_info(CURLVERSION_NOW);
+        if (v == nullptr || v->cainfo != nullptr || v->capath != nullptr)
+            return nullptr;
+        for (const char *p : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+                              "/etc/ssl/ca-bundle.pem", "/etc/pki/tls/cacert.pem", "/etc/ssl/cert.pem"})
+            if (access(p, R_OK) == 0)
+                return p;
+        return nullptr;
+    }();
+    return path;
+}
+
 long post(const std::string &body) { // the HTTP status, or 0 if it didn't get there
     const std::string z = gzip(body);
     if (z.empty())
@@ -538,6 +554,8 @@ long post(const std::string &body) { // the HTTP status, or 0 if it didn't get t
     curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, long(z.size()));
     curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    if (const char *ca = caBundle())
+        curl_easy_setopt(c, CURLOPT_CAINFO, ca);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +[](char *, size_t s, size_t n, void *) { return s * n; });
     long code = 0;
     if (curl_easy_perform(c) == CURLE_OK)

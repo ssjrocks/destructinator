@@ -41,11 +41,12 @@ core/build/dc_bench        # structure solver benchmark
 - when you press **F8, Report a problem**.
 
 A report holds:
-- the game's version and its recent log;
+- the game's version and its recent log (with the command line it was started with);
 - for a crash, where in the program it happened, and the list of the game's loaded libraries;
 - for a problem report, your note and the game's state: the map, the buildings and what is left of them, the
   time scale and frame time;
-- your PC's maker and model, CPU, Linux version, kernel, and a random id made when the game first ran.
+- your PC's maker and model, CPU, graphics card and memory size (these two through the log), Linux version,
+  kernel, and a random id made when the game first ran.
 
 File paths in the log and the library list can contain your user name. No saves, files or other personal data
 are sent. Builds from source send nothing (the server's address is only given to release builds), and test runs
