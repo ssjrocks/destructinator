@@ -2,6 +2,7 @@
 #include "DestructBuilding.h"
 
 #include "DcConvert.h"
+#include "DestructCrane.h"
 #include "DestructDebris.h"
 #include "HAL/IConsoleManager.h"
 #include "Structure/DynamicFrame.h"
@@ -649,13 +650,52 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     const double TC = FPlatformTime::Seconds();
     if (bColoursDirty || (bShowUtilisation && ColourTimer > 0.1)) UpdateColours();
     const double ColoursMs = (FPlatformTime::Seconds() - TC) * 1e3;
-    if (!bSimulate || Frame->atRest()) {
+    // A wrecking ball no other building has stepped this frame: the frame steps it whenever it may touch it.
+    ADestructCrane* Crane = bSimulate ? ADestructCrane::Get(GetWorld()) : nullptr;
+    if (Crane && (!Crane->IsRigged() || Crane->CarriedThisFrame())) Crane = nullptr;
+    if (!bSimulate || (Frame->atRest() && !Crane)) {
         LastSimMs = 0;
         LastSteps = 0;
         return;
     }
     const double T0 = FPlatformTime::Seconds();
-    LastSteps = Frame->advance(FMath::Min<double>(DeltaSeconds, MaxSimPerFrame));
+    const double Seconds = FMath::Min<double>(DeltaSeconds, MaxSimPerFrame);
+    if (Crane) {
+        // The ball in the frame's coordinates (core axes, metres, about the building's centre), and back.
+        const FTransform& ToWorld = Members->GetComponentTransform();
+        const Eigen::Vector3d C(Centre.X, Centre.Y, Centre.Z);
+        // (Explicit return types: deduced, they would be Eigen expressions referring to temporaries gone by then.)
+        auto PointIn = [&](const Eigen::Vector3d& M) -> Eigen::Vector3d {
+            return dc::ue::ToCore(ToWorld.InverseTransformPosition(FVector(M.x(), M.y(), M.z()) * 100.0)) + C;
+        };
+        auto DirIn = [&](const Eigen::Vector3d& D) -> Eigen::Vector3d {
+            return dc::ue::DirToCore(ToWorld.InverseTransformVectorNoScale(FVector(D.x(), D.y(), D.z())));
+        };
+        dc::structure::Striker S = Crane->Ball();
+        S.x = PointIn(S.x);
+        S.v = DirIn(S.v);
+        S.anchor = PointIn(S.anchor);
+        S.pull = DirIn(S.pull);
+        S.groundZ = PointIn(Eigen::Vector3d(0, 0, Crane->Ball().groundZ)).z();
+        LastSteps = Frame->advance(Seconds, S);
+        if (S.carried) {
+            dc::structure::Striker Back = Crane->Ball();
+            const FVector X = ToWorld.TransformPosition(dc::ue::ToUE(S.x - C)) / 100.0;
+            const FVector V = ToWorld.TransformVectorNoScale(dc::ue::DirToUE(S.v));
+            Back.x = Eigen::Vector3d(X.X, X.Y, X.Z);
+            Back.v = Eigen::Vector3d(V.X, V.Y, V.Z);
+            Back.peakForce = S.peakForce;
+            Back.blows = S.blows;
+            Back.broken = S.broken;
+            Crane->TakeBall(Back);
+        }
+        if (LastSteps == 0) {
+            LastSimMs = 0;
+            return;
+        }
+    } else {
+        LastSteps = Frame->advance(Seconds);
+    }
     const double T1 = FPlatformTime::Seconds();
     LastSimMs = (T1 - T0) * 1e3;
     int32 Pieces = 0;

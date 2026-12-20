@@ -43,8 +43,8 @@ struct SolidLoad {
 // Ground: pieces are always pushed out of it. Structure (members, slabs): a piece that appears overlapping one
 // (half a beam still reaching into its column) passes through it until it is clear of it, so the overlap
 // doesn't throw it out, nor put a load on the structure that isn't there; so does a piece that structure
-// drives into fast or pins against something. Body (the player): like structure, but pushes what it walks
-// into at any speed.
+// drives into fast or pins against something. Body (the player, a wrecking ball): like structure, but pushes what
+// it moves into at any speed.
 enum class SolidKind : std::uint8_t { Structure, Ground, Body };
 
 struct DebrisSettings {
@@ -82,6 +82,8 @@ public:
                            SolidKind kind = SolidKind::Structure);
     // An upright capsule (the player): half the length of its straight part, and its radius.
     std::uint32_t addCapsuleSolid(const Eigen::Vector3d& centre, double halfHeight, double radius);
+    // A ball (a wrecking ball), pushing what it meets like the player's capsule.
+    std::uint32_t addSphereSolid(const Eigen::Vector3d& centre, double radius);
     // Moves it there over the next advance(), so what it hits is pushed with its speed (a teleport when
     // nothing is stepped before the next move).
     void moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot);

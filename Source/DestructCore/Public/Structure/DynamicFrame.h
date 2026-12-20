@@ -23,6 +23,8 @@
 // floor panels (Model::panels) of other parts of the frame, with penalty springs, damping and Coulomb
 // friction, and the panels' corners carry the reaction. Members don't touch members yet.
 //
+// A heavy ball can strike the frame (a wrecking ball): Striker, below.
+//
 // Stepping is symplectic Euler at a fixed step under the stable limit set by the stiffest member. Nodes'
 // rotary inertia is scaled up where needed so rotation never sets a smaller step than stretching
 // (standard rotary-inertia scaling in explicit codes; it only slows rotations above that frequency).
@@ -107,6 +109,39 @@ struct DynamicEvent {
     Eigen::Vector3d velocity[2] = {Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()};
 };
 
+// A heavy ball that strikes the frame (a wrecking ball on a crane's cable). DynamicFrame::advance steps it with
+// the frame while it may touch it, so their contact is as stable as the frame's own; otherwise the caller moves it
+// (move()).
+//
+// Contact crushes what it strikes. The force is the struck material's crushing strength (fc; fy for steel; across
+// the grain for timber) over the area of the sphere pressed in to the depth crushed so far, pi (2 R d - d^2). The
+// crushed depth stays and unloading is elastic, so the energy that went into crushing is gone, as in a real blow.
+// When the blow is over, its crater, 4/3 a d across the section (a the crater's radius), comes off the member's
+// section. While the ball presses on it, the member is checked as a beam fixed at both ends (simply supported if an
+// end is pinned) under that force where it is struck: over its shear capacity at an end, or over the load that
+// turns it into a mechanism (hinges at the ends and under the ball, 2 Mp L / (a b)), it breaks out, and the ball
+// carries the broken piece on with it (the two share their momentum). The check is quasi-static: the contact
+// lasts 10-20 ms, a few times a storey-high member's first period. The frame gets the force at the member's end
+// nodes, as the equivalent nodal forces and moments of a point load. Floor panels aren't struck, only members.
+struct DC_API Striker {
+    Eigen::Vector3d x = Eigen::Vector3d::Zero(), v = Eigen::Vector3d::Zero();  // centre and velocity
+    double radius = 0.45, mass = 2700.0;
+    // The cable it hangs from: the ball stays within `cable` m of `anchor` (nearer, the cable is slack). 0: none.
+    Eigen::Vector3d anchor = Eigen::Vector3d::Zero();
+    double cable = 0;
+    Eigen::Vector3d pull = Eigen::Vector3d::Zero();  // any other force on it (a drag line), N
+    double groundZ = -std::numeric_limits<double>::infinity();
+    double friction = 0.4;  // against what it strikes and the ground
+    // Out. carried: the last DynamicFrame::advance moved it. Since the caller last reset them: the hardest
+    // contact force (N), blows begun, members broken out.
+    bool carried = false;
+    double peakForce = 0;
+    int blows = 0, broken = 0;
+
+    // Moves it dt seconds under gravity, its pull, `force`, its cable and the ground (symplectic Euler).
+    void move(double dt, const Eigen::Vector3d& gravity, const Eigen::Vector3d& force = Eigen::Vector3d::Zero());
+};
+
 class DC_API DynamicFrame {
 public:
     DynamicFrame(const Model& model, const DynamicSettings& settings = {});
@@ -118,6 +153,10 @@ public:
     // Advance by `seconds` in steps no larger than the stable step. Returns the number of steps (0 while
     // the frame is at rest).
     int advance(double seconds);
+    // The same, carrying the striker along whenever it may touch the frame in that time (striker.carried says
+    // whether it did; when it didn't, the caller moves it). A frame at rest stays at rest while the ball passes near
+    // it, and wakes when it touches.
+    int advance(double seconds, Striker& striker);
     void step(double dt);
 
     double stableStep() const { return stableDt_; }
@@ -235,6 +274,21 @@ private:
     void rebuildTopology();
     void updateStability();
     void detachLoosePieces();
+    // A blow in progress on one member: how deep the ball has crushed into it.
+    struct StrikeContact {
+        std::uint32_t member = 0;
+        double depth = 0;
+        bool touching = false;
+    };
+    // The striker's contact forces this step: onto the struck members' end nodes (fstrike_, mstrike_), returned
+    // for the ball.
+    Eigen::Vector3d strike(Striker& s, double dt);
+    // How far the ball is into member i (> 0 touching), with the member's axes and length, the nearest point on it,
+    // the normal towards the ball and where along it (0 to 1). False when it can't touch (no outline, no length).
+    bool strikeGeometry(const Striker& s, std::uint32_t i, double& pen, Eigen::Matrix3d& E, double& L, Eigen::Vector3d& n,
+                        Eigen::Vector3d& p, double& sa) const;
+    // A blow is over: its crater comes off the member's section.
+    void endBlow(const StrikeContact& c, double radius);
     void removeMember(std::uint32_t i, FailureMode why, DynamicEvent::Kind kind);
     std::uint32_t addNodeCopy(std::uint32_t from);
     void updatePanels();
@@ -286,6 +340,13 @@ private:
     double cellSize_ = 10.0;
     double stableDt_ = 0, beta_ = 0, wMax_ = 0, time_ = 0, quietTime_ = 0;
     WakeStats wakeStats_;
+    // The striker while advance() carries it, the members it may touch, the blows in progress, and the nodes its
+    // force is on this step.
+    Striker* striker_ = nullptr;
+    std::vector<std::uint32_t> strikeCandidates_, strikeNodes_;
+    std::vector<StrikeContact> strikes_;
+    std::vector<Eigen::Vector3d> fstrike_, mstrike_;
+    double fastest_ = 0;  // the fastest node's speed at the last step
     bool stabilityDirty_ = false, topologyDirty_ = false;
 };
 

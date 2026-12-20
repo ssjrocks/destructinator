@@ -6,7 +6,9 @@
 # tools/scripts/push_debris.txt, that the player's capsule pushes a debris pile; then tools/scripts/concrete.txt,
 # that the concrete tower loses only the bays round a cut column and comes to rest; then tools/scripts/walkup.txt,
 # that the brick walk-up arches over a cut pier, and after a long cut in a party wall loses the floors on that
-# side, keeps the rest of its walls, throws nothing far and comes to rest.
+# side, keeps the rest of its walls, throws nothing far and comes to rest; then tools/scripts/wreckingball.txt, that
+# the crane's ball swung into the walk-up's front wall knocks out one pier with one blow, the wall above arches
+# over the gap, and it comes to rest.
 # Exit 0 if every check passes. Log: build/logs/game.log. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -76,5 +78,19 @@ check2 "the floors on the cut side come down"   "$(echo "$counts" | tail -1 | aw
 check2 "debris lands near the building"         "$(echo "${far:-999} $(echo $counts | awk '{print $NF}')" | awk '{print ($1 <= 0.01 * $2)}')" "${far:-?} pieces beyond 30 m"
 check2 "no debris rests on the other buildings" "$(echo "$others" | awk '$1 > 0.5 {f=1} END {print 1 - f}')" "t of debris on buildings 0-2: $(echo $others)"
 grep -oE 'DcBench walkup_rubble: .*structure ms p50 [0-9.]+ p99 [0-9.]+' "$log" | sed 's/^/info /'
+errors
+
+"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/wreckingball.txt" || { echo "test_game: the wrecking-ball run failed" >&2; exit 1; }
+expect "wrecking-ball script ran to the end"   'DcScript: quit'
+# "crane: ball V m/s (fastest F), A deg out on L m of cable, STATE; hardest blow P MN, B blows, K broken", in order:
+# let go, 3 s later (the blow), 8 s later, at rest.
+crane=$(grep -oE 'DcScript: crane: ball .*broken' "$log" |
+        sed -E 's/.*fastest ([0-9.na-]+)\), ([0-9.na-]+) deg.*blow ([0-9.na-]+) MN, ([0-9]+) blows, ([0-9]+) broken/\1 \2 \3 \4 \5/')
+w3b=$(grep -oE 'building 3: .*highest [0-9.na-]+ m.*' "$log" | tail -1)
+check2 "the crane is brought in and hauls the ball back" "$(echo "$crane" | head -1 | awk '{print ($2 >= 35 && $2 <= 50)}')" "$(echo "$crane" | head -1)"
+check2 "the ball swings in at 6-9 m/s"          "$(echo "$crane" | sed -n 2p | awk '{print ($1 >= 6 && $1 <= 9)}')" "$(echo "$crane" | sed -n 2p)"
+check2 "one blow of 50-150 kN knocks the pier out" "$(echo "$crane" | sed -n 2p | awk '{print ($3 >= 0.05 && $3 <= 0.15 && $5 == 1)}')" "$(echo "$crane" | sed -n 2p)"
+check2 "the wall arches over the gap"           "$(echo "$w3b" | awk '{for (i = 1; i < NF; ++i) if ($i == "highest") print ($(i + 1) >= 16.4)}')" "$w3b"
+check2 "the walk-up comes to rest"              "$(echo "$w3b" | grep -q 'at rest' && echo 1 || echo 0)" "$w3b"
 errors
 exit $fail

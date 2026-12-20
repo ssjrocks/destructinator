@@ -44,6 +44,7 @@ public:
     void EndUse() { UseStopped(); }
     void AltUse() { Alt(); }
     void LookAt(const FVector& World);
+    FString DescribeTarget() const;  // what the crosshair is on, for logs
 
 protected:
     virtual void Tick(float DeltaSeconds) override;
@@ -72,6 +73,7 @@ private:
     void UpdateTarget();
     void UseTool(float DeltaSeconds);
     void PlaceCharge();
+    void HaulBall();
     void Detonate();
 
     UPROPERTY(VisibleAnywhere, Category = "Camera")

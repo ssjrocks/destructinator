@@ -71,7 +71,7 @@ void ADestructHUD::DrawHUD() {
           Canvas->ClipX - 300.f * Scale, RY, Dim, Scale);
 
     float HY = Canvas->ClipY - 30.f * Scale;
-    Lines(TEXT("WASD move  Space jump  F fly (E/Q up/down)  1-7 / wheel tools  LMB use  RMB detonate  "
+    Lines(TEXT("WASD move  Space jump  F fly (E/Q up/down)  1-8 / wheel tools  LMB use  RMB detonate / crane away  "
                "I inspect  , . time  / real time  P freeze  F8 report a problem"),
           X, HY, Dim, Scale * 0.9f);
     float VY = Canvas->ClipY - 30.f * Scale;

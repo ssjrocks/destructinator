@@ -48,9 +48,9 @@ concrete, and steel that turns to bare metal as a tool cuts into it.
 | WASD, mouse | move, look |
 | Space | jump |
 | F | free camera (fly, no collision); E / Q up and down |
-| 1-7, mouse wheel | pick a tool |
-| Left mouse | use the tool on what the crosshair is on (C4: place a block) |
-| Right mouse | detonate the placed C4 |
+| 1-8, mouse wheel | pick a tool |
+| Left mouse | use the tool on what the crosshair is on (C4: place a block; wrecking ball: hold to haul the ball back, let go to swing) |
+| Right mouse | detonate the placed C4; send the crane away |
 | I or Tab | inspect: the member's role, section, grade, axial force, moment, utilisation, damage; members coloured by utilisation (blue -> green -> yellow -> red, magenta buckled or released) |
 | `,` / `.` / `/` | slower / faster / real time (0.01x to 4x) |
 | P | freeze all structures |
@@ -68,12 +68,25 @@ Rates are what each tool removes from a member's cross-section (DestructTools.cp
 | Oxy-fuel torch | 1.2 m | 170 mm²/s | none | |
 | Thermal lance | 1.5 m | 300 mm²/s | 150 mm²/s | |
 | C4 | 2 m | 0.57 kg blocks | | the charge needed scales with the member's section, after published demolition tables |
+| Wrecking ball | 150 m | crushes and breaks | crushes and breaks | a 2.7 t ball on a crane; see below |
+| Tool power | | x1 to x100 | | `dc.ToolPower` (console) multiplies the cutting rates above; 1, real rates, by default. Not C4 or the ball |
 
 Checked by effect in `tools/scripts/tools.txt` on a 300 x 300 x 10 mm box column (11 600 mm²): the hammer
 makes no impression; 3 s of grinding takes 0.8 % of the section; 5 s more with the lance takes it to 13.8 %;
 five C4 blocks (2.85 kg, 2.3 kg needed) cut it, and the frame redistributes and comes to rest in 18 s.
 
-Not yet: the wrecking ball, blast pressure (C4 cuts but doesn't push anything), sparks, dust and sound.
+**Wrecking ball** (tool 8, `DestructCrane`): aimed at a wall or column within 150 m and pressed, a crawler
+crane (36 m boom) is brought in so its 2.7 t, 0.9 m ball hangs 0.3 m off the face on about 15 m of cable. Holding
+the button hauls the ball back with the drag line (2 m/s, up to 40 degrees); letting go swings it into the
+face at up to about 9 m/s. Its contact with the structure is the core's crushing law and its local break check
+(docs/structure-solver.md, "Wrecking ball"). It pushes debris aside; debris doesn't push it. A swing dies down
+with an estimated 30 s damping time (boom and cable flexing, air). The crane is brought in at once and isn't
+simulated itself: it doesn't tip, can't be hit, and can't slew the ball sideways or drop it from height.
+Checked in `tools/scripts/wreckingball.txt` (in `tools/test_game.sh`): hauled to 43 degrees and let go, the ball
+reaches 8.7 m/s and knocks out the walk-up's front pier with one blow of 70 kN; the wall above arches over the
+gap, and the building comes to rest while the ball still swings in the gap it made.
+
+Not yet: blast pressure (C4 cuts but doesn't push anything), sparks, dust and sound.
 
 `tools/scripts/concrete.txt` cuts an interior ground column of the concrete tower: the bays round it come down
 (about 200 debris pieces), the rest of the frame stands to its 40 m roof, nothing is thrown above it, and the
@@ -88,7 +101,7 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/test_block.txt              # scr
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # every tool, by effect
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
-tools/test_game.sh [--packaged]                                            # headless: tools, debris, concrete and walk-up collapses; pass/fail
+tools/test_game.sh [--packaged]                                            # headless: tools, debris, concrete and walk-up collapses, wrecking ball; pass/fail
 tools/video.sh tools/scripts/collapse_video_face.txt build/videos/collapse.mp4  # a 12 s collapse as an MP4
 ```
 

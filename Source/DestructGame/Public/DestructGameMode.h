@@ -14,8 +14,11 @@
 //   cut B I J S           cut column (I, J) of storey S of building B (buildings sorted by name)
 //   tool N / inspect 0|1 / slomo X
 //   aim B I J S           turn the camera to the middle of that column
-//   use S                 hold the tool on what the crosshair is on for S seconds (C4: place a charge)
-//   alt                   the tool's second action (C4: detonate)
+//   use S                 hold the tool on what the crosshair is on for S seconds (C4: place a charge; wrecking
+//                         ball: bring the crane in there and haul the ball back for S seconds, then let go)
+//   alt                   the tool's second action (C4: detonate; wrecking ball: send the crane away)
+//   target                log what the crosshair is on (building, member, distance, the hit)
+//   craneinfo             log the wrecking ball's state, its hardest blow and what it has broken
 //   exec CMD...           run a console command
 //   report 1|0            open / close the "Report a problem" dialog
 //   debris N X Y          drop N test debris pieces over world (X, Y) m (docs/spikes/debris.md); 0 clears

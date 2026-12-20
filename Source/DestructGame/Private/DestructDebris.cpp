@@ -153,6 +153,16 @@ int32 ADestructDebris::AddSolid(const FTransform& World, ADestructBuilding* Owne
     return static_cast<int32>(Id);
 }
 
+int32 ADestructDebris::AddBallSolid(const FVector& Centre, double RadiusCm) {
+    if (Centre.ContainsNaN()) return INDEX_NONE;
+    const FVector C = Centre / 100.0;
+    const uint32 Id = W().addSphereSolid(Eigen::Vector3d(C.X, C.Y, C.Z), RadiusCm / 100.0);
+    if (Id == UINT32_MAX) return INDEX_NONE;
+    if (SolidOwner.Num() <= int32(Id)) SolidOwner.SetNum(Id + 1);
+    SolidOwner[Id] = {};
+    return static_cast<int32>(Id);
+}
+
 void ADestructDebris::MoveSolid(int32 Id, const FTransform& World) {
     if (Id == INDEX_NONE || !Finite(World)) return;
     Eigen::Vector3d C, H;

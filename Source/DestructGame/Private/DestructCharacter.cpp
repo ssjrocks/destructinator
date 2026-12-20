@@ -2,6 +2,7 @@
 #include "DestructCharacter.h"
 
 #include "DestructBuilding.h"
+#include "DestructCrane.h"
 #include "DestructGameMode.h"
 
 #include "Camera/CameraComponent.h"
@@ -100,7 +101,8 @@ void ADestructCharacter::EnsureInput() {
     Mapping->MapKey(Action(TEXT("Freeze"), EInputActionValueType::Boolean), EKeys::P);
     Mapping->MapKey(Action(TEXT("Report"), EInputActionValueType::Boolean), EKeys::F8);
     Mapping->MapKey(Action(TEXT("Update"), EInputActionValueType::Boolean), EKeys::F9);
-    const FKey Digits[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven};
+    const FKey Digits[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven,
+                           EKeys::Eight};
     for (int32 K = 0; K < UE_ARRAY_COUNT(Digits); ++K) {
         UInputAction* A = NewObject<UInputAction>(this, *FString::Printf(TEXT("Tool%d"), K + 1));
         A->ValueType = EInputActionValueType::Boolean;
@@ -174,6 +176,7 @@ void ADestructCharacter::UpDown(const FInputActionValue& Value) {
 
 void ADestructCharacter::SelectTool(int32 Index) {
     if (Index < 0 || Index >= static_cast<int32>(EDestructTool::Count)) return;
+    if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) Crane->SetHauling(false);
     Tool = static_cast<EDestructTool>(Index);
     BlowTimer = 0.f;
     ToolStatus.Reset();
@@ -244,17 +247,56 @@ void ADestructCharacter::UseStarted() {
     bUsing = true;
     BlowTimer = 0.f;
     if (Tool == EDestructTool::C4) PlaceCharge();
+    if (Tool == EDestructTool::WreckingBall) HaulBall();
 }
 
-void ADestructCharacter::UseStopped() { bUsing = false; }
+void ADestructCharacter::UseStopped() {
+    bUsing = false;
+    if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) Crane->SetHauling(false);
+}
+
+void ADestructCharacter::HaulBall() {
+    // Aimed at a new spot (and the ball still), the crane is brought in there first; then the drag line hauls.
+    ADestructCrane* Crane = ADestructCrane::Get(GetWorld(), true);
+    if (!Crane) return;
+    const bool bAimed = TargetBuilding.IsValid() && TargetMember != INDEX_NONE &&
+                        TargetDistance <= DestructToolSpec(EDestructTool::WreckingBall).Reach * 100.f;
+    const bool bStill = !Crane->IsRigged() || Crane->Ball().v.norm() < 0.5;
+    if (bAimed && bStill && (!Crane->IsRigged() || FVector::Dist(Crane->Target(), TargetHit.ImpactPoint) > 200.0)) {
+        const FString Why = Crane->Rig(TargetHit.ImpactPoint, TargetHit.ImpactNormal);
+        if (!Why.IsEmpty()) {
+            ToolStatus = Why;
+            return;
+        }
+    }
+    if (!Crane->IsRigged()) {
+        ToolStatus = TEXT("aim at a wall or column within 150 m to bring the crane in");
+        return;
+    }
+    Crane->SetHauling(true);
+}
 
 void ADestructCharacter::LookAt(const FVector& World) {
     if (AController* C = GetController()) C->SetControlRotation((World - Camera->GetComponentLocation()).Rotation());
     UpdateTarget();
 }
 
+FString ADestructCharacter::DescribeTarget() const {
+    const AActor* Hit = TargetHit.GetActor();
+    const FVector Fwd = GetViewRotation().Vector();
+    return FString::Printf(TEXT("eye (%.1f, %.1f, %.1f) m looking (%.2f, %.2f, %.2f); hit %s %s at (%.1f, %.1f, %.1f) m, normal (%.2f, %.2f, %.2f); member %d of %s, %.1f m"),
+                           Camera->GetComponentLocation().X / 100, Camera->GetComponentLocation().Y / 100,
+                           Camera->GetComponentLocation().Z / 100, Fwd.X, Fwd.Y, Fwd.Z, Hit ? *Hit->GetName() : TEXT("nothing"),
+                           TargetHit.GetComponent() ? *TargetHit.GetComponent()->GetName() : TEXT(""),
+                           TargetHit.ImpactPoint.X / 100, TargetHit.ImpactPoint.Y / 100, TargetHit.ImpactPoint.Z / 100,
+                           TargetHit.ImpactNormal.X, TargetHit.ImpactNormal.Y, TargetHit.ImpactNormal.Z, TargetMember,
+                           TargetBuilding.IsValid() ? *TargetBuilding->GetName() : TEXT("none"), TargetDistance / 100);
+}
+
 void ADestructCharacter::Alt() {
     if (Tool == EDestructTool::C4) Detonate();
+    if (Tool == EDestructTool::WreckingBall)
+        if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) Crane->Remove();
 }
 
 void ADestructCharacter::UpdateTarget() {
@@ -262,7 +304,9 @@ void ADestructCharacter::UpdateTarget() {
     TargetMember = INDEX_NONE;
     TargetDistance = 0.f;
     const FVector Start = Camera->GetComponentLocation();
-    const FVector End = Start + Camera->GetForwardVector() * 30000.0;  // inspect reaches 300 m
+    // Where the player looks (the controller's view), not the camera component's own rotation: that only follows
+    // the view when a frame is drawn, so without rendering (-nullrhi tests) it never turns.
+    const FVector End = Start + GetViewRotation().Vector() * 30000.0;  // inspect reaches 300 m
     FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructTarget), false, this);
     if (!GetWorld()->LineTraceSingleByChannel(TargetHit, Start, End, ECC_Visibility, Params)) return;
     if (ADestructBuilding* B = Cast<ADestructBuilding>(TargetHit.GetActor())) {
@@ -292,7 +336,7 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
         while (BlowTimer >= Period) {
             BlowTimer -= Period;
             Removed += Rate * Period;
-            B->ApplyImpulse(TargetHit.ImpactPoint, Camera->GetForwardVector() * Spec.Impulse);
+            B->ApplyImpulse(TargetHit.ImpactPoint, GetViewRotation().Vector() * Spec.Impulse);
         }
     } else {
         Removed = Rate * DeltaSeconds;
@@ -372,5 +416,10 @@ void ADestructCharacter::Detonate() {
 void ADestructCharacter::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     UpdateTarget();
-    if (bUsing && Tool != EDestructTool::C4) UseTool(DeltaSeconds);
+    if (Tool == EDestructTool::WreckingBall) {
+        const ADestructCrane* Crane = ADestructCrane::Get(GetWorld());
+        if (Crane && Crane->IsRigged()) ToolStatus = Crane->Describe();
+    } else if (bUsing && Tool != EDestructTool::C4) {
+        UseTool(DeltaSeconds);
+    }
 }

@@ -6,6 +6,7 @@
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
+#include "Structure/WalkupDesigner.h"
 #include "Core/Parallel.h"
 
 #include <cmath>
@@ -666,4 +667,241 @@ TEST(dynamic_results_do_not_depend_on_the_thread_count) {
     double diff = 0;
     for (std::size_t n = 0; n < std::min(one.size(), many.size()); ++n) diff = std::max(diff, (one[n] - many[n]).norm());
     CHECK(diff == 0.0);
+}
+
+// ---- A wrecking ball (Striker) ----
+
+TEST(a_hanging_ball_swings_at_the_pendulum_period) {
+    // 12 m of cable, let go 10 degrees out: the period is 2 pi sqrt(L / g) (1 + theta^2 / 16), and a swing loses
+    // little energy to the cable's projection.
+    Striker s;
+    s.cable = 12.0;
+    s.anchor = Vector3d(0, 0, 20);
+    const double th = 10.0 * kPi / 180.0, g = 9.81;
+    s.x = s.anchor + s.cable * Vector3d(std::sin(th), 0, -std::cos(th));
+    const double expected = 2 * kPi * std::sqrt(s.cable / g) * (1 + th * th / 16);
+    const double e0 = g * s.x.z();
+    const double dt = 1e-3;
+    double t = 0, firstCross = -1, period = 0, lastX = s.x.x();
+    int crossings = 0;
+    while (t < 3 * expected && crossings < 3) {
+        s.move(dt, {0, 0, -g});
+        t += dt;
+        if (lastX > 0 && s.x.x() <= 0) {  // through the bottom going -x, once a period
+            if (firstCross < 0) firstCross = t;
+            else period = t - firstCross;
+            ++crossings;
+        }
+        if (lastX < 0 && s.x.x() >= 0) ++crossings;
+        lastX = s.x.x();
+    }
+    const double e1 = g * s.x.z() + 0.5 * s.v.squaredNorm();
+    std::printf("    period %.3f s (pendulum %.3f s), energy kept %.4f\n", period, expected, (e1 - g * 8) / (e0 - g * 8));
+    CHECK_NEAR(period, expected, 0.01 * expected);
+    CHECK((e1 - g * 8) / (e0 - g * 8) > 0.99);
+}
+
+namespace {
+
+// A storey-high column, 4 m, fixed at its base and held at its top against sway and turning (free to shorten), so
+// struck at mid-height it acts as a beam fixed at both ends. No gravity: the ball flies level.
+struct Post {
+    Model m;
+    Section s;
+    std::uint32_t base = 0, top = 0;
+};
+
+Post post(const Material& mat, const Section& sec, const Vector3d& up = Vector3d::UnitY()) {
+    Post p;
+    p.m.selfWeight = false;
+    p.m.gravity = Vector3d::Zero();
+    const auto mi = p.m.addMaterial(mat);
+    p.s = sec;
+    const auto si = p.m.addSection(sec);
+    p.base = p.m.addNode({0, 0, 0}, kFixAll);
+    p.top = p.m.addNode({0, 0, 4}, kFixUx | kFixUy | kFixRx | kFixRy | kFixRz);
+    p.m.addMember(p.base, p.top, si, mi, MemberRole::Column, up);
+    return p;
+}
+
+// Swings the ball (radius 0.45 m, 2.7 t) at the post's mid-height from the -x side at `speed`, in 1/60 s frames,
+// until it has left again or 2 s have passed.
+Striker strikePost(DynamicFrame& f, double halfX, double speed) {
+    Striker s;
+    s.x = Vector3d(-(halfX + s.radius + 0.05), 0, 2);
+    s.v = Vector3d(speed, 0, 0);
+    for (int k = 0; k < 120; ++k) {
+        f.advance(1.0 / 60, s);
+        if (!s.carried) s.move(1.0 / 60, f.model().gravity);
+        if (s.v.x() < 0 && s.x.x() < -(halfX + s.radius + 0.02)) break;
+        if (s.x.x() > 2) break;
+    }
+    return s;
+}
+
+}  // namespace
+
+TEST(a_wrecking_ball_dents_a_concrete_column_and_falls_back) {
+    // 0.75 m square column, fc 40 MPa, struck at 2 m/s. The column barely moves, so the blow is the crushing law
+    // alone: peak force v sqrt(m k) with k = 2 pi R fc for a dent much shallower than the ball, most of the energy
+    // lost to crushing, and a crater of 4/3 a d off the section.
+    const Material c = makeConcrete(40e6);
+    Post p = post(c, makeConcreteRect(c, 0.75, 0.75, 0.02, 0.05));
+    DynamicFrame f(p.m);
+    const Striker s = strikePost(f, 0.375, 2.0);
+    const double k = 2 * kPi * 0.45 * 40e6, peak = 2.0 * std::sqrt(2700.0 * k), d = peak / k;
+    const double crater = 4.0 / 3.0 * std::sqrt(2 * 0.45 * d) * d / p.s.A;
+    std::printf("    peak %.2f MN (expected %.2f), back at %.2f m/s, section left %.4f (expected %.4f)\n", s.peakForce / 1e6,
+                peak / 1e6, s.v.x(), f.member(0).remaining, 1 - crater);
+    CHECK(!f.member(0).failed);
+    CHECK_NEAR(s.peakForce, peak, 0.05 * peak);
+    CHECK(s.v.x() < 0);          // it bounced
+    CHECK(s.v.x() > -0.35 * 2);  // but most of its energy went into crushing
+    CHECK(s.blows == 1);
+    CHECK_NEAR(f.member(0).remaining, 1 - crater, 0.1 * crater);
+}
+
+TEST(a_fast_wrecking_ball_breaks_a_concrete_column_out) {
+    // The same column: a blow whose crushing force would pass twice the load that breaks the column (shear at its
+    // ends, or hinges at the ends and mid-height) breaks it out, and the ball goes on with it, sharing momentum.
+    const Material c = makeConcrete(40e6);
+    Post p = post(c, makeConcreteRect(c, 0.75, 0.75, 0.02, 0.05));
+    const double breaks = std::min(2 * p.s.Vy, 2 * p.s.Mz * 4 / (2.0 * 2.0));  // shear P/2 at an end; 2 Mp L / (a b)
+    const double k = 2 * kPi * 0.45 * 40e6, speed = 2 * breaks / std::sqrt(2700.0 * k);
+    DynamicFrame f(p.m);
+    const Striker s = strikePost(f, 0.375, speed);
+    const auto events = f.takeEvents();
+    // Crushing up to the breaking force took F^2 / 2k of the ball's energy; then it shares with the column's mass.
+    const double mm = p.s.massPerLength * 4;
+    const double atBreak = std::sqrt(speed * speed - breaks * breaks / (2700 * k)), shared = 2700 * atBreak / (2700 + mm);
+    std::printf("    breaks at %.2f MN; struck at %.1f m/s: peak %.2f MN, ball on at %.2f m/s (expected %.2f)\n",
+                breaks / 1e6, speed, s.peakForce / 1e6, s.v.x(), shared);
+    CHECK(f.member(0).failed);
+    CHECK(s.broken == 1);
+    CHECK_NEAR(s.peakForce, breaks, 0.03 * breaks);
+    CHECK(!events.empty() && events.back().kind == DynamicEvent::Kind::Removed);
+    CHECK(!events.empty() && (events.back().velocity[0] - s.v).norm() < 1e-9);  // the piece flies on with the ball
+    CHECK_NEAR(s.v.x(), shared, 0.03 * shared);
+}
+
+TEST(a_wrecking_ball_knocks_a_loaded_brick_pier_over) {
+    // The 3 m brick pier of the rocking test, 1.5 m long, 0.3 m thick, carrying 300 kN, struck on its face at
+    // 6 m/s. Out of plane it rocks on its 0.3 m: hinged at its ends and under the ball, it takes about 2 Mp L /
+    // (a b) with Mp = P t/2 (1 - P/Nc), about 105 kN, so it goes at once and the ball shares its momentum.
+    const Material brick = makeMasonry();
+    Model m;
+    m.selfWeight = false;
+    m.gravity = Vector3d::Zero();
+    const auto mi = m.addMaterial(brick);
+    const Section s = makeMasonryRect(brick, 1.5, 0.3);
+    const auto si = m.addSection(s);
+    const auto base = m.addNode({0, 0, 0}, kFixAll);
+    const auto top = m.addNode({0, 0, 3}, kFixUx | kFixUy | kFixRx | kFixRy | kFixRz);
+    m.addMember(base, top, si, mi, MemberRole::Wall, Vector3d::UnitY());  // length along y, thickness along x
+    DynamicSettings ds;
+    ds.massDamping = 30;
+    DynamicFrame f(m, ds);
+    f.setNodeForce(top, {0, 0, -300e3});
+    f.advance(1.0);
+    CHECK(!f.member(0).failed);
+    Striker b;
+    b.x = Vector3d(-(0.15 + b.radius + 0.05), 0, 1.5);
+    b.v = Vector3d(6, 0, 0);
+    for (int k = 0; k < 60 && !f.member(0).failed; ++k) f.advance(1.0 / 60, b);
+    const double mm = s.massPerLength * 3, shared = 2700 * 6.0 / (2700 + mm);
+    const double Mp = 300e3 * 0.15 * (1 - 300e3 / s.Nc), Pc = 2 * Mp * 3 / (1.5 * 1.5);
+    std::printf("    peak %.0f kN (mechanism %.0f kN), ball on at %.2f m/s (shared %.2f)\n", b.peakForce / 1e3, Pc / 1e3,
+                b.v.x(), shared);
+    CHECK(f.member(0).failed);
+    CHECK(f.member(0).failure == FailureMode::Bending);
+    CHECK_NEAR(b.peakForce, Pc, 0.15 * Pc);
+    CHECK_NEAR(b.v.x(), shared, 0.03 * shared);
+}
+
+TEST(a_wrecking_ball_moves_a_free_beam_keeping_momentum) {
+    // A loose 2 m steel box beam, nothing holding it, struck off-centre at 1 m/s: ball and beam together keep the
+    // ball's momentum (the force reaches the ends as the equivalent nodal loads, which sum to it).
+    const Material st = makeSteel();
+    Model m;
+    m.selfWeight = false;
+    m.gravity = Vector3d::Zero();
+    const auto mi = m.addMaterial(st);
+    const auto si = m.addSection(makeSteelBox(st, 0.3, 0.012));
+    const auto a = m.addNode({0, -1, 0}), c = m.addNode({0, 1, 0});
+    m.addMember(a, c, si, mi, MemberRole::Beam);
+    DynamicFrame f(m);
+    Striker b;
+    b.x = Vector3d(-(0.15 + b.radius + 0.05), 0.4, 0);
+    b.v = Vector3d(1, 0, 0);
+    const double p0 = b.mass * b.v.x();
+    for (int k = 0; k < 60; ++k) {
+        f.advance(1.0 / 60, b);
+        if (!b.carried) b.move(1.0 / 60, f.model().gravity);
+    }
+    double p1 = b.mass * b.v.x();
+    for (std::uint32_t n = 0; n < f.nodeCount(); ++n) p1 += f.nodeMass(n) * f.velocity(n).x();
+    std::printf("    momentum before %.1f, after %.1f N s (ball %.3f m/s, beam ends %.3f / %.3f m/s)\n", p0, p1, b.v.x(),
+                f.velocity(a).x(), f.velocity(c).x());
+    CHECK(b.blows >= 1);
+    CHECK(!f.member(0).failed);
+    CHECK_NEAR(p1, p0, 0.01 * p0);
+    CHECK(f.velocity(c).x() > f.velocity(a).x());  // struck nearer this end, it turns
+}
+
+TEST(a_wrecking_ball_swung_into_the_walkup_knocks_out_a_pier) {
+    // The game's brick walk-up, set up as the game does. A ball hung 0.3 m clear of the front wall's second
+    // ground-storey pier touches nothing; hauled back 40 degrees on 15 m of cable and let go, it reaches the wall
+    // at about 8 m/s and knocks the pier out, and everything stays finite.
+    const Walkup w = designWalkup(WalkupSpec{});
+    const SolveResult st = solveStatic(w.model);
+    CHECK(st.ok);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    ds.detachLoosePieces = true;
+    DynamicFrame f(w.model, ds);
+    f.startFromStatic(st);
+    f.advance(0.2);
+    f.takeEvents();
+    const std::uint32_t pier = w.wall(0, 1, 0);
+    Vector3d a, b;
+    Eigen::Matrix3d E;
+    f.memberFrame(pier, a, b, E);
+    const Vector3d mid = 0.5 * (a + b);
+    Striker s;
+    s.cable = 15.0;
+    s.groundZ = 0.0;
+    const Vector3d hang(mid.x(), -(0.5 * w.thickness[0] + s.radius + 0.3), mid.z());
+    s.anchor = hang + Vector3d(0, 0, s.cable);
+    s.x = hang;
+    auto finite = [&] {
+        for (std::uint32_t n = 0; n < f.nodeCount(); ++n)
+            if (!f.position(n).allFinite()) return false;
+        return s.x.allFinite() && s.v.allFinite();
+    };
+    auto run = [&](double seconds) {
+        for (int k = 0; k < int(seconds * 60); ++k) {
+            f.advance(1.0 / 60, s);
+            if (!s.carried) s.move(1.0 / 60, f.model().gravity);
+        }
+    };
+    run(2.0);
+    std::printf("    hanging: %d blows, ball at (%.2f, %.2f, %.2f), %s\n", s.blows, s.x.x(), s.x.y(), s.x.z(),
+                finite() ? "finite" : "NOT FINITE");
+    CHECK(s.blows == 0);
+    CHECK(finite());
+    const double th = 40.0 * kPi / 180.0;
+    s.x = s.anchor + s.cable * Vector3d(0, -std::sin(th), -std::cos(th));
+    s.v.setZero();
+    double fastest = 0;
+    for (int k = 0; k < 4 * 60 && !f.member(pier).failed; ++k) {
+        fastest = std::max(fastest, s.v.norm());
+        f.advance(1.0 / 60, s);
+        if (!s.carried) s.move(1.0 / 60, f.model().gravity);
+    }
+    run(1.0);
+    std::printf("    swung: %.1f m/s at most, peak %.0f kN, %d blows, %d broken, pier %s; %s\n", fastest, s.peakForce / 1e3,
+                s.blows, s.broken, f.member(pier).failed ? "out" : "standing", finite() ? "finite" : "NOT FINITE");
+    CHECK(f.member(pier).failed);
+    CHECK(finite());
+    CHECK(fastest > 7.5);
 }

@@ -1,0 +1,13 @@
+# A video of the wrecking ball (tools/video.sh): the crane is brought in at the walk-up's front pier and hauls the
+# ball back for 7 s (not recorded); as it is let go the camera moves to a three-quarter view of the front wall,
+# and 10 s of game time are recorded at 30 fps: the swing, the blow that knocks the pier out, the ball swinging
+# on into the gap. (`use` holds the script until it lets go, and aims where the camera looks when it starts.)
+waitshaders 600
+wait 2
+cam -40 6 1.7 0 -90
+aim 3 0 1 0
+tool 8
+use 7
+cam -62 12 4 -4 -39
+record 10 30
+quit

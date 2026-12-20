@@ -17,6 +17,7 @@ THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/TransformedShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
@@ -778,6 +779,12 @@ std::uint32_t DebrisWorld::addCapsuleSolid(const Eigen::Vector3d& centre, double
         JPH::RotatedTranslatedShapeSettings(JPH::Vec3::sZero(), toJ(upright),
                                             new JPH::CapsuleShapeSettings(float(halfHeight), float(radius)))
             .Create();
+    if (made.HasError()) return kNone;
+    return m->addSolidShape(made.Get(), centre, Eigen::Quaterniond::Identity(), SolidKind::Body);
+}
+
+std::uint32_t DebrisWorld::addSphereSolid(const Eigen::Vector3d& centre, double radius) {
+    JPH::Shape::ShapeResult made = JPH::SphereShapeSettings(float(radius)).Create();
     if (made.HasError()) return kNone;
     return m->addSolidShape(made.Get(), centre, Eigen::Quaterniond::Identity(), SolidKind::Body);
 }

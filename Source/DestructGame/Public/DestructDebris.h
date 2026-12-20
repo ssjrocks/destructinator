@@ -51,6 +51,8 @@ public:
     // what debris puts on the box (ADestructBuilding::SetDebrisLoads), with this tag.
     int32 AddSolid(const FTransform& World, ADestructBuilding* Owner = nullptr, int32 Tag = 0);
     void MoveSolid(int32 Id, const FTransform& World);
+    // A ball that pushes debris aside (a wrecking ball), centre and radius in cm; moved with MoveSolid.
+    int32 AddBallSolid(const FVector& Centre, double RadiusCm);
     void RemoveSolid(int32 Id);
     void Optimize();  // after adding many solids at once
 

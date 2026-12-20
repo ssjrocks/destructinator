@@ -2,6 +2,20 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-20: the wrecking ball is stepped with the frame, its blows judged locally
+
+- **The ball steps inside the frame's own steps while it may touch a building**, rather than as a Jolt body or a
+  kinematic box. Its contact with a member is as stiff as a crushing steel ball on concrete (a few 1e8 N/m),
+  far too stiff to feed back once a frame (the problem that made debris loads go through added mass); inside the
+  frame's step it is as stable as the frame itself. Away from buildings, the crane steps it on its own.
+- **A blow is judged on the member it strikes, as a beam under a point load**, not by the frame's end checks.
+  Members have nodes only at their ends, so a hit at mid-height reaches the frame as nodal loads and the member
+  never feels its own local shear and bending; the quasi-static check (shear at the ends, the three-hinge
+  mechanism) stands in for that, and it is valid because the contact lasts several of the member's periods.
+  A finer mesh of members would show it directly and cost every building more nodes.
+- **The crane is brought in, not driven.** Gameplay over simulation for now: driving the crane into place and
+  slewing the ball can come with vehicles (M4).
+
 ## 2026-12-20: brick walk-up, and debris against moving structure
 
 - **Masonry walls as an equivalent frame of the same beam elements.** Piers and spandrels in the walls with

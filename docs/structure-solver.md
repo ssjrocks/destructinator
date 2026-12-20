@@ -232,6 +232,44 @@ Nothing goes above the 16.5 m roof in any of them, and free fall from the roof i
 the wall above a cut pier or a few strips carries itself across the gap. Longer cuts bring down the floors
 on that side, and the walls left standing stand.
 
+### Wrecking ball
+
+A wrecking ball is a `Striker`: a heavy ball (2.7 t, radius 0.45 m in the game) on a cable that doesn't stretch.
+`DynamicFrame::advance(seconds, striker)` steps it with the frame, in the frame's own steps, whenever it may
+touch a member, so the contact is as stable as the frame. A frame at rest stays at rest while the ball passes
+near it, and wakes on the first touch.
+
+- **Contact crushes.** The force is the struck material's crushing strength (fc for concrete and masonry, fy for
+  steel, a fifth of fc for timber across the grain) over the area of the sphere pressed in to the depth crushed so
+  far, pi (2 R d - d^2). The crushed depth stays, and unloading is elastic (stiffness 2 E a, a the contact radius),
+  so the energy that went into crushing is gone, as in a real blow: the ball comes back off a concrete column at a
+  quarter of its speed. A blow's crater, 4/3 a d across the section, comes off the member's section when it's over.
+- **The member is checked as a beam under the ball.** Fixed at both ends (simply supported if an end is pinned or
+  has let go), loaded where it is struck: over its shear capacity at an end, or over the load that makes it a
+  mechanism (hinges at the ends and under the ball, 2 Mp L / (a b); Mp with the member's axial force, so a brick
+  pier rocks on its thickness), it breaks out, and the ball and the broken piece share their momentum. The check
+  is quasi-static: the contact lasts 10-20 ms, a few times a storey-high member's first period.
+- **The frame takes the force at the member's ends**, as the equivalent nodal forces and moments of a point
+  load. Members meeting at a joint show the ball one surface: hits on the same side within the ball's radius
+  share one force.
+- The contact is never stiffer than the explicit step allows for the lighter side (the ball or the node taking
+  most of the force); light members are struck more softly than their material says.
+
+Checked (`core/tests/DynamicTests.cpp`):
+
+| Test | Expected | Got |
+|---|---|---|
+| 12 m pendulum let go at 10 degrees | period 6.962 s | 6.963 s, 99.3 % of the energy kept a swing |
+| 0.75 m concrete column (fc 40 MPa), ball at 2 m/s | peak v sqrt(m k) = 1.11 MN, crater 0.22 % of the section | 1.10 MN, 0.22 %, back at 0.53 m/s |
+| the same at 5.6 m/s (twice its breaking load) | breaks at 1.54 MN, ball on at 1.60 m/s | 1.54 MN, 1.61 m/s |
+| brick pier (1.5 x 0.3 x 3 m, 300 kN) at 6 m/s | rocks over at 105 kN, ball on at 3.06 m/s | 105 kN, 3.05 m/s |
+| a loose steel beam struck off centre | momentum kept | 2700.0 of 2700.0 N s |
+| the game's walk-up, hauled back 40 degrees on 15 m | hangs clear; knocks the pier out | 0 blows hanging; 8.2 m/s, 73 kN, pier out |
+
+Not modelled: floor panels (the ball strikes members only, and passes through a slab between them), a member bent
+locally under the ball (a steel member past its mechanism load is taken out whole; it should fold and stay
+attached), and cracking beyond the crater (the section loses only what is crushed).
+
 ### Threads
 
 Each step runs in parallel: elements compute their end forces into their own slots, then nodes sum and
@@ -254,6 +292,8 @@ next to rendering and Chaos, so the game figures will be lower. That is to be me
   doesn't. In real buildings a composite concrete floor acts as a membrane and ties the frame together, and
   it's often why a steel building survives losing an interior column. Without it the interior-cut results
   above are on the pessimistic side. Next: slab grillage members with membrane action.
+- A wrecking ball strikes members but not floor panels, and breaks a steel member out whole instead of folding it
+  (section "Wrecking ball" above).
 - Members don't collide with each other, only nodes with slabs and the ground: a falling beam passes
   through a column, and debris lands on the nodes it hits, not along its whole length.
 - Columns are single elements per storey, so they can't buckle geometrically: buckling is a capacity check,

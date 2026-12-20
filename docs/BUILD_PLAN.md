@@ -33,9 +33,9 @@ The core loop: walk up to a building, damage its structure, watch it respond.
       docs/structure-solver.md.*
 - [ ] Modular Nanite kit for members, slabs, facades and glass; fracture patterns per member type.
 - [ ] Debris: rigid chunks, rubble particles, dust volume.
-- [ ] First-person player; tools: hammer, sledgehammer, jackhammer, angle grinder, oxy-fuel torch, thermal
+- [x] First-person player; tools: hammer, sledgehammer, jackhammer, angle grinder, oxy-fuel torch, thermal
       lance, C4 with detonator, wrecking ball on a crane.
-      *Done except the wrecking ball (docs/game.md).*
+      *Done (docs/game.md). The crane is brought in, not driven; the ball strikes members, not slabs.*
 - [x] Inspect mode: member load and capacity, stress overlay.
 - [x] Time controls and free camera.
 - [x] Benchmarks: jackhammer a column to failure; drop a 30-storey tower; frame time at 120 fps or the

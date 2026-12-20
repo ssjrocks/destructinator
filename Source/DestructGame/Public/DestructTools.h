@@ -8,7 +8,9 @@
 #include "CoreMinimal.h"
 #include "DestructBuilding.h"
 
-enum class EDestructTool : uint8 { Hammer, Sledgehammer, Jackhammer, AngleGrinder, OxyTorch, ThermalLance, C4, Count };
+enum class EDestructTool : uint8 {
+    Hammer, Sledgehammer, Jackhammer, AngleGrinder, OxyTorch, ThermalLance, C4, WreckingBall, Count
+};
 
 struct FDestructToolSpec {
     const TCHAR* Name;

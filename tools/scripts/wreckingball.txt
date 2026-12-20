@@ -1,0 +1,20 @@
+# Wrecking ball against the brick walk-up (building 3, its front wall facing +y). The crane is brought in at the
+# front wall's second ground-storey pier, the drag line hauls the ball about 40 degrees back, and it is let go:
+# one blow knocks the pier out, and the wall above arches over the gap (as for walkup.txt's cut pier). The ball
+# swings on into the gap and dies down; the walk-up comes to rest.
+wait 1
+cam -40 6 1.7 0 -90
+aim 3 0 1 0
+target
+tool 8
+use 7
+craneinfo
+wait 3
+craneinfo
+debrisinfo
+wait 8
+craneinfo
+waitrest 90
+craneinfo
+debrisinfo
+quit

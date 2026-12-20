@@ -2,6 +2,7 @@
 #include "DestructGameMode.h"
 
 #include "DestructBuilding.h"
+#include "DestructCrane.h"
 #include "DestructCharacter.h"
 #include "DestructHUD.h"
 #include "DestructReportDialog.h"
@@ -226,7 +227,10 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         if (!Bs.IsValidIndex(BI)) return false;
         const int32 M = Bs[BI]->Column(FCString::Atoi(*A[2]), FCString::Atoi(*A[3]), FCString::Atoi(*A[4]));
         if (M == INDEX_NONE) return false;
-        Player->LookAt(Bs[BI]->MemberCentre(M));
+        const FVector At = Bs[BI]->MemberCentre(M);
+        Player->LookAt(At);
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: aiming at member %d, (%.1f, %.1f, %.1f) m"), M, At.X / 100, At.Y / 100,
+               At.Z / 100);
     } else if (Cmd == TEXT("use") && A.Num() == 2 && Player) {
         Player->BeginUse();
         UsingPlayer = Player;
@@ -236,6 +240,11 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: tool status: %s"), *Player->ToolStatus);
     } else if (Cmd == TEXT("exec") && A.Num() >= 2 && PC) {
         PC->ConsoleCommand(FString::Join(TArrayView<const FString>(A).RightChop(1), TEXT(" ")));
+    } else if (Cmd == TEXT("target") && Player) {
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: target: %s"), *Player->DescribeTarget());
+    } else if (Cmd == TEXT("craneinfo")) {
+        const ADestructCrane* Crane = ADestructCrane::Get(GetWorld());
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: crane: %s"), Crane ? *Crane->Describe() : TEXT("none"));
     } else if (Cmd == TEXT("tool") && A.Num() == 2 && Player) {
         Player->SelectTool(FCString::Atoi(*A[1]) - 1);
     } else if (Cmd == TEXT("inspect") && A.Num() == 2 && Player) {
