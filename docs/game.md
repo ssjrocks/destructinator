@@ -172,6 +172,12 @@ them); the downloaded archive matches its checksum, holds no run data, starts, s
 update check, and brings in the crane and swings the ball in a scripted run (screenshot). Reports weren't changed
 and weren't checked again.
 
+Checked for 0.4.0 (2026-12-20): the packaged game passes `test_game.sh` (42 checks, the crane's drive, outriggers,
+slew, luff, hoist and drop, a folded steel column and a ball through the walk-up's roof among them); the
+downloaded archive matches its checksum, holds no run data or debug files, starts, and its update check says
+"0.4.0 is the newest". The crane was seen rendered in offscreen screenshots of the editor build, not of the
+package. Reports weren't changed and weren't checked again.
+
 Use `--no-present` for anything timed: NVIDIA's Vulkan driver can't present to Xvfb directly and copies every
 frame through the X socket, about 40 ms a frame at 1080p (measured with perf: 82 % of the RHI thread in
 `xcb_put_image`). Screenshots work either way.
