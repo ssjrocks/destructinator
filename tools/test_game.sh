@@ -9,7 +9,8 @@
 # side, keeps the rest of its walls, throws nothing far and comes to rest; then tools/scripts/wreckingball.txt, that
 # the crane's ball swung into the walk-up's front wall knocks out one pier with one blow, the wall above arches
 # over the gap, and it comes to rest; then tools/scripts/crane.txt, that the truck crane drives, brakes, sets its
-# outriggers, slews, luffs, reels the ball in and lets it fall free, then folds a steel column of the 10-storey tower.
+# outriggers, slews, luffs, reels the ball in and lets it fall free, folds a steel column of the 10-storey tower, and
+# drops the ball through the walk-up's roof.
 # Exit 0 if every check passes. Log: build/logs/game.log. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -112,10 +113,17 @@ check2 "the outriggers lift it level"            "$(row 4 | awk '{print ($6 == 1
 check2 "it slews 30-60 deg and luffs the boom up" "$(echo "$(row 4) $(row 5)" | awk '{print ($9 >= 30 && $9 <= 60 && $8 >= $2 + 10)}')" "$(row 5)"
 check2 "the hoist reels the ball in 2-3.5 m"     "$(echo "$(row 5) $(row 6)" | awk '{d = $5 - $11; print (d >= 2 && d <= 3.5)}')" "$(row 6)"
 check2 "let go 1 s, it falls and the brake holds" "$(echo "$(row 6) $(row 7)" | awk '{d = $11 - $5; print (d >= 4 && d <= 15)}')" "$(row 7)"
-steel=$(grep -A1 'DcScript: craneinfo' "$log" | grep -E 'DcScript: crane: crane ' | tail -1 | grep -oE 'blow [0-9.]+ MN, [0-9]+ blows, [0-9]+ broken')
+infos=$(grep -A1 'DcScript: craneinfo' "$log" | grep -E 'DcScript: crane: crane ')
+steel=$(echo "$infos" | sed -n 8p | grep -oE 'blow [0-9.]+ MN, [0-9]+ blows, [0-9]+ broken')
 fold=$(grep -oE 'member [0-9]+ folded by the wrecking ball, [0-9]+ mm' "$log" | head -1)
 w0=$(grep -oE 'building 0: .*highest [0-9.na-]+ m(, [0-9]+ folded \(deepest [0-9]+ mm\))?' "$log" | tail -1)
 check2 "the ball folds a steel column (0.3-2 MN)" "$(echo "$steel" | awk '{print ($2 >= 0.3 && $2 <= 2 && $6 >= 1)}' | head -1)" "$steel; ${fold:-no fold}"
 check2 "the folded column stays in the frame"    "$([ -n "$fold" ] && echo "$w0" | grep -qE 'highest 40\.[0-9] m, 1 folded' && echo 1 || echo 0)" "$w0"
+# Set up beside the walk-up, the ball 8 m below the tip (about 6 m above its roof), then let fall 1.6 s: it breaks
+# through the roof's boards (the cable runs out past the roof, 14.2 m below the tip), and they fall as debris.
+slab=$(echo "$infos" | sed -n 10p | sed -E 's/.* on ([0-9.]+) m of cable.* ([0-9]+) broken/\1 \2/')
+roofdebris=$(grep -oE 'DcScript: [0-9]+ debris pieces' "$log" | tail -1 | grep -oE '[0-9]+')
+check2 "a ball dropped on the walk-up's roof breaks through" "$(echo "$slab" | awk '{print ($1 > 14.5 && $2 >= 1)}')" "cable and broken: $slab"
+check2 "the broken roof falls as debris"         "$([ "${roofdebris:-0}" -ge 10 ] && echo 1 || echo 0)" "${roofdebris:-0} debris pieces"
 errors
 exit $fail

@@ -114,7 +114,10 @@ corner column of the 10-storey steel tower, the ball swings in at 8.2 m/s and th
 blow and stays in the frame; the tower stands and comes to rest. How deep the fold ends depends on where the blow
 leaves it: in that run about 100 mm from the ball, then the corner's own load pushes the kink on to 340 mm (it
 snaps through to where the column has shed enough load), while the same swing in a fresh run (the crane not
-driven first) stops at 116 mm and holds.
+driven first) stops at 116 mm and holds. Last, set up beside the walk-up with the ball 6 m above the middle of its
+roof and the brake let off for 1.6 s, the ball breaks through the roof's boards (12 panels, the hardest blow
+0.17 MN), which fall as 112 pieces of debris onto the floor below, and the brake catches the ball inside the
+building.
 
 Not yet: blast pressure (C4 cuts but doesn't push anything), sparks, dust and sound.
 

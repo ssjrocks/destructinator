@@ -186,6 +186,17 @@ FString ADestructCrane::Rig(const FVector& Point, const FVector& Normal) {
     return FString();
 }
 
+FString ADestructCrane::PlaceRigged(const FVector& Ground, double YawDeg, double BoomDeg, double CableM) {
+    FString Why;
+    if (!MakeCore(FVector(Ground.X, Ground.Y, 0.0), YawDeg, FMath::DegreesToRadians(BoomDeg), true, Why)) return Why;
+    const Eigen::Vector3d Tip = Core->tip();
+    Striker.cable = FMath::Clamp(CableM, 2.0, 60.0);
+    Striker.x = Tip - Eigen::Vector3d(0, 0, Striker.cable);
+    TargetPoint = FVector::ZeroVector;
+    Draw();
+    return FString();
+}
+
 void ADestructCrane::Remove() {
     bHauling = bDropping = false;
     if (ADestructDebris* D = ADestructDebris::Get(GetWorld()); D && DebrisSolid != INDEX_NONE) D->RemoveSolid(DebrisSolid);

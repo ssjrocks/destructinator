@@ -243,7 +243,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("target") && Player) {
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: target: %s"), *Player->DescribeTarget());
     } else if (Cmd == TEXT("crane") && A.Num() >= 2) {
-        // crane deliver X Y YAW (m, degrees) | crane rig B LEVEL COLUMN ROW (that column's outward face) | crane enter |
+        // crane deliver X Y YAW (m, degrees) | crane place X Y YAW BOOM CABLE (rigged; degrees, m) |
+        // crane rig B LEVEL COLUMN ROW (that column's outward face) | crane enter |
         // crane exit | crane remove | crane throttle|steer|slew|luff|hoist|handbrake V (held, through the cab when the
         // player is in it) | crane haul|drop|outriggers 0/1
         ADestructCrane* Crane = ADestructCrane::Get(GetWorld(), true);
@@ -252,6 +253,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         FString Why;
         if (Sub == TEXT("deliver") && A.Num() == 5) {
             Why = Crane->Deliver(FVector(F(2), F(3), 0.0) * 100.0, F(4));
+        } else if (Sub == TEXT("place") && A.Num() == 7) {
+            Why = Crane->PlaceRigged(FVector(F(2), F(3), 0.0) * 100.0, F(4), F(5), F(6));
         } else if (Sub == TEXT("rig") && A.Num() == 6) {
             const TArray<ADestructBuilding*> Bs = Buildings();
             const int32 BI = FCString::Atoi(*A[2]);

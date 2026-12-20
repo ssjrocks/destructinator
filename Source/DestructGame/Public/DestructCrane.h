@@ -42,6 +42,8 @@ public:
     // Brings it in set up on its outriggers so the ball hangs just off a face at Point (cm), whose outward normal
     // is Normal. Returns why it can't, or an empty string.
     FString Rig(const FVector& Point, const FVector& Normal);
+    // Test scripts: set up on its outriggers at Ground (cm), facing YawDeg, its boom at BoomDeg, the ball on CableM.
+    FString PlaceRigged(const FVector& Ground, double YawDeg, double BoomDeg, double CableM);
     bool IsPresent() const { return Core != nullptr; }
     void Remove();
     FVector Target() const { return TargetPoint; }  // where it was last rigged to strike (cm)
