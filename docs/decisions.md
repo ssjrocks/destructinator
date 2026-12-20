@@ -2,6 +2,27 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-20: a drivable truck crane; steel folds; the ball strikes slabs
+
+- **The crane is a truck crane the player drives, simulated in Jolt** (asked for by the user: "a portable
+  driveable crane with its own physics"). This replaces "the crane is brought in, not driven" below. It is rigid
+  bodies in the debris world: a carrier on Jolt's wheeled-vehicle controller with its outriggers in its own shape,
+  and the upper works and boom on motor-driven hinges. Not the node-beam vehicle solver planned for M4: a crane's
+  carrier, upper works and boom are stiff enough to be rigid bodies for what matters here (driving, setting up,
+  slewing, tipping); its boom bending and its crash deformation come with M4.
+- **The ball stays a DestructCore Striker, not a Jolt body**, for the reason below (its contact is too stiff for
+  120 Hz). The crane takes the cable's impulse back at the boom's tip, the boom carrying the ball's mass so the late
+  feedback doesn't pump the swing (docs/crane.md). The swing damping estimate (30 s) is gone: only air slows it,
+  measured to halve a swing in about 880 s, which is what a rigid boom and cable give. A real one loses a little
+  more to the boom and rigging flexing; that comes with a flexible boom.
+- **A steel member past its mechanism load folds and stays**, rather than coming out whole. The fold's end hinges
+  form in the member beside its connections (capacity design), so they don't count against the connections'
+  rotation capacity; the member tears at the kink past 0.4 rad, an estimate for a compact steel section bent
+  double. Concrete, masonry and timber still break out whole: they don't fold.
+- **A floor slab is struck as one plate-bending mass-spring with a punching-shear and yield-line limit**, not as
+  a grid of members: the slabs are single panels (no grillage yet, M1), and one degree of freedom under the ball
+  gives the right first-order answer (it holds a ball set down, breaks under one dropped from 3 m).
+
 ## 2026-12-20: the wrecking ball is stepped with the frame, its blows judged locally
 
 - **The ball steps inside the frame's own steps while it may touch a building**, rather than as a Jolt body or a

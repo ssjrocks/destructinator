@@ -905,3 +905,212 @@ TEST(a_wrecking_ball_swung_into_the_walkup_knocks_out_a_pier) {
     CHECK(finite());
     CHECK(fastest > 7.5);
 }
+
+TEST(a_ball_let_go_falls_free_and_the_brake_stops_it) {
+    // Hanging still on 5 m of cable, the drum's brake let off: it falls at g, paying out cable. Braked at three
+    // times its weight after 1 s, it slows at 2 g and stops v^2 / 4g further down.
+    const double g = 9.81;
+    Striker s;
+    s.anchor = Vector3d(0, 0, 40);
+    s.cable = 5.0;
+    s.x = Vector3d(0, 0, 35);
+    s.maxTension = 0.0;
+    const double dt = 1e-3;
+    for (int k = 0; k < 1000; ++k) s.move(dt, {0, 0, -g});
+    const double vFree = -s.v.z(), dropped = 35 - s.x.z(), cableFree = s.cable;
+    s.maxTension = 3 * s.mass * g;
+    s.cableImpulse.setZero();
+    const double zBrake = s.x.z();
+    for (int k = 0; k < 3000 && s.v.z() < -1e-6; ++k) s.move(dt, {0, 0, -g});
+    const double stop = zBrake - s.x.z(), expect = vFree * vFree / (4 * g);
+    std::printf("    free: %.2f m/s after 1 s (g t %.2f), %.2f m down, cable %.2f m; braked: stops in %.2f m (v^2/4g %.2f)\n",
+                vFree, g, dropped, cableFree, stop, expect);
+    CHECK_NEAR(vFree, g, 0.01 * g);
+    CHECK_NEAR(dropped, 0.5 * g, 0.02 * g);
+    CHECK_NEAR(cableFree, 5 + 0.5 * g, 0.02 * g);
+    CHECK_NEAR(stop, expect, 0.03 * expect);
+}
+
+TEST(the_winch_reels_the_ball_in_only_while_it_can_pull_it) {
+    const double g = 9.81;
+    Striker s;
+    s.anchor = Vector3d(0, 0, 30);
+    s.cable = 10.0;
+    s.x = Vector3d(0, 0, 20);
+    s.cableRate = -1.0;
+    s.reelPull = 2 * s.mass * g;
+    const double dt = 1e-3;
+    Striker w = s;
+    for (int k = 0; k < 3000; ++k) s.move(dt, {0, 0, -g});
+    // Pulling twice its weight it speeds the line up at g, to 1 m/s in 1/g s, then carries its weight.
+    const double rose = s.x.z() - 20, tension = s.tension, expect = 3.0 - 1.0 / (2 * g);
+    w.reelPull = 0.5 * w.mass * g;  // a winch too weak to lift it: the drum holds
+    for (int k = 0; k < 1000; ++k) w.move(dt, {0, 0, -g});
+    std::printf("    reeled 3 s at 1 m/s: rose %.3f m (expected %.3f), tension %.0f N (weight %.0f); a weak winch: "
+                "moved %.4f m\n", rose, expect, tension, s.mass * g, w.x.z() - 20);
+    CHECK_NEAR(rose, expect, 0.01);
+    CHECK_NEAR(tension, s.mass * g, 0.02 * s.mass * g);
+    CHECK(std::abs(w.x.z() - 20) < 1e-3);
+}
+
+TEST(the_cable_impulse_is_what_moves_the_ball_beyond_gravity) {
+    // The boom's tip swept sideways at 2 m/s for 3 s with the ball hanging: the ball follows, and the impulse the
+    // cable put on it is its momentum change less gravity's (the tip gets the opposite).
+    const double g = 9.81;
+    Striker s;
+    s.anchor = Vector3d(0, 0, 30);
+    s.cable = 12.0;
+    s.x = Vector3d(0, 0, 18);
+    s.anchorV = Vector3d(2, 0, 0);
+    const Vector3d p0 = s.mass * s.v;
+    const double dt = 1e-3, T = 3.0;
+    for (int k = 0; k < int(T / dt); ++k) s.move(dt, {0, 0, -g});
+    const Vector3d expect = s.mass * s.v - p0 - s.mass * Vector3d(0, 0, -g) * T;
+    std::printf("    cable impulse (%.0f, %.0f, %.0f) N s, momentum less gravity (%.0f, %.0f, %.0f); ball at x %.2f m\n",
+                s.cableImpulse.x(), s.cableImpulse.y(), s.cableImpulse.z(), expect.x(), expect.y(), expect.z(), s.x.x());
+    CHECK((s.cableImpulse - expect).norm() < 1e-6 * expect.norm() + 1e-3);
+    CHECK(s.x.x() > 3.0);  // it came along
+}
+
+TEST(a_wrecking_ball_folds_a_steel_column_which_stays_attached) {
+    // A 300 mm steel box column (12 mm walls), 4 m, struck at mid-height at 6 m/s. Past its mechanism load (2 Mp L /
+    // (a b) = 2 Mp here) it folds instead of breaking out: the kink goes in about as far as the ball's energy,
+    // less what the column stored elastically up to that load and the crushing, lets it, at that load. It stays in
+    // the frame: the fold's hinges are in the column, and only the kink can tear it (at 0.4 rad).
+    const Material st = makeSteel();
+    Post p = post(st, makeSteelBox(st, 0.3, 0.012));
+    DynamicFrame f(p.m);
+    const Striker s = strikePost(f, 0.15, 6.0);
+    const auto events = f.takeEvents();
+    const double mech = 2 * p.s.Mz * 4 / (2.0 * 2.0);
+    const double I = p.s.Iz, k = 192 * st.E * I / 64.0;
+    const double energy = 0.5 * 2700 * 36 - mech * mech / (2 * k) - 0.5 * 2700 * s.v.squaredNorm();
+    const double depth = energy / mech;
+    std::printf("    mechanism %.2f MN, peak %.2f MN; fold %.1f mm (energy / load %.1f mm), ball back at %.2f m/s\n",
+                mech / 1e6, s.peakForce / 1e6, 1e3 * f.member(0).foldDepth, 1e3 * depth, s.v.x());
+    CHECK(f.member(0).folded);
+    CHECK(!f.member(0).failed);
+    CHECK(!f.member(0).released[0] && !f.member(0).released[1]);
+    CHECK(!events.empty() && events.front().kind == DynamicEvent::Kind::Folded);
+    CHECK_NEAR(s.peakForce, mech, 0.1 * mech);
+    CHECK_NEAR(f.member(0).foldDepth, depth, 0.25 * depth);
+    Vector3d kink;
+    CHECK(f.memberKink(0, kink) && kink.x() > 0.5 * depth);  // pushed the way the ball went
+}
+
+TEST(a_folded_column_gives_way_at_its_mechanism_load_from_any_side) {
+    // The column above, struck harder (11 m/s): the fold goes in about three times as far, turning its ends 0.08 rad
+    // (past the 0.05 its connections take, but those hinges are in the column), and it stays. A folded member is a
+    // mechanism, so it never holds the ball with more than its mechanism's load: never the crushing strength of
+    // solid steel. Then the same column, folded by a first blow from -x, struck again from -y: it folds that way
+    // too, at its load that way.
+    const Material st = makeSteel();
+    {
+        Post p = post(st, makeSteelBox(st, 0.3, 0.012));
+        DynamicFrame f(p.m);
+        const Striker s = strikePost(f, 0.15, 11.0);
+        const double mech = 2 * p.s.Mz * 4 / (2.0 * 2.0);
+        std::printf("    at 11 m/s: peak %.2f MN (mechanism %.2f), fold %.0f mm, ends let go %d %d, failed %d\n",
+                    s.peakForce / 1e6, mech / 1e6, 1e3 * f.member(0).foldDepth, int(f.member(0).released[0]),
+                    int(f.member(0).released[1]), int(f.member(0).failed));
+        CHECK(f.member(0).folded && !f.member(0).failed);
+        CHECK(!f.member(0).released[0] && !f.member(0).released[1]);
+        CHECK(s.peakForce < 1.15 * mech);
+    }
+    Post p = post(st, makeSteelBox(st, 0.3, 0.012));
+    DynamicFrame f(p.m);
+    strikePost(f, 0.15, 6.0);
+    const double first = f.member(0).foldDepth;
+    // From -y now, at the same height, the ball's centre in line with the kink.
+    Vector3d kink;
+    f.memberKink(0, kink);
+    Striker s;
+    s.x = Vector3d(kink.x(), -(0.15 + s.radius + 0.05), 2);
+    s.v = Vector3d(0, 6.0, 0);
+    for (int k = 0; k < 120; ++k) {
+        f.advance(1.0 / 60, s);
+        if (!s.carried) s.move(1.0 / 60, f.model().gravity);
+        if (s.v.y() < 0 && s.x.y() < -(0.15 + s.radius + 0.02)) break;
+        if (s.x.y() > 2) break;
+    }
+    const double mech = 2 * p.s.Mz * 4 / (2.0 * 2.0);
+    Vector3d after;
+    const bool still = f.memberKink(0, after);
+    std::printf("    folded %.0f mm from -x, then struck from -y: peak %.2f MN (mechanism %.2f), kink now (%.0f, %.0f) mm\n",
+                1e3 * first, s.peakForce / 1e6, mech / 1e6, 1e3 * after.x(), 1e3 * after.y());
+    CHECK(s.peakForce < 1.15 * mech);
+    CHECK(!still || after.y() > 0.02);  // it gave way to +y (or tore off)
+}
+
+namespace {
+
+// One 4 x 4 m bay of a concrete floor 3 m up: four columns, four edge beams, a 150 mm slab (fc 30 MPa) on them.
+struct SlabBay {
+    Model m;
+};
+
+SlabBay slabBay() {
+    SlabBay b;
+    const Material c = makeConcrete(30e6);
+    const auto mi = b.m.addMaterial(c);
+    const auto col = b.m.addSection(makeConcreteRect(c, 0.4, 0.4, 0.02, 0.04));
+    const auto bm = b.m.addSection(makeConcreteRect(c, 0.5, 0.3, 0.015, 0.04));
+    std::uint32_t top[4];
+    const double xy[4][2] = {{0, 0}, {4, 0}, {4, 4}, {0, 4}};
+    for (int k = 0; k < 4; ++k) {
+        const auto g = b.m.addNode({xy[k][0], xy[k][1], 0}, kFixAll);
+        top[k] = b.m.addNode({xy[k][0], xy[k][1], 3});
+        b.m.addMember(g, top[k], col, mi, MemberRole::Column, Vector3d::UnitX());
+    }
+    for (int k = 0; k < 4; ++k) b.m.addMember(top[k], top[(k + 1) % 4], bm, mi, MemberRole::Beam);
+    b.m.panels.push_back({top[0], top[1], top[2], top[3]});
+    b.m.panelThickness = 0.15;
+    b.m.panelStrength = 30e6;
+    b.m.panelLift = 0.25 + 0.075;  // on top of the 500 mm beams
+    return b;
+}
+
+}  // namespace
+
+TEST(a_ball_rests_on_a_concrete_slab_and_breaks_it_when_dropped) {
+    // Set down on the slab, its 26 kN is well under what breaks it: the fan of yield lines a point load breaks a
+    // slab with, 2 pi m, with m from the minimum reinforcement (0.18 %): 77 kN. Dropped from 3 m it breaks it: it
+    // takes the quarter of the panel under it along (the two at m v / (m + mq), the rest lost to crushing) and they
+    // go on together against the fan's load till the slab has bent half its thickness more, and breaks.
+    const SlabBay b = slabBay();
+    const double top = 3 + b.m.panelLift + 0.075;
+    const double m = 0.0018 * 0.15 * 420e6 * 0.9 * 0.12, cap = 2 * kPi * m;
+    {
+        DynamicFrame f(b.m);
+        f.advance(0.5);
+        Striker s;
+        s.x = Vector3d(2, 2, top + s.radius + 0.01);
+        for (int k = 0; k < 120; ++k) {
+            f.advance(1.0 / 60, s);
+            if (!s.carried) s.move(1.0 / 60, f.model().gravity);
+        }
+        std::printf("    set down: on the slab at %.3f m (top %.3f), %s, peak %.1f kN (breaks at %.1f kN)\n",
+                    s.x.z() - s.radius, top, f.panelActive(0) ? "slab whole" : "SLAB BROKEN", s.peakForce / 1e3, cap / 1e3);
+        CHECK(f.panelActive(0));
+        CHECK(std::abs(s.x.z() - s.radius - top) < 0.02);
+    }
+    {
+        DynamicFrame f(b.m);
+        f.advance(0.5);
+        Striker s;
+        s.x = Vector3d(2, 2, top + s.radius + 3.0);
+        const double vHit = std::sqrt(2 * 9.81 * 3.0), mq = 0.25 * 16 * 0.15 * 2400;
+        for (int k = 0; k < 120 && f.panelActive(0); ++k) {
+            f.advance(1.0 / 120, s);
+            if (!s.carried) s.move(1.0 / 120, f.model().gravity);
+        }
+        const double together = 2700 * vHit / (2700 + mq);
+        const double expect = std::sqrt(together * together - 2 * cap * 0.075 / (2700 + mq));
+        std::printf("    dropped 3 m: hits at %.2f m/s, %s, peak %.1f kN, ball on at %.2f m/s (expected %.2f)\n", vHit,
+                    f.panelActive(0) ? "SLAB WHOLE" : "slab broken", s.peakForce / 1e3, -s.v.z(), expect);
+        CHECK(!f.panelActive(0));
+        CHECK(s.broken == 1);
+        CHECK_NEAR(s.peakForce, cap, 0.1 * cap);
+        CHECK_NEAR(-s.v.z(), expect, 0.1 * expect);
+    }
+}

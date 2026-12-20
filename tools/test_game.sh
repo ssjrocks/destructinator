@@ -8,7 +8,8 @@
 # that the brick walk-up arches over a cut pier, and after a long cut in a party wall loses the floors on that
 # side, keeps the rest of its walls, throws nothing far and comes to rest; then tools/scripts/wreckingball.txt, that
 # the crane's ball swung into the walk-up's front wall knocks out one pier with one blow, the wall above arches
-# over the gap, and it comes to rest.
+# over the gap, and it comes to rest; then tools/scripts/crane.txt, that the truck crane drives, brakes, sets its
+# outriggers, slews, luffs, reels the ball in and lets it fall free, then folds a steel column of the 10-storey tower.
 # Exit 0 if every check passes. Log: build/logs/game.log. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -84,13 +85,37 @@ errors
 expect "wrecking-ball script ran to the end"   'DcScript: quit'
 # "crane: ball V m/s (fastest F), A deg out on L m of cable, STATE; hardest blow P MN, B blows, K broken", in order:
 # let go, 3 s later (the blow), 8 s later, at rest.
-crane=$(grep -oE 'DcScript: crane: ball .*broken' "$log" |
+crane=$(grep -E 'DcScript: crane: crane ' "$log" | grep -oE 'ball .*broken' |
         sed -E 's/.*fastest ([0-9.na-]+)\), ([0-9.na-]+) deg.*blow ([0-9.na-]+) MN, ([0-9]+) blows, ([0-9]+) broken/\1 \2 \3 \4 \5/')
 w3b=$(grep -oE 'building 3: .*highest [0-9.na-]+ m.*' "$log" | tail -1)
 check2 "the crane is brought in and hauls the ball back" "$(echo "$crane" | head -1 | awk '{print ($2 >= 35 && $2 <= 50)}')" "$(echo "$crane" | head -1)"
-check2 "the ball swings in at 6-9 m/s"          "$(echo "$crane" | sed -n 2p | awk '{print ($1 >= 6 && $1 <= 9)}')" "$(echo "$crane" | sed -n 2p)"
+# Let go about 40-45 degrees out on 15.4 m of cable, it swings in at sqrt(2 g L (1 - cos a)), 8.3-9.3 m/s.
+check2 "the ball swings in at 7.5-10 m/s"        "$(echo "$crane" | sed -n 2p | awk '{print ($1 >= 7.5 && $1 <= 10)}')" "$(echo "$crane" | sed -n 2p)"
 check2 "one blow of 50-150 kN knocks the pier out" "$(echo "$crane" | sed -n 2p | awk '{print ($3 >= 0.05 && $3 <= 0.15 && $5 == 1)}')" "$(echo "$crane" | sed -n 2p)"
 check2 "the wall arches over the gap"           "$(echo "$w3b" | awk '{for (i = 1; i < NF; ++i) if ($i == "highest") print ($(i + 1) >= 16.4)}')" "$w3b"
 check2 "the walk-up comes to rest"              "$(echo "$w3b" | grep -q 'at rest' && echo 1 || echo 0)" "$w3b"
+errors
+
+"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/crane.txt" || { echo "test_game: the crane run failed" >&2; exit 1; }
+expect "crane script ran to the end"            'DcScript: quit'
+# craneinfo lines, in order: delivered, after 8 s of half throttle, braked, outriggers set, slewed and luffed,
+# reeled in, let fall. Fields: speed km/h (0 on outriggers), boom deg, slewed deg, tilt deg, cable m, 1 if on outriggers.
+ci=$(grep -A1 'DcScript: craneinfo' "$log" | grep -E 'DcScript: crane: crane ' |
+     sed -E 's/crane: crane on outriggers/crane: crane 0 km\/h, gear 0 out/; s/crane: crane outriggers [a-z ]+,/crane: crane 0 km\/h, gear 0 moving,/' |
+     sed -E 's/.*crane: crane ([0-9.]+) km\/h, gear [0-9]+( out)?[a-z ]*, boom ([0-9.-]+) deg, slewed ([0-9.-]+) deg, tilt ([0-9.-]+) deg.* on ([0-9.]+) m of cable.*/\1 \3 \4 \5 \6 \2/' |
+     awk '{print $1, $2, $3, $4, $5, ($6 == "out")}')
+row() { echo "$ci" | sed -n "$1p"; }
+check2 "the crane is delivered standing level"   "$(row 1 | awk '{print ($4 <= 2)}')" "$(row 1)"
+check2 "it drives off: 10-30 km/h after 8 s"     "$(row 2 | awk '{print ($1 >= 10 && $1 <= 30)}')" "$(row 2)"
+check2 "the brakes stop it"                      "$(row 3 | awk '{print ($1 == 0)}')" "$(row 3)"
+check2 "the outriggers lift it level"            "$(row 4 | awk '{print ($6 == 1 && $4 <= 0.5)}')" "$(row 4)"
+check2 "it slews 30-60 deg and luffs the boom up" "$(echo "$(row 4) $(row 5)" | awk '{print ($9 >= 30 && $9 <= 60 && $8 >= $2 + 10)}')" "$(row 5)"
+check2 "the hoist reels the ball in 2-3.5 m"     "$(echo "$(row 5) $(row 6)" | awk '{d = $5 - $11; print (d >= 2 && d <= 3.5)}')" "$(row 6)"
+check2 "let go 1 s, it falls and the brake holds" "$(echo "$(row 6) $(row 7)" | awk '{d = $11 - $5; print (d >= 4 && d <= 15)}')" "$(row 7)"
+steel=$(grep -A1 'DcScript: craneinfo' "$log" | grep -E 'DcScript: crane: crane ' | tail -1 | grep -oE 'blow [0-9.]+ MN, [0-9]+ blows, [0-9]+ broken')
+fold=$(grep -oE 'member [0-9]+ folded by the wrecking ball, [0-9]+ mm' "$log" | head -1)
+w0=$(grep -oE 'building 0: .*highest [0-9.na-]+ m(, [0-9]+ folded \(deepest [0-9]+ mm\))?' "$log" | tail -1)
+check2 "the ball folds a steel column (0.3-2 MN)" "$(echo "$steel" | awk '{print ($2 >= 0.3 && $2 <= 2 && $6 >= 1)}' | head -1)" "$steel; ${fold:-no fold}"
+check2 "the folded column stays in the frame"    "$([ -n "$fold" ] && echo "$w0" | grep -qE 'highest 40\.[0-9] m, 1 folded' && echo 1 || echo 0)" "$w0"
 errors
 exit $fail

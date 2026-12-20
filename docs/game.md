@@ -49,11 +49,27 @@ concrete, and steel that turns to bare metal as a tool cuts into it.
 | Space | jump |
 | F | free camera (fly, no collision); E / Q up and down |
 | 1-8, mouse wheel | pick a tool |
-| Left mouse | use the tool on what the crosshair is on (C4: place a block; wrecking ball: hold to haul the ball back, let go to swing) |
+| Left mouse | use the tool on what the crosshair is on (C4: place a block; wrecking ball: on the ground, bring the crane there; on a wall or column, bring it in rigged there; then hold to haul the ball back, let go to swing) |
 | Right mouse | detonate the placed C4; send the crane away |
+| G | get into the crane's cab (within 8 m of it) or out of it |
 | I or Tab | inspect: the member's role, section, grade, axial force, moment, utilisation, damage; members coloured by utilisation (blue -> green -> yellow -> red, magenta buckled or released) |
 | `,` / `.` / `/` | slower / faster / real time (0.01x to 4x) |
 | P | freeze all structures |
+
+In the crane's cab:
+
+| Key | Action |
+|---|---|
+| W / S | throttle forward / reverse (the brakes when moving the other way) |
+| A / D | steer |
+| Space | hand brake |
+| O | outriggers out and down, or up and in (only standing still; it won't drive on them) |
+| Q / E | slew the upper works left / right |
+| R / F | boom up / down |
+| Left Shift / Left Ctrl | hoist the ball up / pay out cable |
+| Left mouse | drag line: hold to haul the ball back toward the crane, let go to swing it |
+| Right mouse | let the hoist's brake off: the ball falls free while it is held |
+| mouse | look round the crane (the view turns about it, 25 m off) |
 
 ## Tools
 
@@ -75,16 +91,30 @@ Checked by effect in `tools/scripts/tools.txt` on a 300 x 300 x 10 mm box column
 makes no impression; 3 s of grinding takes 0.8 % of the section; 5 s more with the lance takes it to 13.8 %;
 five C4 blocks (2.85 kg, 2.3 kg needed) cut it, and the frame redistributes and comes to rest in 18 s.
 
-**Wrecking ball** (tool 8, `DestructCrane`): aimed at a wall or column within 150 m and pressed, a crawler
-crane (36 m boom) is brought in so its 2.7 t, 0.9 m ball hangs 0.3 m off the face on about 15 m of cable. Holding
-the button hauls the ball back with the drag line (2 m/s, up to 40 degrees); letting go swings it into the
-face at up to about 9 m/s. Its contact with the structure is the core's crushing law and its local break check
-(docs/structure-solver.md, "Wrecking ball"). It pushes debris aside; debris doesn't push it. A swing dies down
-with an estimated 30 s damping time (boom and cable flexing, air). The crane is brought in at once and isn't
-simulated itself: it doesn't tip, can't be hit, and can't slew the ball sideways or drop it from height.
-Checked in `tools/scripts/wreckingball.txt` (in `tools/test_game.sh`): hauled to 43 degrees and let go, the ball
-reaches 8.7 m/s and knocks out the walk-up's front pier with one blow of 70 kN; the wall above arches over the
-gap, and the building comes to rest while the ball still swings in the gap it made.
+**Wrecking ball** (tool 8, `ADestructCrane`): a 50 t truck crane with a 30 m boom and a 2.7 t, 0.9 m ball on its
+hoist, simulated as rigid bodies in Jolt (docs/crane.md). Pressed on open ground within 150 m, it is brought
+there on its wheels; pressed on a wall or column, it is brought in set up on its outriggers so the ball hangs
+0.3 m off the face on about 15 m of cable. Holding the button then hauls the ball back with the drag line (2 m/s,
+up to 40 degrees); letting go swings it into the face at about 9 m/s. G gets into the cab to drive it, set the
+outriggers, slew, luff, hoist and drop the ball (keys above). The ball's contact with the structure is the core's
+crushing law and its local checks (docs/structure-solver.md, "Wrecking ball"): concrete and brick are crushed and
+broken out, steel folds where it is struck and stays in the frame, floor slabs bend and break. Its pull on the
+cable goes back to the boom's tip, so a hard swing rocks the crane, and an overloaded one tips it. It pushes
+debris aside; debris doesn't push it. Only air slows a swing (the boom and cable don't flex): the operator stops
+one by slewing and luffing against it.
+Checked in `tools/scripts/wreckingball.txt` (in `tools/test_game.sh`): hauled to about 44 degrees and let go,
+the ball reaches 9.1 m/s (sqrt(2 g L (1 - cos a)) = 9.2) and knocks out the walk-up's front pier with one blow of
+80 kN; the wall above arches over the gap, and the building comes to rest while the ball still swings in the gap
+it made. `tools/scripts/crane.txt` drives and works the crane: delivered on open ground it
+stands level (1 degree on its suspension); driven 8 s at half throttle it reaches 18 km/h in third gear, and the
+brakes stop it; the outriggers lift it level (0.0 degrees); it slews 46 degrees and luffs the boom from 34 to 55;
+the hoist reels the ball in 2.8 m in 3 s; with the brake let off for 1 s, 7.5 m of cable runs out (the ball,
+still swinging at 10 m/s from the slew, flies outward as it falls), and the brake stops it within 3.6 m more. Rigged at a ground-storey
+corner column of the 10-storey steel tower, the ball swings in at 8.2 m/s and the column folds under a 0.87 MN
+blow and stays in the frame; the tower stands and comes to rest. How deep the fold ends depends on where the blow
+leaves it: in that run about 100 mm from the ball, then the corner's own load pushes the kink on to 340 mm (it
+snaps through to where the column has shed enough load), while the same swing in a fresh run (the crane not
+driven first) stops at 116 mm and holds.
 
 Not yet: blast pressure (C4 cuts but doesn't push anything), sparks, dust and sound.
 
@@ -101,7 +131,7 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/test_block.txt              # scr
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # every tool, by effect
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
-tools/test_game.sh [--packaged]                                            # headless: tools, debris, concrete and walk-up collapses, wrecking ball; pass/fail
+tools/test_game.sh [--packaged]                                            # headless: tools, debris, concrete and walk-up collapses, wrecking ball, crane; pass/fail
 tools/video.sh tools/scripts/collapse_video_face.txt build/videos/collapse.mp4  # a 12 s collapse as an MP4
 ```
 

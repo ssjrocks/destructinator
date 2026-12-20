@@ -254,6 +254,26 @@ near it, and wakes on the first touch.
   share one force.
 - The contact is never stiffer than the explicit step allows for the lighter side (the ball or the node taking
   most of the force); light members are struck more softly than their material says.
+- **A steel member folds instead of coming out whole.** When a blow would take a steel member (longer than 1 m)
+  past its mechanism load, and the shear check at its ends holds, it yields at the mechanism load and folds at
+  the point struck: a kink of the depth the ball's work over that load gives, which the member keeps. It stays
+  attached, shorter along its chord by the fold, and its ends turn by the fold's angle. Axial compression then
+  pushes the kink on (it sits where N d (1/a + 1/b) meets the mechanism load), so a folded column can go on
+  folding under its storeys; past 0.4 rad of hinge rotation it tears at the kink and the two halves come away.
+  Its end hinges are in the member beside its connections (capacity design), so the fold doesn't count against
+  the connections' rotation capacity. Struck again from another side, it folds that way too.
+- **Floor slabs are struck too.** A slab panel is a plate whose four corners are frame nodes. Struck on its face,
+  it bends as one mass-spring (a quarter of its mass, the stiffness of a clamped plate under a central load,
+  D / (0.0116 L^2)), with the ball's crushing law in series. It yields at the load its bottom steel can carry
+  in a fan of yield lines (2 pi m_p, 0.18 % steel at 420 MPa for concrete) and breaks when the load reaches its
+  punching shear (the shear stress over 2 pi (a + d/2) d) or it has sagged half its thickness; then it shares
+  its momentum with the ball and the frame drops it (it falls as debris). The corners get the force by their
+  bilinear weights. An edge-on hit is a member-like crush of the slab's edge.
+- **The cable is a winch with a brake.** It doesn't stretch. The winch reels in or pays out at its line speed,
+  never pulling more than its rated pull (it stalls on a ball it can't lift); the brake holds up to its rating
+  and slips beyond it, paying out cable. Let off, the ball falls free, the drum's own drag only. The anchor (the
+  boom's tip) moves with the crane while the ball is stepped, and the impulse the cable gave the ball over the
+  frame's steps is handed back, for the crane to take at its tip.
 
 Checked (`core/tests/DynamicTests.cpp`):
 
@@ -265,10 +285,17 @@ Checked (`core/tests/DynamicTests.cpp`):
 | brick pier (1.5 x 0.3 x 3 m, 300 kN) at 6 m/s | rocks over at 105 kN, ball on at 3.06 m/s | 105 kN, 3.05 m/s |
 | a loose steel beam struck off centre | momentum kept | 2700.0 of 2700.0 N s |
 | the game's walk-up, hauled back 40 degrees on 15 m | hangs clear; knocks the pier out | 0 blows hanging; 8.2 m/s, 73 kN, pier out |
+| brake let off for 1 s, then on (it holds 3 g) | 9.81 m/s, 4.9 m of cable paid out; stops in v^2 / 4g = 2.45 m | 9.81 m/s; 2.46 m |
+| the winch reeling in 1 m/s for 3 s, rated 2 g | rises 3 - 1 / (2 g) = 2.949 m, tension the weight after | 2.950 m, tension = weight; a 0.5 g winch lifts nothing |
+| the tip swept sideways at 2 m/s for 3 s | the cable's impulse is the ball's momentum change less gravity's | equal |
+| ball at 6 m/s into the middle of a 4 m, 300 mm steel box column (12 mm walls) | folds at its mechanism load, 2 Mp = 1.03 MN, 41.8 mm deep (energy / load), stays | 1.03 MN, 46.9 mm, attached |
+| the same at 11 m/s | folds at the same load, about 160 mm deep (ends turned 0.08 rad), stays | 1.03 MN, 158 mm, attached |
+| folded from -x, then struck again from -y at 6 m/s | folds that way too, at its load that way (1.03 MN) | 1.01 MN, the kink now 47 mm in x and 47 mm in y |
+| ball set down on a 150 mm concrete slab (4 x 4 m bay, fc 30 MPa) | it holds: 26 kN against the fan load of 77 kN | holds, 5 mm down (setting it down jolts the slab to the fan load, which yields it a little) |
+| ball dropped 3 m onto the slab | it breaks; the ball goes on at 4.72 m/s (momentum shared, then the fan load over t/2) | breaks, 4.54 m/s |
 
-Not modelled: floor panels (the ball strikes members only, and passes through a slab between them), a member bent
-locally under the ball (a steel member past its mechanism load is taken out whole; it should fold and stay
-attached), and cracking beyond the crater (the section loses only what is crushed).
+Not modelled: cracking beyond the crater (the section loses only what is crushed); a slab cracking partly (it holds
+or breaks whole); folding of concrete or timber members (they break out whole, which is what they do).
 
 ### Threads
 
@@ -292,8 +319,6 @@ next to rendering and Chaos, so the game figures will be lower. That is to be me
   doesn't. In real buildings a composite concrete floor acts as a membrane and ties the frame together, and
   it's often why a steel building survives losing an interior column. Without it the interior-cut results
   above are on the pessimistic side. Next: slab grillage members with membrane action.
-- A wrecking ball strikes members but not floor panels, and breaks a steel member out whole instead of folding it
-  (section "Wrecking ball" above).
 - Members don't collide with each other, only nodes with slabs and the ground: a falling beam passes
   through a column, and debris lands on the nodes it hits, not along its whole length.
 - Columns are single elements per storey, so they can't buckle geometrically: buckling is a capacity check,

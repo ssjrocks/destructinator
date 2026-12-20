@@ -1,25 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 //
-// A crawler crane with a wrecking ball (tool 8). Aimed at a wall or column, the crane is brought in so the ball
-// hangs just clear of the face where the crosshair is; holding the use button hauls the ball back toward the crane
-// with the drag line, and letting go lets it swing into the building.
+// The wrecking-ball crane (tool 8): DestructCore's truck crane (dc::physics::Crane, rigid bodies in the debris world)
+// with the wrecking ball on its hoist cable. Tool 8 on the ground brings it there on its wheels; on a wall or column
+// it brings it in set up on its outriggers, the ball hanging just off the face, ready for the drag line. G near the
+// cab gets in to drive and work it (DestructCharacter has the keys).
 //
-// The ball is DestructCore's Striker (docs/structure-solver.md, "Wrecking ball"): a 2.7 t steel ball, 0.9 m
-// across, on a cable that doesn't stretch. A building steps it with its frame whenever it may touch it
-// (ADestructBuilding::Tick, so contact is as stable as the frame itself); this actor steps it the rest of the
-// time. It pushes debris aside like the player's capsule; debris doesn't push it back.
-//
-// Not modelled: the crane itself (it doesn't tip, sway or get hit), slewing the boom to swing the ball sideways,
-// and dropping the ball from height.
+// The ball is DestructCore's Striker (docs/structure-solver.md, "Wrecking ball"): a 2.7 t steel ball, 0.9 m across,
+// on a cable that doesn't stretch, paid out and reeled in by the hoist winch, its brake let off for a free fall. A
+// building steps it with its frame whenever it may touch it (ADestructBuilding::Tick, so contact is as stable as
+// the frame itself); this actor steps it the rest of the time. The cable's pull goes to the boom's tip and the drag
+// line's to the fairlead on the upper works (Crane.h says how the two are coupled), so the ball rocks, slews and can
+// tip the crane. It pushes debris aside; debris doesn't push it back.
 #pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Physics/Crane.h"
 #include "Structure/DynamicFrame.h"
+
+#include <memory>
 
 #include "DestructCrane.generated.h"
 
 class UStaticMeshComponent;
+namespace dc::physics {
+class DebrisWorld;
+}
 
 UCLASS()
 class DESTRUCTGAME_API ADestructCrane : public AActor {
@@ -28,56 +34,77 @@ class DESTRUCTGAME_API ADestructCrane : public AActor {
 public:
     ADestructCrane();
 
-    // The world's crane, or none; with bSpawn, spawned on first use (game worlds only).
+    // The world's crane actor, or none; with bSpawn, spawned on first use (game worlds only).
     static ADestructCrane* Get(UWorld* World, bool bSpawn = false);
 
-    // Brings the crane in so the ball hangs just off a face at Point (cm), whose outward normal is Normal. Returns
-    // why it can't, or an empty string.
+    // Brings the crane to stand on its wheels at Ground (cm), facing YawDeg, the ball hanging under the boom.
+    FString Deliver(const FVector& Ground, double YawDeg);
+    // Brings it in set up on its outriggers so the ball hangs just off a face at Point (cm), whose outward normal
+    // is Normal. Returns why it can't, or an empty string.
     FString Rig(const FVector& Point, const FVector& Normal);
-    bool IsRigged() const { return bRigged; }
-    // Where it was last rigged to strike (cm).
-    FVector Target() const { return TargetPoint; }
+    bool IsPresent() const { return Core != nullptr; }
+    void Remove();
+    FVector Target() const { return TargetPoint; }  // where it was last rigged to strike (cm)
+
+    // Working it. Drive: throttle and steering -1 to 1 (+ forward, + right), the hand brake. Slew and luff -1 to 1
+    // (+ right, + up). Hoist -1 to 1 (+ reels the ball up). Outriggers out and down, or up and in.
+    void SetDrive(float Throttle, float Steer, bool bHandBrake);
+    void SetSlew(float Rate);
+    void SetLuff(float Rate);
+    void SetHoist(float Rate);
+    void SetOutriggers(bool bOut);
+    bool OutriggersWanted() const { return Controls.outriggers; }
     // The drag line hauls the ball back toward the crane (up to kMaxHaul from hanging straight), and holds it there.
     void SetHauling(bool bOn);
     bool IsHauling() const { return bHauling; }
-    void Remove();
+    // The hoist's brake let off: the ball falls, paying out cable, until it is let go of (the brake holds 3 g).
+    void SetDropping(bool bOn) { bDropping = bOn && Core; }
 
-    // For a building stepping the ball with its frame: the ball in world metres and Unreal axes, whether some
-    // building has stepped it this frame already, and handing it back.
-    const dc::structure::Striker& Ball() const { return Striker; }
+    // Where to sit and to look from: the cab (cm), and the point the operator's camera turns about.
+    FVector Seat() const;
+    FVector OrbitCentre() const;
+    double DistanceTo(const FVector& Cm) const;  // from the carrier's centre, across the ground
+
+    // For a building stepping the ball with its frame: the ball in world metres and Unreal axes (its anchor at the
+    // boom's tip now), whether some building has stepped it this frame already, and handing it back.
+    const dc::structure::Striker& Ball();
     bool CarriedThisFrame() const { return CarriedFrame == GFrameCounter; }
     void TakeBall(const dc::structure::Striker& Moved);
+    const dc::physics::Crane* Physics() const { return Core.get(); }
 
-    // One line: the ball's speed and swing, and its hardest blow and what it has broken.
+    // One line: what the crane and the ball are doing, the hardest blow and what it has broken.
     FString Describe() const;
 
 protected:
     virtual void Tick(float DeltaSeconds) override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+    bool MakeCore(const FVector& Ground, double YawDeg, double BoomAngle, bool bRigged, FString& Why);
+    void PrepareBall();
     void UpdateHaul();
     void Draw();
+    void Show(bool bOn);
     static void Place(UStaticMeshComponent* C, const FVector& From, const FVector& To, double Thickness);
 
+    // The world lives as long as the crane in it: World before Core, so Core goes first.
+    TSharedPtr<dc::physics::DebrisWorld> World;
+    std::unique_ptr<dc::physics::Crane> Core;
+    dc::physics::CraneControls Controls;
     dc::structure::Striker Striker;  // world metres, Unreal axes
-    bool bRigged = false, bHauling = false;
-    uint64 CarriedFrame = 0;
-    FVector TargetPoint = FVector::ZeroVector;  // cm
-    FVector BasePoint = FVector::ZeroVector;    // cm, on the ground under the slewing ring
-    FVector Pivot = FVector::ZeroVector, Tip = FVector::ZeroVector, Fairlead = FVector::ZeroVector;  // cm
-    FVector Toward = FVector::ForwardVector;   // horizontal, from the crane to the target
-    double HangAngle = 0;                      // rad from vertical, now
-    double Fastest = 0;                        // m/s, the ball's top speed since it was last let go
+    bool bHauling = false, bDropping = false;
+    float Hoist = 0;
+    uint64 CarriedFrame = 0, PreparedFrame = 0;
+    FVector TargetPoint = FVector::ZeroVector;            // cm
+    Eigen::Vector3d HaulForce = Eigen::Vector3d::Zero();  // N, the drag line's on the ball this frame
+    double HangAngle = 0;                                 // rad from vertical, now
+    double Fastest = 0;                                   // m/s, the ball's top speed since it was last let go
     int32 DebrisSolid = INDEX_NONE;
 
     UPROPERTY()
     TObjectPtr<USceneComponent> Root;
     UPROPERTY()
-    TObjectPtr<UStaticMeshComponent> Body;
-    UPROPERTY()
-    TObjectPtr<UStaticMeshComponent> Counterweight;
-    UPROPERTY()
-    TObjectPtr<UStaticMeshComponent> Boom;
+    TArray<TObjectPtr<UStaticMeshComponent>> Parts;  // see the constructor for which is which
     UPROPERTY()
     TObjectPtr<UStaticMeshComponent> Cable;
     UPROPERTY()

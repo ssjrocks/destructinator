@@ -1,0 +1,50 @@
+# The truck crane on open ground west of the walk-up: delivered on its wheels, the player gets in, drives it 8 s,
+# brakes to a stop, sets the outriggers, slews and luffs the boom, reels the ball up, lets it fall free for 1 s
+# (the brake catches it) and gets out. Then it is rigged at a ground-storey corner column of the 10-storey steel
+# tower (building 0) and the ball hauled back and let go: the box column folds and stays in the frame.
+# craneinfo after each step; tools/test_game.sh checks the numbers.
+wait 1
+crane deliver -60 -40 180
+wait 2
+craneinfo
+cam -60 -46 2 0 90
+crane enter
+crane throttle 0.5
+wait 8
+craneinfo
+crane throttle 0
+crane handbrake 1
+wait 5
+craneinfo
+crane handbrake 0
+crane outriggers 1
+wait 14
+craneinfo
+crane slew 1
+wait 4
+crane slew 0
+crane luff 1
+wait 3
+crane luff 0
+wait 2
+craneinfo
+crane hoist 1
+wait 3
+crane hoist 0
+wait 1
+craneinfo
+crane drop 1
+wait 1
+crane drop 0
+wait 3
+craneinfo
+crane exit
+crane rig 0 0 0 0
+crane haul 1
+wait 8
+crane haul 0
+wait 3
+craneinfo
+wait 6
+debrisinfo
+quit

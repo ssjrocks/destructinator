@@ -134,6 +134,13 @@ private:
     TArray<int32> MemberFirst;     // first instance of each member
     TArray<uint8> MemberCount;     // its instance count (I: 3 plates, box and rectangle: 1, joists: one each)
     TArray<int32> InstanceMember;  // instance -> member
+    // A steel member folded by the wrecking ball is drawn in two pieces, bent at the fold: its second piece's
+    // instances, added at the end when it first folds (INDEX_NONE until then).
+    TArray<int32> FoldFirst;
+    int32 InstanceOf(int32 Member, int32 K) const {
+        return K < MemberCount[Member] ? MemberFirst[Member] + K : FoldFirst[Member] + K - MemberCount[Member];
+    }
+    int32 DrawnCount(int32 Member) const { return MemberCount[Member] * (FoldFirst[Member] == INDEX_NONE ? 1 : 2); }
     TArray<FVector3f> SyncedEnds;  // per member, both ends' positions at the last instance update
     TArray<uint8> MemberHidden;
     TArray<uint8> SlabShown;

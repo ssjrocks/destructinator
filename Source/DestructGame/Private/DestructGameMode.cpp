@@ -242,6 +242,53 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         PC->ConsoleCommand(FString::Join(TArrayView<const FString>(A).RightChop(1), TEXT(" ")));
     } else if (Cmd == TEXT("target") && Player) {
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: target: %s"), *Player->DescribeTarget());
+    } else if (Cmd == TEXT("crane") && A.Num() >= 2) {
+        // crane deliver X Y YAW (m, degrees) | crane rig B LEVEL COLUMN ROW (that column's outward face) | crane enter |
+        // crane exit | crane remove | crane throttle|steer|slew|luff|hoist|handbrake V (held, through the cab when the
+        // player is in it) | crane haul|drop|outriggers 0/1
+        ADestructCrane* Crane = ADestructCrane::Get(GetWorld(), true);
+        if (!Crane) return false;
+        const FString& Sub = A[1];
+        FString Why;
+        if (Sub == TEXT("deliver") && A.Num() == 5) {
+            Why = Crane->Deliver(FVector(F(2), F(3), 0.0) * 100.0, F(4));
+        } else if (Sub == TEXT("rig") && A.Num() == 6) {
+            const TArray<ADestructBuilding*> Bs = Buildings();
+            const int32 BI = FCString::Atoi(*A[2]);
+            if (!Bs.IsValidIndex(BI)) return false;
+            const int32 M = Bs[BI]->Column(FCString::Atoi(*A[3]), FCString::Atoi(*A[4]), FCString::Atoi(*A[5]));
+            if (M == INDEX_NONE) return false;
+            // The column's face toward the outside of the building, across the ground.
+            const FVector At = Bs[BI]->MemberCentre(M);
+            FVector Out = At - Bs[BI]->GetComponentsBoundingBox().GetCenter();
+            Out.Z = 0;
+            Out = FMath::Abs(Out.X) >= FMath::Abs(Out.Y) ? FVector(FMath::Sign(Out.X), 0, 0) : FVector(0, FMath::Sign(Out.Y), 0);
+            Why = Crane->Rig(At + Out * 20.0, Out);
+        } else if (Sub == TEXT("enter") && Player) {
+            if (!Player->EnterCrane()) Why = TEXT("no crane within 8 m");
+        } else if (Sub == TEXT("exit") && Player) {
+            Player->ExitCrane();
+        } else if (Sub == TEXT("remove")) {
+            Crane->Remove();
+        } else if (A.Num() == 3 && Player && Player->bInCrane && Player->HoldCraneControl(Sub, static_cast<float>(F(2)))) {
+        } else if (A.Num() == 3 && Sub == TEXT("throttle")) {
+            Crane->SetDrive(static_cast<float>(F(2)), 0, false);
+        } else if (A.Num() == 3 && Sub == TEXT("slew")) {
+            Crane->SetSlew(static_cast<float>(F(2)));
+        } else if (A.Num() == 3 && Sub == TEXT("luff")) {
+            Crane->SetLuff(static_cast<float>(F(2)));
+        } else if (A.Num() == 3 && Sub == TEXT("hoist")) {
+            Crane->SetHoist(static_cast<float>(F(2)));
+        } else if (A.Num() == 3 && Sub == TEXT("haul")) {
+            Crane->SetHauling(F(2) != 0);
+        } else if (A.Num() == 3 && Sub == TEXT("drop")) {
+            Crane->SetDropping(F(2) != 0);
+        } else if (A.Num() == 3 && Sub == TEXT("outriggers")) {
+            Crane->SetOutriggers(F(2) != 0);
+        } else {
+            return false;
+        }
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: crane: %s"), Why.IsEmpty() ? *Crane->Describe() : *Why);
     } else if (Cmd == TEXT("craneinfo")) {
         const ADestructCrane* Crane = ADestructCrane::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: crane: %s"), Crane ? *Crane->Describe() : TEXT("none"));

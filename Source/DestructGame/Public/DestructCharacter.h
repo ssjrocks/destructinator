@@ -45,6 +45,13 @@ public:
     void AltUse() { Alt(); }
     void LookAt(const FVector& World);
     FString DescribeTarget() const;  // what the crosshair is on, for logs
+    // In the crane's cab (G near it): the movement keys drive it and the rest work it (DestructHUD lists them).
+    bool bInCrane = false;
+    bool EnterCrane();
+    void ExitCrane();
+    // Test scripts: a crane control held at a value until set again (throttle, steer, slew, luff, hoist,
+    // handbrake), as if its keys were held. False for a name it doesn't know.
+    bool HoldCraneControl(const FString& Name, float Value);
 
 protected:
     virtual void Tick(float DeltaSeconds) override;
@@ -69,6 +76,14 @@ private:
     void ToggleFreeze();
     void ReportProblem();
     void OpenUpdatePage();
+    void AltStopped();
+    void JumpStarted();
+    void JumpStopped();
+    void Luff(const FInputActionValue& Value);
+    void HoistInput(const FInputActionValue& Value);
+    void ToggleOutriggers();
+    void ToggleCrane();
+    void WorkCrane();
 
     void UpdateTarget();
     void UseTool(float DeltaSeconds);
@@ -88,6 +103,17 @@ private:
 
     bool bUsing = false;
     float BlowTimer = 0.f;
+    // The crane's controls as held this frame: (value, frame it was last given), as Enhanced Input sends an axis
+    // every frame it is held and nothing when let go.
+    struct FHeld {
+        float Value = 0.f;
+        uint64 Frame = 0;
+        bool bHeld = false;  // by a test script, until set again
+        float Get() const { return bHeld || Frame + 1 >= GFrameCounter ? Value : 0.f; }
+        void Set(float V, bool bHold = false) { Value = V, Frame = GFrameCounter, bHeld = bHold; }
+    };
+    FHeld CraneThrottle, CraneSteer, CraneSlew, CraneLuff, CraneHoist;
+    bool bCraneHandBrake = false;
     FHitResult TargetHit;
 
     struct FCharge {

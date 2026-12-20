@@ -16,6 +16,16 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
 
+// The plastic rotation a steel member can take in a hinge of its own (a fold, not a connection) before its flange
+// tears: about 20 % strain at fracture over a hinge about as long as the section is deep.
+constexpr double kKinkRotation = 0.4;
+// Slabs without their own reinforcement data: the ACI 318 minimum (temperature and shrinkage), 0.18 % of the
+// section, at a yield strength of 420 MPa, for the fan of yield lines under a point load.
+constexpr double kSlabSteelRatio = 0.0018, kSlabSteelYield = 420e6;
+// Timber floor boards crush across the grain at about this (softwood, perpendicular to the grain).
+constexpr double kBoardCrush = 5e6;
+// Strikes on panels are kept with the members', their index marked with this bit.
+constexpr std::uint32_t kPanelHit = 0x80000000u;
 // Initial local frame of a member, columns = local x, y, z (same convention as the static solver).
 Eigen::Matrix3d initialFrame(const Model& model, const Member& m, double& L) {
     const Eigen::Vector3d d = model.nodes[m.n1].pos - model.nodes[m.n0].pos;
@@ -719,7 +729,9 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     // squashes at the squash load, or once buckled, folds at its residual buckling load.
     const double residual = e.residual * e.NcEff;
     const double compCap = st.buckled ? residual : e.Nsquash;
-    double N = e.EA / L * (def[0] - st.plasticStretch);
+    // A fold takes up length: the member is that much shorter between its ends.
+    const double foldShort = st.folded ? L - foldedLength(e, st, st.foldDepth) : 0.0;
+    double N = e.EA / L * (def[0] + foldShort - st.plasticStretch);
     if (settings_.plasticHinges) {
         if (N > e.Nt) {
             st.plasticStretch += (N - e.Nt) * L / e.EA;
@@ -735,6 +747,36 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     // Plastic moment under the axial force (the section's interaction, as in the static check).
     const double mpy = std::max(0.05 * e.Mpy, momentCapacity(e.Mpy, e.Mby, e.Nby, e.Nsquash, e.Nt, N, e.rockY));
     const double mpz = std::max(0.05 * e.Mpz, momentCapacity(e.Mpz, e.Mbz, e.Nbz, e.Nsquash, e.Nt, N, e.rockZ));
+    if (st.folded && settings_.plasticHinges && N < 0 && st.foldDepth > 0 && !st.released[0] && !st.released[1]) {
+        // Compression acting through the kink's offset pushes it on, by N d (1/a' + 1/b') (a', b': the arms along
+        // the member now); past the mechanism's load the kink gives way until the member, shortened by it, carries
+        // no more than that. Quasi-static: the kink has no mass of its own (the member's is at its ends).
+        double fa, fb;
+        foldArms(e, st, fa, fb);
+        const bool simple = e.pinned != 0;
+        const double kc = (simple ? 1.0 : 2.0) * L / (fa * fb);
+        const double fy = st.foldDir.x(), fz = st.foldDir.y();
+        const double mech = 1.0 / std::hypot(fy / (kc * mpz), fz / (kc * mpy));
+        auto axialAt = [&](double d) { return e.EA / L * (def[0] + L - foldedLength(e, st, d) - st.plasticStretch); };
+        auto push = [&](double d) {
+            const double dd = std::min(d, 0.95 * std::min(fa, fb));
+            return -axialAt(d) * dd * (1.0 / std::sqrt(fa * fa - dd * dd) + 1.0 / std::sqrt(fb * fb - dd * dd));
+        };
+        const double dMax = 0.95 * std::min(fa, fb);
+        if (push(st.foldDepth) > mech) {
+            double lo = st.foldDepth, hi = dMax;
+            if (push(hi) > mech) {
+                lo = hi;  // it folds right up
+            } else {
+                for (int it = 0; it < 40; ++it) {
+                    const double mid = 0.5 * (lo + hi);
+                    (push(mid) > mech ? lo : hi) = mid;
+                }
+            }
+            st.foldDepth = lo;
+            N = std::max(axialAt(lo), -compCap);
+        }
+    }
     if (settings_.plasticHinges) {
         // A hinge past its softening rotation keeps only its residual moment.
         const double soft[2] = {std::hypot(h[0].y, h[0].z) > e.softRot ? e.softMoment : 1.0,
@@ -795,7 +837,18 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     if (settings_.fracture) {
         Pending& pd = pending_[i];
         const bool free0 = st.released[0], free1 = st.released[1];
-        const double rot0 = std::hypot(h[0].y, h[0].z), rot1 = std::hypot(h[1].y, h[1].z);
+        double rot0 = std::hypot(h[0].y, h[0].z), rot1 = std::hypot(h[1].y, h[1].z);
+        bool torn = false;
+        if (st.folded && st.foldDepth > 0) {
+            // A fold turns the member at its ends by asin(d / arm) each, and at the kink by both. Those end hinges
+            // are in the member beside its connections, not in them (steel connections are made stronger than the
+            // member, AISC 341 capacity design), so they don't count against the connections' rotation capacity;
+            // they tear only as the member itself does, and the kink, turning most, tears first (kKinkRotation).
+            double fa, fb;
+            foldArms(e, st, fa, fb);
+            const double ta = std::asin(std::min(1.0, st.foldDepth / fa)), tb = std::asin(std::min(1.0, st.foldDepth / fb));
+            torn = ta + tb > kKinkRotation;
+        }
         auto worseEnd = [&]() {
             if (free0) return 1;
             if (free1) return 0;
@@ -806,7 +859,10 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
             pd.actions |= end == 0 ? kRelease0 : kRelease1;
             pd.mode = why;
         };
-        if (!(free0 && free1)) {
+        if (torn) {
+            pd.actions |= kRemove;  // torn in two at the kink: two halves of debris
+            pd.mode = FailureMode::Bending;
+        } else if (!(free0 && free1)) {
             if (!st.buckled && -N > e.NcEff * (1.0 + 1e-9)) {
                 st.buckled = true;
                 if (st.failure == FailureMode::None) st.failure = FailureMode::Buckling;
@@ -1178,26 +1234,44 @@ void DynamicFrame::step(double dt) {
 void Striker::move(double dt, const Eigen::Vector3d& gravity, const Eigen::Vector3d& force) {
     v += dt * (gravity + (force + pull) / mass);
     x += dt * v;
-    if (cable > 0) {
-        // The cable doesn't stretch: taut, it takes the outward part of the velocity (a position projection,
-        // which loses a little energy each step, as a real rope does).
+    anchor += dt * anchorV;
+    tension = 0;
+    if (cable > 0 && dt > 0) {
         const Eigen::Vector3d r = x - anchor;
         const double l = r.norm();
-        if (l > cable) {
-            const Eigen::Vector3d u = r / l;
-            x = anchor + cable * u;
-            const double out = v.dot(u);
-            if (out > 0) v -= out * u;
+        const Eigen::Vector3d u = l > 1e-9 ? Eigen::Vector3d(r / l) : Eigen::Vector3d(0, 0, -1);
+        const double out = (v - anchorV).dot(u);  // how fast the ball is moving away from the anchor
+        // The winch: paying out freely, reeling in no harder than reelPull (if that can't move the ball, the drum
+        // holds), and the drum's ends.
+        double rate = cableRate;
+        if (rate < 0 && l > cable + rate * dt) rate = std::max(rate, std::min(0.0, out - reelPull * dt / mass));
+        double next = std::clamp(cable + rate * dt, minCable, std::max(minCable, maxCable));
+        rate = (next - cable) / dt;
+        // The cable doesn't stretch: taut, it stops the ball moving away faster than the drum lets out (a position
+        // projection, which loses a little energy each step, as a real rope does), unless that takes more than the
+        // brake holds: then the drum slips and lets out as much as the ball takes, till it runs out.
+        if (l > next) {
+            double take = mass * std::max(0.0, out - rate);
+            if (rate >= 0 && take > maxTension * dt && l < maxCable) {
+                take = maxTension * dt;
+                next = l;
+            } else {
+                x = anchor + next * u;
+            }
+            v -= take / mass * u;
+            cableImpulse -= take * u;
+            tension = take / dt;
         }
+        cable = next;
     }
     if (x.z() - radius < groundZ) {
         // The ground stops it dead (it beds in) and friction slows it along.
         x.z() = groundZ + radius;
         const double into = std::max(0.0, -v.z()) + std::max(0.0, -gravity.z()) * dt;
         v.z() = std::max(0.0, v.z());
-        const Eigen::Vector2d h = v.head<2>();
-        const double hl = h.norm();
-        if (hl > 1e-12) v.head<2>() = h * std::max(0.0, 1.0 - friction * into / hl);
+        const Eigen::Vector2d hv = v.head<2>();
+        const double hl = hv.norm();
+        if (hl > 1e-12) v.head<2>() = hv * std::max(0.0, 1.0 - friction * into / hl);
     }
 }
 
@@ -1223,8 +1297,20 @@ int DynamicFrame::advance(double seconds, Striker& s) {
                 continue;
             strikeCandidates_.push_back(i);
         }
+        strikePanels_.clear();
+        for (std::size_t p = 0; p < model_.panels.size(); ++p) {
+            if (!panelActive_[p]) continue;
+            const auto& c = model_.panels[p];
+            Eigen::Vector3d lo = x_[c[0]], hi = x_[c[0]];
+            for (int k = 1; k < 4; ++k) lo = lo.cwiseMin(x_[c[k]]), hi = hi.cwiseMax(x_[c[k]]);
+            const double r = reach + model_.panelThickness + std::abs(model_.panelLift);
+            if (((s.x.array() < lo.array() - r) || (s.x.array() > hi.array() + r)).any()) continue;
+            strikePanels_.push_back(static_cast<std::uint32_t>(p));
+        }
+    } else {
+        strikePanels_.clear();
     }
-    if (strikeCandidates_.empty()) {
+    if (strikeCandidates_.empty() && strikePanels_.empty()) {
         for (const StrikeContact& c : strikes_) endBlow(c, s.radius);
         strikes_.clear();
         return advance(seconds);
@@ -1239,6 +1325,10 @@ int DynamicFrame::advance(double seconds, Striker& s) {
             Eigen::Vector3d n, p;
             for (const std::uint32_t i : strikeCandidates_)
                 if (strikeGeometry(s, i, pen, E, L, n, p, sa) && pen > 0) return true;
+            double w[4], area;
+            Eigen::Vector3d z;
+            for (const std::uint32_t q : strikePanels_)
+                if (panelGeometry(s, q, pen, n, p, w, z, area) && pen > 0) return true;
             return false;
         };
         const double h = std::min(stableDt_, 0.002);
@@ -1269,7 +1359,16 @@ bool DynamicFrame::strikeGeometry(const Striker& s, std::uint32_t i, double& pen
     if (L < 1e-6) return false;
     // The member as a box between its end nodes, its section's outline across.
     const double R = s.radius;
-    const Eigen::Vector3d loc = E.transpose() * (s.x - a);
+    Eigen::Vector3d loc = E.transpose() * (s.x - a);
+    // A folded member's kink stands out of line: its box is shifted sideways by the fold, most at the kink.
+    Eigen::Vector3d shift = Eigen::Vector3d::Zero();
+    const DynamicMemberState& st = state_[i];
+    if (st.folded && st.foldDepth > 0) {
+        const double f = std::clamp(loc.x() / L, 0.0, 1.0);
+        const double tent = f < st.foldAt ? f / st.foldAt : (1.0 - f) / (1.0 - st.foldAt);
+        shift = Eigen::Vector3d(0, st.foldDir.x(), st.foldDir.y()) * (st.foldDepth * tent);
+        loc -= shift;
+    }
     const Eigen::Vector3d near = loc.cwiseMax(Eigen::Vector3d(0, -hy, -hz)).cwiseMin(Eigen::Vector3d(L, hy, hz));
     Eigen::Vector3d nl = loc - near;
     const double dist = nl.norm();
@@ -1287,9 +1386,89 @@ bool DynamicFrame::strikeGeometry(const Striker& s, std::uint32_t i, double& pen
         }
     }
     n = E * nl;
-    p = a + E * near;
+    p = a + E * (near + shift);
     sa = std::clamp(loc.x() / L, 0.0, 1.0);
     return true;
+}
+
+bool DynamicFrame::panelGeometry(const Striker& s, std::size_t q, double& pen, Eigen::Vector3d& n, Eigen::Vector3d& pt,
+                                 double w[4], Eigen::Vector3d& z, double& area) const {
+    if (!panelActive_[q]) return false;
+    const auto& c = model_.panels[q];
+    const Eigen::Vector3d X = 0.5 * ((x_[c[1]] - x_[c[0]]) + (x_[c[2]] - x_[c[3]]));
+    const Eigen::Vector3d Y = 0.5 * ((x_[c[3]] - x_[c[0]]) + (x_[c[2]] - x_[c[1]]));
+    const double lx = X.norm(), ly = Y.norm();
+    if (lx < 0.1 || ly < 0.1) return false;
+    // Up is the face that was up as built, whichever way it now faces.
+    const Eigen::Vector3d built = ((x0_[c[1]] - x0_[c[0]]) + (x0_[c[2]] - x0_[c[3]]))
+                                      .cross((x0_[c[3]] - x0_[c[0]]) + (x0_[c[2]] - x0_[c[1]]));
+    z = X.cross(Y);
+    if (z.squaredNorm() < 1e-12) return false;
+    if (built.z() < 0) z = -z;  // its corners run the other way round (as ADestructBuilding::SlabTransform)
+    z.normalize();
+    const Eigen::Vector3d xa = X / lx, ya = z.cross(xa);
+    const Eigen::Vector3d mid = 0.25 * (x_[c[0]] + x_[c[1]] + x_[c[2]] + x_[c[3]]) + model_.panelLift * z;
+    const Eigen::Vector3d h(0.5 * lx, 0.5 * ly, 0.5 * model_.panelThickness);
+    const Eigen::Vector3d d = s.x - mid;
+    const Eigen::Vector3d loc(d.dot(xa), d.dot(ya), d.dot(z));
+    const Eigen::Vector3d near = loc.cwiseMax(-h).cwiseMin(h);
+    Eigen::Vector3d nl = loc - near;
+    const double dist = nl.norm();
+    if (dist > 1e-9) {
+        pen = s.radius - dist;
+        nl /= dist;
+    } else {  // the centre is inside: out through the nearest face
+        const Eigen::Vector3d gap = h - loc.cwiseAbs();
+        int k = 0;
+        gap.minCoeff(&k);
+        nl = Eigen::Vector3d::Zero();
+        nl[k] = loc[k] < 0 ? -1 : 1;
+        pen = s.radius + gap[k];
+    }
+    n = nl.x() * xa + nl.y() * ya + nl.z() * z;
+    pt = mid + near.x() * xa + near.y() * ya + near.z() * z;
+    const double u = std::clamp(0.5 + near.x() / lx, 0.0, 1.0), v = std::clamp(0.5 + near.y() / ly, 0.0, 1.0);
+    w[0] = (1 - u) * (1 - v);
+    w[1] = u * (1 - v);
+    w[2] = u * v;
+    w[3] = (1 - u) * v;
+    area = lx * ly;
+    return true;
+}
+
+void DynamicFrame::foldArms(const Element& e, const DynamicMemberState& st, double& a, double& b) const {
+    a = st.foldAt * e.L0;
+    b = e.L0 - a;
+}
+
+double DynamicFrame::foldedLength(const Element& e, const DynamicMemberState& st, double d) const {
+    double a, b;
+    foldArms(e, st, a, b);
+    d = std::min(d, 0.95 * std::min(a, b));
+    return std::sqrt(a * a - d * d) + std::sqrt(b * b - d * d);
+}
+
+bool DynamicFrame::memberKink(std::uint32_t i, Eigen::Vector3d& kink) const {
+    if (i >= state_.size() || !state_[i].folded || state_[i].failed) return false;
+    const DynamicMemberState& st = state_[i];
+    Eigen::Vector3d a, b;
+    Eigen::Matrix3d E;
+    memberFrame(i, a, b, E);
+    kink = a + st.foldAt * (b - a) + E * Eigen::Vector3d(0, st.foldDir.x(), st.foldDir.y()) * st.foldDepth;
+    return true;
+}
+
+void DynamicFrame::breakPanel(std::size_t p) {
+    if (p >= panelActive_.size() || !panelActive_[p]) return;
+    panelActive_[p] = 0;
+    for (std::uint32_t mi : panelEdges_[p]) {
+        if (mi == kNone) continue;
+        if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);
+        if (braced_[mi] == 0) continue;
+        if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
+    }
+    stabilityDirty_ = true;
+    wake();
 }
 
 Eigen::Vector3d DynamicFrame::strike(Striker& s, double dt) {
@@ -1302,20 +1481,30 @@ Eigen::Vector3d DynamicFrame::strike(Striker& s, double dt) {
     const double R = s.radius;
     const double inf = std::numeric_limits<double>::infinity();
 
-    // Where the ball touches members: each as a box between its end nodes, its section's outline across.
+    // Where the ball touches members (each as a box between its end nodes, its section's outline across) and floor
+    // panels (as boxes of the slab's thickness).
     struct Hit {
-        std::uint32_t member;
+        std::uint32_t index;  // member, or panel | kPanelHit
         Eigen::Matrix3d E;
-        Eigen::Vector3d n, p;  // normal from the member towards the ball; nearest point on the member
+        Eigen::Vector3d n, p;  // normal from what is struck towards the ball; nearest point on it
         double L, sa, pen, share;
+        double w[4];          // panels: the corners' shares
+        Eigen::Vector3d z;    // panels: the normal, up as built
+        double area;          // panels: m^2
     };
     std::vector<Hit> hits;
     for (const std::uint32_t i : strikeCandidates_) {
-        Hit h{i, Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), 0.0, 0.0, 0.0, 1.0};
+        Hit h{i, Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), 0.0, 0.0, 0.0, 1.0,
+              {0, 0, 0, 0}, Eigen::Vector3d::UnitZ(), 0.0};
         if (strikeGeometry(s, i, h.pen, h.E, h.L, h.n, h.p, h.sa) && h.pen > 0) hits.push_back(h);
     }
-    // Members meeting at a joint (a column's two storeys, a beam's end against its column) show the ball the same
-    // surface: hits on one side within the ball's radius of each other share one contact force.
+    for (const std::uint32_t q : strikePanels_) {
+        Hit h{q | kPanelHit, Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), 0.0, 0.0, 0.0,
+              1.0, {0, 0, 0, 0}, Eigen::Vector3d::UnitZ(), 0.0};
+        if (panelGeometry(s, q, h.pen, h.n, h.p, h.w, h.z, h.area) && h.pen > 0) hits.push_back(h);
+    }
+    // Parts meeting at a joint (a column's two storeys, a beam's end against its column, a slab on its beam) show
+    // the ball the same surface: hits on one side within the ball's radius of each other share one contact force.
     const double sameSide = std::cos(30.0 * kPi / 180.0);
     for (Hit& h : hits) {
         int count = 0;
@@ -1323,33 +1512,140 @@ Eigen::Vector3d DynamicFrame::strike(Striker& s, double dt) {
             if (o.n.dot(h.n) > sameSide && (o.p - h.p).norm() < R) ++count;
         h.share = 1.0 / std::max(count, 1);
     }
-
-    Eigen::Vector3d fball = Eigen::Vector3d::Zero();
-    for (const Hit& h : hits) {
-        const std::uint32_t i = h.member;
-        if (state_[i].failed) continue;
-        const Member& mem = model_.members[i];
-        const Section& sec = model_.sections[mem.section];
+    auto nodeMass = [&](std::uint32_t nd) { return fixed_[nd] == kFixAll ? inf : m_[nd] + addedMass_[nd]; };
+    auto blowFor = [&](std::uint32_t index) -> StrikeContact& {
         std::size_t ki = 0;
-        while (ki < strikes_.size() && strikes_[ki].member != i) ++ki;
+        while (ki < strikes_.size() && strikes_[ki].member != index) ++ki;
         if (ki == strikes_.size()) {
-            strikes_.push_back({i, 0.0, false});
+            strikes_.push_back({index, 0.0, false});
             ++s.blows;
         }
         strikes_[ki].touching = true;
+        return strikes_[ki];
+    };
+    // Crushing at sigma over the sphere's cap pressed in d deep, and the depth at which it reaches a force.
+    auto crushForce = [&](double sigma, double d) {
+        d = std::min(d, R);
+        return sigma * kPi * (2 * R * d - d * d);
+    };
+    auto crushDepth = [&](double sigma, double f) {
+        const double c = f / (sigma * kPi);
+        return c >= R * R ? R : R - std::sqrt(R * R - c);
+    };
+    // The contact force from the depth now and the deepest crush so far: crushing on the way in, elastic on the
+    // way out (stiffness 2 E a, a the crater's radius), never stiffer than kcap.
+    auto contactForce = [&](StrikeContact& k, double pen, double sigma, double E, double kcap) {
+        if (pen >= k.depth) {
+            k.depth = pen;
+            return crushForce(sigma, pen);
+        }
+        const double d = std::min(k.depth, R);
+        const double ac = std::sqrt(std::max(0.0, 2 * R * d - d * d));
+        const double ku = std::min(std::max(2 * E * ac, 2 * kPi * R * sigma), kcap);
+        return std::max(0.0, crushForce(sigma, k.depth) - ku * (k.depth - pen));
+    };
+
+    Eigen::Vector3d fball = Eigen::Vector3d::Zero();
+    for (const Hit& h : hits) {
+        if (h.index & kPanelHit) {
+            // A floor panel.
+            const std::size_t q = h.index & ~kPanelHit;
+            if (!panelActive_[q]) continue;
+            const auto& c = model_.panels[q];
+            const bool timber = model_.panelMaterial == MaterialKind::Timber;
+            const double t = model_.panelThickness;
+            const double mq = std::max(1.0, 0.25 * h.area * t * model_.panelDensity);  // the part under the ball
+            StrikeContact& k = blowFor(h.index);
+            const bool face = std::abs(h.n.dot(h.z)) > 0.7;
+            if (!face) k.w = k.wv = 0;
+            // The ball meets the slab under it (face on) or the panel's edge, on the corners' masses.
+            double inv = 1.0 / s.mass;
+            if (face) {
+                inv += 1.0 / mq;
+            } else {
+                for (int j = 0; j < 4; ++j) {
+                    const double mc = nodeMass(c[j]);
+                    if (h.w[j] > 0 && std::isfinite(mc)) inv += h.w[j] * h.w[j] * h.share * h.share / std::max(mc, 1e-6);
+                }
+            }
+            const double meff = std::min(s.mass, 1.0 / inv);
+            const double kcap = 0.5 * meff / (dt * dt);
+            double sigma = timber ? kBoardCrush : model_.panelStrength;
+            if (sigma <= 0) sigma = 30e6;
+            sigma = std::min(sigma, kcap / (2 * kPi * R));
+            const double Ec = timber ? 10e9 : 4700.0 * std::sqrt(std::max(1.0, model_.panelStrength / 1e6)) * 1e6;
+            const double fn = contactForce(k, h.pen - k.w, sigma, Ec, kcap) * h.share;
+            Eigen::Vector3d vs = Eigen::Vector3d::Zero();
+            for (int j = 0; j < 4; ++j) vs += h.w[j] * v_[c[j]];
+            if (face) vs -= k.wv * h.n;
+            const Eigen::Vector3d vrel = s.v - vs;
+            const Eigen::Vector3d vt = vrel - vrel.dot(h.n) * h.n;
+            const double vtl = vt.norm();
+            Eigen::Vector3d Ft = Eigen::Vector3d::Zero();
+            if (vtl > 1e-9) Ft = -vt / vtl * std::min(s.friction * fn, 0.5 * meff * vtl / dt);
+            // What reaches the corners: the slab's bending (face on), or the contact itself (an edge).
+            double bear = fn;
+            if (face) {
+                // The slab under the ball: its stiffness as a plate of the panel's shorter span under a point load
+                // (never stiffer than the step allows), yielding at the fan's load, punching through at its shear.
+                const double span = std::sqrt(h.area);
+                const double D = (timber ? 1.0 : 0.5) * Ec * t * t * t / (12 * (1 - 0.2 * 0.2));
+                const double ks = std::min(D / (0.0116 * span * span), 0.5 * mq / (dt * dt));
+                const double dc = std::min(k.depth, R);
+                const double ac = std::sqrt(std::max(0.0, 2 * R * dc - dc * dc));
+                const double dd = punchDepth_;
+                const double punch = punchStress_ * 2.0 * kPi * (ac + 0.5 * dd) * dd;
+                const double fan = timber ? punch : 2.0 * kPi * kSlabSteelRatio * t * kSlabSteelYield * 0.9 * dd;
+                double Rs = ks * (k.w - k.wp);
+                if (std::abs(Rs) > fan && fan < punch) {  // it bends on plastically
+                    k.wp = k.w - std::copysign(fan, Rs) / ks;
+                    Rs = std::copysign(fan, Rs);
+                }
+                const bool broken = std::abs(Rs) >= punch || std::abs(k.wp) > 0.5 * t;
+                if (broken) {
+                    s.peakForce = std::max(s.peakForce, std::min(std::abs(Rs), std::min(fan, punch)));
+                    s.v = (s.mass * s.v + mq * vs) / (s.mass + mq);
+                    ++s.broken;
+                    for (std::size_t ki = 0; ki < strikes_.size(); ++ki)
+                        if (strikes_[ki].member == h.index) {
+                            strikes_.erase(strikes_.begin() + static_cast<std::ptrdiff_t>(ki));
+                            break;
+                        }
+                    breakPanel(q);
+                    continue;
+                }
+                const double damp = 2 * 0.05 * std::sqrt(ks * mq);  // 5 % of critical
+                k.wv += dt * (fn - Rs - damp * k.wv) / mq;
+                k.w += dt * k.wv;
+                bear = Rs;
+            }
+            s.peakForce = std::max(s.peakForce, std::abs(bear));
+            const Eigen::Vector3d onCorners = -bear * h.n - Ft;
+            for (int j = 0; j < 4; ++j) {
+                fstrike_[c[j]] += h.w[j] * onCorners;
+                strikeNodes_.push_back(c[j]);
+            }
+            fball += fn * h.n + Ft;
+            continue;
+        }
+
+        const std::uint32_t i = h.index;
+        if (state_[i].failed) continue;
+        const Member& mem = model_.members[i];
+        const Section& sec = model_.sections[mem.section];
+        StrikeContact& k = blowFor(i);
 
         // How the force reaches the ends: as on a beam fixed at both ends, or simply supported when an end is
-        // pinned or has let go.
+        // pinned or has let go, or the member has folded (hinges at its ends).
         const Element& e = el_[i];
-        const DynamicMemberState& st = state_[i];
+        DynamicMemberState& st = state_[i];
         const std::uint32_t n0 = e.n0, n1 = e.n1;
-        const double L = h.L, sa = h.sa, pa = sa * L, pb = L - pa;
-        const bool simple = e.pinned != 0 || st.released[0] || st.released[1];
+        const double L = h.L, sa = st.folded ? st.foldAt : h.sa, pa = sa * L, pb = L - pa;
+        const bool simple = e.pinned != 0 || st.released[0] || st.released[1] || st.folded;
         const double w0 = simple ? pb / L : pb * pb * (3 * pa + pb) / (L * L * L);
         const double w1 = simple ? pa / L : pa * pa * (pa + 3 * pb) / (L * L * L);
         // The contact may be no stiffer than the explicit step allows for the lighter side: the ball, or the
         // node that takes the larger share of the force.
-        auto nodeMass = [&](std::uint32_t nd) { return fixed_[nd] == kFixAll ? inf : m_[nd] + addedMass_[nd]; };
         const double meff = std::min(
             {s.mass, nodeMass(n0) / std::max(w0 * h.share, 1e-6), nodeMass(n1) / std::max(w1 * h.share, 1e-6)});
         const double kcap = 0.5 * meff / (dt * dt);
@@ -1358,22 +1654,45 @@ Eigen::Vector3d DynamicFrame::strike(Striker& s, double dt) {
         if (mat.kind == MaterialKind::Timber) sigma *= 0.2;  // across the grain
         if (sigma <= 0) sigma = 30e6;
         sigma = std::min(sigma, kcap / (2 * kPi * R));
-        auto crushForce = [&](double d) {
-            d = std::min(d, R);
-            return sigma * kPi * (2 * R * d - d * d);
-        };
-        StrikeContact& k = strikes_[ki];
-        double fn;
-        if (h.pen >= k.depth) {
-            k.depth = h.pen;
-            fn = crushForce(h.pen);
-        } else {
-            const double d = std::min(k.depth, R);
-            const double ac = std::sqrt(std::max(0.0, 2 * R * d - d * d));
-            const double ku = std::min(std::max(2 * mat.E * ac, 2 * kPi * R * sigma), kcap);
-            fn = std::max(0.0, crushForce(k.depth) - ku * (k.depth - h.pen));
+        const double depthBefore = k.depth;
+        double fn = contactForce(k, h.pen, sigma, mat.E, kcap) * h.share;
+
+        // The plastic mechanism under the ball: hinges at the ends and under it, 2 Mp L / (a b) (Mp L / (a b) when
+        // simply supported), Mp with the member's axial force (a brick pier rocks on its thickness).
+        const double N = st.axial;
+        const double kc = (simple && !st.folded ? 1.0 : 2.0) * L / (std::max(pa, 0.05 * L) * std::max(pb, 0.05 * L));
+        // As elementForces: a member never drops below 5 % of its plastic moment (masonry in tension has none).
+        const double mpy = std::max(0.05 * e.Mpy, momentCapacity(e.Mpy, e.Mby, e.Nby, e.Nsquash, e.Nt, N, e.rockY));
+        const double mpz = std::max(0.05 * e.Mpz, momentCapacity(e.Mpz, e.Mbz, e.Nbz, e.Nsquash, e.Nt, N, e.rockZ));
+        const bool attached = !st.released[0] && !st.released[1];
+        if (st.folded) {
+            // The kink gives way when the ball pushes the member across with more than the mechanism's load that
+            // way, less the push the axial force gives it through the kink's offset (more, in tension: the arms
+            // pulled straight). It goes the way it is pushed, so a folded member struck from another side folds
+            // that way too. Hinges at the kink and both ends; an end that has let go is a hinge already.
+            double fa, fb;
+            foldArms(e, st, fa, fb);
+            const Eigen::Vector3d push = -h.n;  // on the member
+            const Eigen::Vector2d across(push.dot(h.E.col(1)), push.dot(h.E.col(2)));
+            const double along = across.norm();  // how squarely the ball pushes across the member
+            if (along > 0.3) {
+                const Eigen::Vector2d dir = across / along;
+                const double kf = (attached ? 2.0 : 1.0) * e.L0 / (fa * fb);
+                const double mech = 1.0 / std::hypot(dir.x() / (kf * mpz), dir.y() / (kf * mpy));
+                const double dd = std::min(st.foldDepth, 0.9 * std::min(fa, fb));
+                const double lever = dd * (1.0 / std::sqrt(fa * fa - dd * dd) + 1.0 / std::sqrt(fb * fb - dd * dd));
+                const double resist = std::max(0.05 * mech, mech + N * lever * st.foldDir.dot(dir));
+                if (fn * along > resist) {
+                    const double deq = crushDepth(sigma, resist / along / h.share);
+                    const Eigen::Vector2d kink = st.foldDir * st.foldDepth + dir * (std::max(0.0, h.pen - deq) * along);
+                    const double depth = kink.norm();
+                    if (depth > 1e-9) st.foldDir = kink / depth;
+                    st.foldDepth = std::min(depth, 0.95 * std::min(fa, fb));
+                    k.depth = std::max(depthBefore, deq);  // the ball crushes in no further than that force takes
+                    fn = resist / along;
+                }
+            }
         }
-        fn *= h.share;
         const Eigen::Vector3d vm = (1 - sa) * v_[n0] + sa * v_[n1];
         const Eigen::Vector3d vrel = s.v - vm;
         const Eigen::Vector3d vt = vrel - vrel.dot(h.n) * h.n;
@@ -1381,30 +1700,46 @@ Eigen::Vector3d DynamicFrame::strike(Striker& s, double dt) {
         Eigen::Vector3d F = fn * h.n;  // on the ball
         if (vtl > 1e-9) F -= vt / vtl * std::min(s.friction * fn, 0.5 * meff * vtl / dt);
 
-        // Does the member break out under it?
-        const Eigen::Vector3d P = -F;  // on the member
+        // Does the member break out under it, or fold?
+        Eigen::Vector3d P = -F;  // on the member
         const Eigen::Vector3d e1 = h.E.col(0);
-        const Eigen::Vector3d Pa = P.dot(e1) * e1, Pt = P - Pa;
-        if (!st.released[0] && !st.released[1]) {
-            const double N = st.axial;
+        Eigen::Vector3d Pa = P.dot(e1) * e1, Pt = P - Pa;
+        if (attached) {
             const double Py = Pt.dot(h.E.col(1)), Pz = Pt.dot(h.E.col(2));
             const double rmax = std::max(w0, w1);
             const double vy = std::max(1.0, shearCapacity(e.Vy, e.Vcy, e.A, N, e.friction));
             const double vz = std::max(1.0, shearCapacity(e.Vz, e.Vcz, e.A, N, e.friction));
             const double us = std::hypot(rmax * Py / vy, rmax * Pz / vz);
-            const double kc = (simple ? 1.0 : 2.0) * L / (std::max(pa, 0.05 * L) * std::max(pb, 0.05 * L));
-            // As elementForces: a member never drops below 5 % of its plastic moment (masonry in tension has none).
-            const double mpy = std::max(0.05 * e.Mpy, momentCapacity(e.Mpy, e.Mby, e.Nby, e.Nsquash, e.Nt, N, e.rockY));
-            const double mpz = std::max(0.05 * e.Mpz, momentCapacity(e.Mpz, e.Mbz, e.Nbz, e.Nsquash, e.Nt, N, e.rockZ));
-            const double um = std::hypot(Py / std::max(1.0, kc * mpz), Pz / std::max(1.0, kc * mpy));
-            if (std::max(us, um) > 1.0) {
+            const double um = st.folded ? 0.0 : std::hypot(Py / std::max(1.0, kc * mpz), Pz / std::max(1.0, kc * mpy));
+            // Steel bends: past the mechanism's load it folds where it is struck (not too near an end) and stays
+            // in the frame. Everything else, and shear, breaks it out.
+            const bool folds = mat.kind == MaterialKind::Steel && um > 1.0 && um >= us && e.L0 > 1.0;
+            if (folds) {
+                st.folded = true;
+                st.foldAt = std::clamp(h.sa, 0.15, 0.85);
+                st.foldDir = Eigen::Vector2d(Py, Pz).normalized();
+                st.foldDepth = 0;
+                events_.push_back({time_, i, DynamicEvent::Kind::Folded, FailureMode::Bending, -1});
+                ++s.broken;
+                // It folded at its strength: the force grew past that within this step.
+                fn /= um;
+                F *= 1.0 / um;
+                P = -F;
+                Pa = P.dot(e1) * e1;
+                Pt = P - Pa;
+                stabilityDirty_ = true;
+            } else if (std::max(us, um) > 1.0) {
                 // It breaks out, and the ball carries the broken piece on: they share their momentum.
                 const double mm = std::max(0.0, sec.massPerLength * e.L0 * st.remaining);
                 const Eigen::Vector3d vc = (s.mass * s.v + mm * vm) / (s.mass + mm);
                 // The force grew past the member's strength within this step: it broke at its strength (and this
                 // step's force never acts).
                 s.peakForce = std::max(s.peakForce, fn / std::max(us, um));
-                strikes_.erase(strikes_.begin() + static_cast<std::ptrdiff_t>(ki));
+                for (std::size_t ki = 0; ki < strikes_.size(); ++ki)
+                    if (strikes_[ki].member == i) {
+                        strikes_.erase(strikes_.begin() + static_cast<std::ptrdiff_t>(ki));
+                        break;
+                    }
                 breakMember(i, us >= um ? FailureMode::Shear : FailureMode::Bending);
                 if (!events_.empty() && events_.back().member == i)
                     events_.back().velocity[0] = events_.back().velocity[1] = vc;
@@ -1440,7 +1775,7 @@ Eigen::Vector3d DynamicFrame::strike(Striker& s, double dt) {
 }
 
 void DynamicFrame::endBlow(const StrikeContact& c, double radius) {
-    if (state_[c.member].failed || c.depth <= 0) return;
+    if ((c.member & kPanelHit) || state_[c.member].failed || c.depth <= 0) return;
     const double d = std::min(c.depth, radius);
     const double a = std::sqrt(std::max(0.0, 2 * radius * d - d * d));
     const double A = model_.sections[model_.members[c.member].section].A;

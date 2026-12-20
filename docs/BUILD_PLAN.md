@@ -35,7 +35,9 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 - [ ] Debris: rigid chunks, rubble particles, dust volume.
 - [x] First-person player; tools: hammer, sledgehammer, jackhammer, angle grinder, oxy-fuel torch, thermal
       lance, C4 with detonator, wrecking ball on a crane.
-      *Done (docs/game.md). The crane is brought in, not driven; the ball strikes members, not slabs.*
+      *Done (docs/game.md). The crane is a drivable truck crane in Jolt (docs/crane.md): it drives, sets
+      its outriggers, slews, luffs, hoists and drops the ball, and tips if overloaded. The ball strikes members and
+      slabs; steel folds.*
 - [x] Inspect mode: member load and capacity, stress overlay.
 - [x] Time controls and free camera.
 - [x] Benchmarks: jackhammer a column to failure; drop a 30-storey tower; frame time at 120 fps or the

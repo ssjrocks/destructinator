@@ -88,6 +88,13 @@ struct DynamicMemberState {
     double remaining = 1.0;                    // share of the cross-section left
     HingeState hinge[2];
     double looseRotation = 0;   // its larger hinge rotation when it came loose (both ends let go), rad
+    // Folded by a wrecking ball (steel past the load that makes it a mechanism): a kink foldAt along it (0 to 1),
+    // pushed foldDepth m out of line in the member's local (y, z) direction foldDir. The fold shortens the member
+    // between its ends, and the kink gives way whenever more than the mechanism's load pushes on it, the ball or
+    // its own axial force acting through the kink's offset (a dented column folds on under its load).
+    bool folded = false;
+    double foldAt = 0.5, foldDepth = 0;
+    Eigen::Vector2d foldDir = Eigen::Vector2d::UnitX();
     double plasticStretch = 0;  // m of permanent elongation from yielding (or shortening, < 0)
     // Latest internal actions (local, on the member): axial force (+ tension), end moments.
     double axial = 0, torsion = 0;
@@ -99,7 +106,8 @@ struct DynamicMemberState {
 struct DynamicEvent {
     // Removed: broken out of the frame (cut through, blown, shattered). Detached: a loose member that has left
     // the frame whole (DynamicSettings::detachLoosePieces), to go on as a rigid body.
-    enum class Kind : std::uint8_t { Released, Buckled, Crushed, Removed, Detached };
+    // Folded: a member has started to fold under a wrecking ball (DynamicMemberState::folded).
+    enum class Kind : std::uint8_t { Released, Buckled, Crushed, Removed, Detached, Folded };
     double time = 0;
     std::uint32_t member = 0;
     Kind kind = Kind::Released;
@@ -118,25 +126,45 @@ struct DynamicEvent {
 // crushed depth stays and unloading is elastic, so the energy that went into crushing is gone, as in a real blow.
 // When the blow is over, its crater, 4/3 a d across the section (a the crater's radius), comes off the member's
 // section. While the ball presses on it, the member is checked as a beam fixed at both ends (simply supported if an
-// end is pinned) under that force where it is struck: over its shear capacity at an end, or over the load that
-// turns it into a mechanism (hinges at the ends and under the ball, 2 Mp L / (a b)), it breaks out, and the ball
-// carries the broken piece on with it (the two share their momentum). The check is quasi-static: the contact
-// lasts 10-20 ms, a few times a storey-high member's first period. The frame gets the force at the member's end
-// nodes, as the equivalent nodal forces and moments of a point load. Floor panels aren't struck, only members.
+// end is pinned) under that force where it is struck: over its shear capacity at an end it breaks out, and the ball
+// carries the broken piece on with it (the two share their momentum). Over the load that turns it into a mechanism
+// (hinges at the ends and under the ball, 2 Mp L / (a b)), steel folds (DynamicMemberState::folded) and the rest
+// breaks out. The check is quasi-static: the contact lasts 10-20 ms, a few times a storey-high member's first
+// period. The frame gets the force at the member's end nodes, as the equivalent nodal forces and moments of a
+// point load.
+//
+// Floor panels are struck the same way, crushing at the slab's strength (timber boards across the grain). Struck on
+// a face, the panel bends under the ball: a quarter of its mass on the stiffness of a plate under a point load
+// (Timoshenko's w = 0.0116 P a^2 / D, cracked concrete at half its E), crushing against the ball on one side and
+// bearing on its beams on the other. The blow's spike never reaches the beams whole: the slab's inertia takes it.
+// It holds up to the lesser of its punching shear (ACI 318, on the perimeter d/2 out from the crushed area) and, for
+// concrete, the fan of yield lines a point load breaks a slab with, 2 pi m (m: the plastic moment per metre with the
+// minimum reinforcement, 0.18 %). Punching is brittle: the panel breaks at it. Past the fan's load it bends on
+// plastically, and breaks once that has gone half its thickness deeper. It goes as a whole (Model::panels are the
+// smallest floor parts there are), and the ball shares its momentum with the part under it.
 struct DC_API Striker {
     Eigen::Vector3d x = Eigen::Vector3d::Zero(), v = Eigen::Vector3d::Zero();  // centre and velocity
     double radius = 0.45, mass = 2700.0;
     // The cable it hangs from: the ball stays within `cable` m of `anchor` (nearer, the cable is slack). 0: none.
-    Eigen::Vector3d anchor = Eigen::Vector3d::Zero();
+    // The anchor (the boom's tip) moves at anchorV while the ball is stepped.
+    Eigen::Vector3d anchor = Eigen::Vector3d::Zero(), anchorV = Eigen::Vector3d::Zero();
     double cable = 0;
+    // The winch: the cable pays out at cableRate m/s (< 0 reels in, but only while the tension is under reelPull),
+    // within minCable to maxCable; and the drum's brake slips once the tension passes maxTension, letting out as
+    // much cable as the ball takes (a free fall has maxTension near 0). The drum empty, the cable holds whatever.
+    double cableRate = 0, minCable = 1.0, maxCable = 1e9;
+    double reelPull = std::numeric_limits<double>::infinity(), maxTension = std::numeric_limits<double>::infinity();
     Eigen::Vector3d pull = Eigen::Vector3d::Zero();  // any other force on it (a drag line), N
     double groundZ = -std::numeric_limits<double>::infinity();
     double friction = 0.4;  // against what it strikes and the ground
     // Out. carried: the last DynamicFrame::advance moved it. Since the caller last reset them: the hardest
-    // contact force (N), blows begun, members broken out.
+    // contact force (N), blows begun, members broken out (or folded) and panels broken, and what the cable has put
+    // on the ball (N s; the anchor gets the opposite). tension: the cable's, at the last step (N).
     bool carried = false;
     double peakForce = 0;
     int blows = 0, broken = 0;
+    Eigen::Vector3d cableImpulse = Eigen::Vector3d::Zero();
+    double tension = 0;
 
     // Moves it dt seconds under gravity, its pull, `force`, its cable and the ground (symplectic Euler).
     void move(double dt, const Eigen::Vector3d& gravity, const Eigen::Vector3d& force = Eigen::Vector3d::Zero());
@@ -196,8 +224,10 @@ public:
     std::uint32_t memberNode(std::uint32_t i, int end) const { return end == 0 ? el_[i].n0 : el_[i].n1; }
     // Current end positions and local axes (columns: x along the member, y, z) for drawing.
     void memberFrame(std::uint32_t i, Eigen::Vector3d& a, Eigen::Vector3d& b, Eigen::Matrix3d& axes) const;
-    // Whether a floor panel still has beams to span between (two opposite edges connected).
+    // Whether a floor panel still has beams to span between (two opposite edges connected), and is unbroken.
     bool panelActive(std::size_t p) const { return panelActive_[p] != 0; }
+    // A folded member's kink, where it is now (false: not folded).
+    bool memberKink(std::uint32_t i, Eigen::Vector3d& kink) const;
 
     // External force on a node (N), on top of gravity, until changed. Wakes a frame at rest only once it
     // differs from the force the frame came to rest under by over 1 N and 2 % of the node's weight.
@@ -209,6 +239,8 @@ public:
     void releaseEnd(std::uint32_t i, int end, FailureMode why = FailureMode::None);
     // Remove a member at once (cut through, blown away). Its mass and load leave with it.
     void breakMember(std::uint32_t i, FailureMode why = FailureMode::None);
+    // Break a floor panel (it falls as debris): its floor load and mass leave the beams it bore on.
+    void breakPanel(std::size_t p);
     // Mass resting on a node (debris), on top of its own, until changed: it moves with the node and adds its
     // weight. Wakes a frame at rest only once it differs by over 1 kg and 2 % of the node's own mass from what
     // the frame came to rest with. Massless nodes ignore it.
@@ -279,6 +311,9 @@ private:
         std::uint32_t member = 0;
         double depth = 0;
         bool touching = false;
+        // A panel struck on its face bends under the ball: its deflection there (m, away from the ball), the speed
+        // of that, and the part of it that is plastic.
+        double w = 0, wv = 0, wp = 0;
     };
     // The striker's contact forces this step: onto the struck members' end nodes (fstrike_, mstrike_), returned
     // for the ball.
@@ -287,6 +322,14 @@ private:
     // the normal towards the ball and where along it (0 to 1). False when it can't touch (no outline, no length).
     bool strikeGeometry(const Striker& s, std::uint32_t i, double& pen, Eigen::Matrix3d& E, double& L, Eigen::Vector3d& n,
                         Eigen::Vector3d& p, double& sa) const;
+    // The same for floor panel p (as a box: its mid-plane, its extent, the slab's thickness), with the weights of its
+    // four corners at the nearest point (bilinear) and the panel's normal (up as built).
+    bool panelGeometry(const Striker& s, std::size_t p, double& pen, Eigen::Vector3d& n, Eigen::Vector3d& pt,
+                       double w[4], Eigen::Vector3d& z, double& area) const;
+    // A folded member: its fold's arms (m, from the ends to the kink, as built), and the length between its ends
+    // that the fold leaves at depth d.
+    void foldArms(const Element& e, const DynamicMemberState& st, double& a, double& b) const;
+    double foldedLength(const Element& e, const DynamicMemberState& st, double d) const;
     // A blow is over: its crater comes off the member's section.
     void endBlow(const StrikeContact& c, double radius);
     void removeMember(std::uint32_t i, FailureMode why, DynamicEvent::Kind kind);
@@ -343,7 +386,7 @@ private:
     // The striker while advance() carries it, the members it may touch, the blows in progress, and the nodes its
     // force is on this step.
     Striker* striker_ = nullptr;
-    std::vector<std::uint32_t> strikeCandidates_, strikeNodes_;
+    std::vector<std::uint32_t> strikeCandidates_, strikePanels_, strikeNodes_;
     std::vector<StrikeContact> strikes_;
     std::vector<Eigen::Vector3d> fstrike_, mstrike_;
     double fastest_ = 0;  // the fastest node's speed at the last step

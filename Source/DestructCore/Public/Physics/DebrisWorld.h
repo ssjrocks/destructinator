@@ -47,6 +47,14 @@ struct SolidLoad {
 // it moves into at any speed.
 enum class SolidKind : std::uint8_t { Structure, Ground, Body };
 
+// Something stepped with the debris (a vehicle, DestructCore's Crane): told before and after each fixed step.
+class DC_API WorldActor {
+public:
+    virtual ~WorldActor() = default;
+    virtual void beforeStep(double h) = 0;
+    virtual void afterStep(double h) = 0;
+};
+
 struct DebrisSettings {
     double stepHz = 120.0;       // fixed simulation rate
     int maxStepsPerAdvance = 4;  // a slower frame drops the rest of its time: the debris runs slow, not unstable
@@ -103,6 +111,11 @@ public:
     const std::vector<std::uint32_t>& movedSlots() const;
     // A slot's pose between the last two steps, by how far the clock is into the next one.
     Pose pose(std::uint32_t slot) const;
+    double stepFraction() const;  // how far the clock is into the next step (0 to 1)
+    double stepSeconds() const;
+    // Actors stepped with the world, until removed (they must be removed before the world goes).
+    void addActor(WorldActor* a);
+    void removeActor(WorldActor* a);
     std::uint32_t activePieces() const;  // pieces awake (not asleep at rest)
 
     // The loads debris put on solids during the last advance() that stepped (none on a solid means none), and
@@ -120,6 +133,7 @@ public:
     std::string describeFar(double x, double y, double radius, int n) const;
 
 private:
+    friend struct JoltAccess;
     struct Impl;
     std::unique_ptr<Impl> m;
 };

@@ -99,6 +99,15 @@ void ADestructCharacter::EnsureInput() {
     Mapping->MapKey(Action(TEXT("Faster"), EInputActionValueType::Boolean), EKeys::Period);
     Mapping->MapKey(Action(TEXT("RealTime"), EInputActionValueType::Boolean), EKeys::Slash);
     Mapping->MapKey(Action(TEXT("Freeze"), EInputActionValueType::Boolean), EKeys::P);
+    // The crane's: R/F boom up and down, Shift/Ctrl hoist up and down, O outriggers, G in and out.
+    UInputAction* LuffA = Action(TEXT("Luff"), EInputActionValueType::Axis1D);
+    Mapping->MapKey(LuffA, EKeys::R);
+    Negate(Mapping->MapKey(LuffA, EKeys::F), true, true);
+    UInputAction* HoistA = Action(TEXT("Hoist"), EInputActionValueType::Axis1D);
+    Mapping->MapKey(HoistA, EKeys::LeftShift);
+    Negate(Mapping->MapKey(HoistA, EKeys::LeftControl), true, true);
+    Mapping->MapKey(Action(TEXT("Outriggers"), EInputActionValueType::Boolean), EKeys::O);
+    Mapping->MapKey(Action(TEXT("Crane"), EInputActionValueType::Boolean), EKeys::G);
     Mapping->MapKey(Action(TEXT("Report"), EInputActionValueType::Boolean), EKeys::F8);
     Mapping->MapKey(Action(TEXT("Update"), EInputActionValueType::Boolean), EKeys::F9);
     const FKey Digits[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven,
@@ -132,11 +141,16 @@ void ADestructCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
     In->BindAction(A(TEXT("Move")), ETriggerEvent::Triggered, this, &ADestructCharacter::Move);
     In->BindAction(A(TEXT("Look")), ETriggerEvent::Triggered, this, &ADestructCharacter::Look);
     In->BindAction(A(TEXT("UpDown")), ETriggerEvent::Triggered, this, &ADestructCharacter::UpDown);
-    In->BindAction(A(TEXT("Jump")), ETriggerEvent::Started, this, &ACharacter::Jump);
-    In->BindAction(A(TEXT("Jump")), ETriggerEvent::Completed, this, &ACharacter::StopJumping);
+    In->BindAction(A(TEXT("Jump")), ETriggerEvent::Started, this, &ADestructCharacter::JumpStarted);
+    In->BindAction(A(TEXT("Jump")), ETriggerEvent::Completed, this, &ADestructCharacter::JumpStopped);
     In->BindAction(A(TEXT("Use")), ETriggerEvent::Started, this, &ADestructCharacter::UseStarted);
     In->BindAction(A(TEXT("Use")), ETriggerEvent::Completed, this, &ADestructCharacter::UseStopped);
     In->BindAction(A(TEXT("Alt")), ETriggerEvent::Started, this, &ADestructCharacter::Alt);
+    In->BindAction(A(TEXT("Alt")), ETriggerEvent::Completed, this, &ADestructCharacter::AltStopped);
+    In->BindAction(A(TEXT("Luff")), ETriggerEvent::Triggered, this, &ADestructCharacter::Luff);
+    In->BindAction(A(TEXT("Hoist")), ETriggerEvent::Triggered, this, &ADestructCharacter::HoistInput);
+    In->BindAction(A(TEXT("Outriggers")), ETriggerEvent::Started, this, &ADestructCharacter::ToggleOutriggers);
+    In->BindAction(A(TEXT("Crane")), ETriggerEvent::Started, this, &ADestructCharacter::ToggleCrane);
     In->BindAction(A(TEXT("NextTool")), ETriggerEvent::Started, this, &ADestructCharacter::NextTool);
     In->BindAction(A(TEXT("PrevTool")), ETriggerEvent::Started, this, &ADestructCharacter::PrevTool);
     In->BindAction(A(TEXT("Inspect")), ETriggerEvent::Started, this, &ADestructCharacter::ToggleInspect);
@@ -153,6 +167,11 @@ void ADestructCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
 
 void ADestructCharacter::Move(const FInputActionValue& Value) {
     const FVector2D V = Value.Get<FVector2D>();
+    if (bInCrane) {
+        CraneThrottle.Set(static_cast<float>(V.Y));
+        CraneSteer.Set(static_cast<float>(V.X));
+        return;
+    }
     const FRotator View = GetControlRotation();
     if (bFlying) {
         AddMovementInput(View.Vector(), V.Y);
@@ -171,7 +190,109 @@ void ADestructCharacter::Look(const FInputActionValue& Value) {
 }
 
 void ADestructCharacter::UpDown(const FInputActionValue& Value) {
+    if (bInCrane) {
+        CraneSlew.Set(Value.Get<float>());  // E to the right, Q to the left
+        return;
+    }
     if (bFlying) AddMovementInput(FVector::UpVector, Value.Get<float>());
+}
+
+void ADestructCharacter::Luff(const FInputActionValue& Value) {
+    if (bInCrane) CraneLuff.Set(Value.Get<float>());
+}
+
+void ADestructCharacter::HoistInput(const FInputActionValue& Value) {
+    if (bInCrane) CraneHoist.Set(Value.Get<float>());
+}
+
+void ADestructCharacter::JumpStarted() {
+    if (bInCrane) bCraneHandBrake = true;
+    else Jump();
+}
+
+void ADestructCharacter::JumpStopped() {
+    bCraneHandBrake = false;
+    StopJumping();
+}
+
+void ADestructCharacter::ToggleOutriggers() {
+    if (!bInCrane) return;
+    if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) Crane->SetOutriggers(!Crane->OutriggersWanted());
+}
+
+void ADestructCharacter::ToggleCrane() {
+    if (bInCrane) ExitCrane();
+    else if (!EnterCrane()) ToolStatus = TEXT("no crane within 8 m to get into");
+}
+
+bool ADestructCharacter::EnterCrane() {
+    ADestructCrane* Crane = ADestructCrane::Get(GetWorld());
+    if (!Crane || !Crane->IsPresent() || Crane->DistanceTo(GetActorLocation()) > 800.0) return false;
+    if (bFlying) SetFlying(false);
+    bInCrane = true;
+    bUsing = false;
+    SetActorEnableCollision(false);
+    GetCharacterMovement()->DisableMovement();
+    return true;
+}
+
+void ADestructCharacter::ExitCrane() {
+    if (!bInCrane) return;
+    bInCrane = false;
+    bCraneHandBrake = false;
+    if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) {
+        Crane->SetDrive(0, 0, false);
+        Crane->SetSlew(0);
+        Crane->SetLuff(0);
+        Crane->SetHoist(0);
+        Crane->SetHauling(false);
+        Crane->SetDropping(false);
+        if (Crane->IsPresent()) {
+            // Down on the ground beside the cab, on the left.
+            const FVector Seat = Crane->Seat();
+            const FVector Side = FRotationMatrix(FRotator(0, GetControlRotation().Yaw, 0)).GetUnitAxis(EAxis::Y);
+            SetActorLocation(FVector(Seat.X, Seat.Y, 0.0) - Side * 300.0 + FVector(0, 0, 100.0));
+        }
+    }
+    Camera->SetRelativeLocation(FVector(0, 0, 70.f));
+    SetActorEnableCollision(true);
+    GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+}
+
+bool ADestructCharacter::HoldCraneControl(const FString& Name, float Value) {
+    FHeld* H = Name == TEXT("throttle") ? &CraneThrottle
+               : Name == TEXT("steer")  ? &CraneSteer
+               : Name == TEXT("slew")   ? &CraneSlew
+               : Name == TEXT("luff")   ? &CraneLuff
+               : Name == TEXT("hoist")  ? &CraneHoist
+                                        : nullptr;
+    if (H) H->Set(Value, true);
+    else if (Name == TEXT("handbrake")) bCraneHandBrake = Value != 0;
+    else return false;
+    return true;
+}
+
+void ADestructCharacter::WorkCrane() {
+    ADestructCrane* Crane = ADestructCrane::Get(GetWorld());
+    if (!Crane || !Crane->IsPresent()) {
+        ExitCrane();
+        return;
+    }
+    Crane->SetDrive(CraneThrottle.Get(), CraneSteer.Get(), bCraneHandBrake);
+    Crane->SetSlew(CraneSlew.Get());
+    Crane->SetLuff(CraneLuff.Get());
+    Crane->SetHoist(CraneHoist.Get());
+    // Sitting in the cab, the view turning about the upper works from 25 m off, never below the ground.
+    SetActorLocation(Crane->Seat());
+    const FVector Pivot = Crane->OrbitCentre();
+    FVector Eye = Pivot - GetViewRotation().Vector() * 2500.0;
+    FHitResult Hit;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructCraneCamera), false, this);
+    Params.AddIgnoredActor(Crane);
+    if (GetWorld()->LineTraceSingleByChannel(Hit, Pivot, Eye, ECC_Visibility, Params)) Eye = Hit.Location + Hit.ImpactNormal * 50.0;
+    Eye.Z = FMath::Max(Eye.Z, 150.0);
+    Camera->SetWorldLocation(Eye);
+    ToolStatus = Crane->Describe();
 }
 
 void ADestructCharacter::SelectTool(int32 Index) {
@@ -196,7 +317,9 @@ void ADestructCharacter::SetFlying(bool bFly) {
     SetActorEnableCollision(!bFly);
 }
 
-void ADestructCharacter::ToggleFly() { SetFlying(!bFlying); }
+void ADestructCharacter::ToggleFly() {
+    if (!bInCrane) SetFlying(!bFlying);  // F lowers the boom in the crane
+}
 
 void ADestructCharacter::SetInspect(bool bOn) {
     bInspect = bOn;
@@ -244,6 +367,10 @@ void ADestructCharacter::OpenUpdatePage() {
 }
 
 void ADestructCharacter::UseStarted() {
+    if (bInCrane) {  // the drag line
+        if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) Crane->SetHauling(true);
+        return;
+    }
     bUsing = true;
     BlowTimer = 0.f;
     if (Tool == EDestructTool::C4) PlaceCharge();
@@ -256,21 +383,28 @@ void ADestructCharacter::UseStopped() {
 }
 
 void ADestructCharacter::HaulBall() {
-    // Aimed at a new spot (and the ball still), the crane is brought in there first; then the drag line hauls.
+    // Aimed at a new spot on a wall or column (and the ball still), the crane is brought in there, rigged, first;
+    // aimed at open ground, it is brought there on its wheels. Then the drag line hauls.
     ADestructCrane* Crane = ADestructCrane::Get(GetWorld(), true);
     if (!Crane) return;
-    const bool bAimed = TargetBuilding.IsValid() && TargetMember != INDEX_NONE &&
-                        TargetDistance <= DestructToolSpec(EDestructTool::WreckingBall).Reach * 100.f;
-    const bool bStill = !Crane->IsRigged() || Crane->Ball().v.norm() < 0.5;
-    if (bAimed && bStill && (!Crane->IsRigged() || FVector::Dist(Crane->Target(), TargetHit.ImpactPoint) > 200.0)) {
+    const double Reach = DestructToolSpec(EDestructTool::WreckingBall).Reach * 100.0;
+    const bool bAimed = TargetBuilding.IsValid() && TargetMember != INDEX_NONE && TargetDistance <= Reach;
+    const bool bStill = !Crane->IsPresent() || Crane->Ball().v.norm() < 0.5;
+    const bool bGround = !TargetBuilding.IsValid() && TargetHit.bBlockingHit && TargetHit.GetActor() != Crane &&
+                         TargetHit.ImpactNormal.Z > 0.7 && TargetHit.Distance <= Reach;
+    if (bAimed && bStill && (!Crane->IsPresent() || FVector::Dist(Crane->Target(), TargetHit.ImpactPoint) > 200.0)) {
         const FString Why = Crane->Rig(TargetHit.ImpactPoint, TargetHit.ImpactNormal);
         if (!Why.IsEmpty()) {
             ToolStatus = Why;
             return;
         }
+    } else if (bGround && (!Crane->IsPresent() || Crane->DistanceTo(TargetHit.ImpactPoint) > 1500.0)) {
+        const FString Why = Crane->Deliver(TargetHit.ImpactPoint, GetControlRotation().Yaw);
+        ToolStatus = Why.IsEmpty() ? TEXT("crane delivered: G to get in") : Why;
+        return;
     }
-    if (!Crane->IsRigged()) {
-        ToolStatus = TEXT("aim at a wall or column within 150 m to bring the crane in");
+    if (!Crane->IsPresent()) {
+        ToolStatus = TEXT("aim at the ground, or a wall or column, within 150 m to bring the crane in");
         return;
     }
     Crane->SetHauling(true);
@@ -293,7 +427,16 @@ FString ADestructCharacter::DescribeTarget() const {
                            TargetBuilding.IsValid() ? *TargetBuilding->GetName() : TEXT("none"), TargetDistance / 100);
 }
 
+void ADestructCharacter::AltStopped() {
+    if (bInCrane)
+        if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) Crane->SetDropping(false);
+}
+
 void ADestructCharacter::Alt() {
+    if (bInCrane) {  // the hoist's brake off: the ball falls free
+        if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) Crane->SetDropping(true);
+        return;
+    }
     if (Tool == EDestructTool::C4) Detonate();
     if (Tool == EDestructTool::WreckingBall)
         if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) Crane->Remove();
@@ -415,10 +558,14 @@ void ADestructCharacter::Detonate() {
 
 void ADestructCharacter::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
+    if (bInCrane) {
+        WorkCrane();
+        return;
+    }
     UpdateTarget();
     if (Tool == EDestructTool::WreckingBall) {
         const ADestructCrane* Crane = ADestructCrane::Get(GetWorld());
-        if (Crane && Crane->IsRigged()) ToolStatus = Crane->Describe();
+        if (Crane && Crane->IsPresent()) ToolStatus = Crane->Describe();
     } else if (bUsing && Tool != EDestructTool::C4) {
         UseTool(DeltaSeconds);
     }

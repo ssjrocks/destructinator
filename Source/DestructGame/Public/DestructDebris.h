@@ -54,6 +54,11 @@ public:
     // A ball that pushes debris aside (a wrecking ball), centre and radius in cm; moved with MoveSolid.
     int32 AddBallSolid(const FVector& Centre, double RadiusCm);
     void RemoveSolid(int32 Id);
+    // The world itself, for what lives in it (the crane); it lasts as long as the last holder.
+    TSharedPtr<dc::physics::DebrisWorld> SharedWorld() {
+        W();
+        return Sim;
+    }
     void Optimize();  // after adding many solids at once
 
     int32 NumPieces() const;

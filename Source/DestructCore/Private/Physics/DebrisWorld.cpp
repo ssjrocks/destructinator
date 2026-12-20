@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "Physics/DebrisWorld.h"
+#include "Physics/JoltAccess.h"
 
 #if defined(DC_UNREAL) && DC_UNREAL
 THIRD_PARTY_INCLUDES_START
@@ -47,6 +48,9 @@ constexpr JPH::BroadPhaseLayer kBpSolid(0), kBpMoving(1);
 constexpr std::uint32_t kNone = UINT32_MAX;
 // Bodies' user data: a piece's slot, or a solid's id with this bit set.
 constexpr std::uint64_t kSolidBit = std::uint64_t(1) << 40;
+constexpr std::uint64_t kVehicleBit = JoltAccess::kVehicleBit;
+// A vehicle striking structure faster than this (m/s, along the contact's normal) gives it a blow.
+constexpr float kVehicleBlowSpeed = 0.5f;
 // Structure driving into a piece faster than this (m/s) passes through it: see OnContactValidate.
 constexpr float kSweepSpeed = 3.0f;
 // A piece held deeper than this (m) in a structure solid, and no less deep, for kPinchSteps steps in a row is
@@ -158,6 +162,15 @@ struct DebrisWorld::Impl {
 
     double accum = 0, lastMs = 0;
     JPH::BodyIDVector active;
+    std::vector<WorldActor*> actors;
+    // Vehicles' parts, the ball and the player's capsule share a group whose members don't collide.
+    JPH::Ref<JPH::GroupFilterTable> groups;
+    // Blows vehicles gave structure this advance: the solid, the impulse (N s) and where.
+    struct VehicleBlow {
+        std::uint32_t solid;
+        Eigen::Vector3d impulse, point;
+    };
+    std::vector<VehicleBlow> vehicleBlows;
     std::uint32_t awake = 0;  // pieces awake after the last step
 
     // Loads on solids. Each piece's contacts push it by m (v_end - v_start) - m g T over an advance of T
@@ -225,6 +238,24 @@ struct DebrisWorld::Impl {
                                               const JPH::CollideShapeResult& hit) override {
             std::uint64_t a = b1.GetUserData(), b = b2.GetUserData();
             if (((a & kSolidBit) != 0) == ((b & kSolidBit) != 0)) return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+            if ((a | b) & kVehicleBit) {
+                // A vehicle against a solid: structure driving into it fast passes through, as it does through
+                // debris (a vehicle can't hold a falling floor back either); the ground and slower structure hold it.
+                const bool solid1 = (a & kSolidBit) != 0;
+                const std::uint64_t sid = (solid1 ? a : b) & ~kSolidBit;
+                if (sid >= w->solid.size() || w->solid[sid].kind != SolidKind::Structure)
+                    return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+                const JPH::Body& sb = solid1 ? b1 : b2;
+                const JPH::Body& vb = solid1 ? b2 : b1;
+                const JPH::RVec3 at = base + hit.mContactPointOn1;
+                const JPH::Vec3 axis = hit.mPenetrationAxis;
+                const float al = axis.Length();
+                const JPH::Vec3 out = al > 1e-6f ? (solid1 ? axis : -axis) / al : JPH::Vec3::sZero();
+                const float drive = sb.GetPointVelocity(at).Dot(out);
+                if (drive > kSweepSpeed && drive - vb.GetPointVelocity(at).Dot(out) > kSweepSpeed)
+                    return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+                return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+            }
             // Structure driving into a piece fast (over kSweepSpeed, and faster than the piece moves away) passes
             // through it. The structure is moved by its own solver and debris can't hold it back: a falling floor
             // would sweep what lies below at its full speed and pin it against the ground or the floor below,
@@ -261,14 +292,45 @@ struct DebrisWorld::Impl {
         }
         void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold& mf,
                             JPH::ContactSettings&) override {
+            if ((b1.GetUserData() | b2.GetUserData()) & kVehicleBit) {
+                vehicleStrikes(b1, b2, mf);
+                return;
+            }
             record(b1, b2, mf);
         }
         void OnContactPersisted(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold& mf,
                                 JPH::ContactSettings&) override {
+            if ((b1.GetUserData() | b2.GetUserData()) & kVehicleBit) return;
             record(b1, b2, mf);
         }
 
     private:
+        // A vehicle's part striking structure: the blow is what stops the part's closing speed there, m (1 + e) v,
+        // with m its effective mass at that point along the normal.
+        void vehicleStrikes(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold& mf) {
+            const std::uint64_t a = b1.GetUserData(), b = b2.GetUserData();
+            const bool solid1 = (a & kSolidBit) != 0, solid2 = (b & kSolidBit) != 0;
+            if (solid1 == solid2 || mf.mRelativeContactPointsOn2.size() == 0) return;
+            const std::uint32_t sid = std::uint32_t((solid1 ? a : b) & ~kSolidBit);
+            if (sid >= w->solid.size() || w->solid[sid].kind != SolidKind::Structure) return;
+            const JPH::Body& vb = solid1 ? b2 : b1;
+            const JPH::Body& sb = solid1 ? b1 : b2;
+            JPH::RVec3 at = JPH::RVec3::sZero();
+            for (JPH::uint k = 0; k < mf.mRelativeContactPointsOn2.size(); ++k) at += mf.GetWorldSpaceContactPointOn2(k);
+            at /= JPH::Real(mf.mRelativeContactPointsOn2.size());
+            const JPH::Vec3 n = solid1 ? -mf.mWorldSpaceNormal : mf.mWorldSpaceNormal;  // from the vehicle into the solid
+            const float closing = (vb.GetPointVelocity(at) - sb.GetPointVelocity(at)).Dot(n);
+            if (closing < kVehicleBlowSpeed || !vb.IsDynamic()) return;
+            const JPH::Vec3 r = JPH::Vec3(at - vb.GetCenterOfMassPosition());
+            const JPH::Vec3 rn = r.Cross(n);
+            const float inv = vb.GetMotionProperties()->GetInverseMass() + rn.Dot(vb.GetInverseInertia().Multiply3x3(rn));
+            if (inv <= 0) return;
+            const float j = (1.0f + float(w->s.restitution)) * closing / inv;
+            std::lock_guard<std::mutex> l(w->overflowMtx);
+            w->vehicleBlows.push_back({sid, Eigen::Vector3d(n.GetX(), n.GetY(), n.GetZ()) * double(j),
+                                       Eigen::Vector3d(double(at.GetX()), double(at.GetY()), double(at.GetZ()))});
+        }
+
         void record(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold& mf) {
             const JPH::uint n = mf.mRelativeContactPointsOn2.size();
             if (n == 0) return;
@@ -360,6 +422,7 @@ std::uint32_t DebrisWorld::Impl::addSolidShape(const JPH::RefConst<JPH::Shape>& 
         loadIndex.push_back(-1);
     }
     b->SetUserData(kSolidBit | id);
+    if (kind == SolidKind::Body) b->SetCollisionGroup(JPH::CollisionGroup(groups, JoltAccess::kVehicleGroup, JoltAccess::kVehicleSubGroups - 1));
     solid[id] = Solid{};
     solid[id].body = b->GetID();
     solid[id].kind = kind;
@@ -552,6 +615,17 @@ void DebrisWorld::Impl::computeLoads(int steps) {
         }
     }
     for (std::size_t i = 0; i < loads.size(); ++i) loads[i].point /= loadWeight[i];
+    for (const VehicleBlow& vb : vehicleBlows) {
+        if (vb.solid >= solid.size() || solid[vb.solid].body.IsInvalid()) continue;
+        int& li = loadIndex[vb.solid];
+        if (li < 0) {
+            li = int(loads.size());
+            loads.push_back({vb.solid, 0.0, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), vb.point});
+            loadWeight.push_back(0.0);
+        }
+        loads[std::size_t(li)].blow += vb.impulse;
+    }
+    vehicleBlows.clear();
 }
 
 void DebrisWorld::Impl::passSwept() {
@@ -664,7 +738,15 @@ DebrisWorld::DebrisWorld(const DebrisSettings& s) : m(std::make_unique<Impl>()) 
     m->sys.SetPhysicsSettings(ps);
     m->listener.w = m.get();
     m->sys.SetContactListener(&m->listener);
+    m->groups = new JPH::GroupFilterTable(JoltAccess::kVehicleSubGroups);
+    for (JPH::CollisionGroup::SubGroupID i = 0; i < JoltAccess::kVehicleSubGroups; ++i)
+        for (JPH::CollisionGroup::SubGroupID j = i + 1; j < JoltAccess::kVehicleSubGroups; ++j) m->groups->DisableCollision(i, j);
 }
+
+JPH::PhysicsSystem& JoltAccess::system(DebrisWorld& w) { return w.m->sys; }
+JPH::ObjectLayer JoltAccess::movingLayer() { return kMoving; }
+const JPH::GroupFilterTable* JoltAccess::groups(DebrisWorld& w) { return w.m->groups.GetPtr(); }
+float JoltAccess::friction(const DebrisWorld& w) { return float(w.m->s.friction); }
 
 DebrisWorld::~DebrisWorld() {
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
@@ -856,7 +938,9 @@ int DebrisWorld::advance(double dt) {
             if (nl.GetMotionType(id) != JPH::EMotionType::Dynamic || slot >= m->cur.size()) continue;
             m->prev[slot] = m->cur[slot];
         }
+        for (WorldActor* a : m->actors) a->beforeStep(m->h);
         m->sys.Update(float(m->h), 1, m->temp.get(), m->jobs.get());
+        for (WorldActor* a : m->actors) a->afterStep(m->h);
         m->active.clear();
         m->sys.GetActiveBodies(JPH::EBodyType::RigidBody, m->active);
         m->passSwept();
@@ -900,6 +984,13 @@ Pose DebrisWorld::pose(std::uint32_t slot) const {
     o.q = m->prev[slot].q.slerp(a, m->cur[slot].q);
     return o;
 }
+
+double DebrisWorld::stepFraction() const { return std::clamp(m->accum / m->h, 0.0, 1.0); }
+double DebrisWorld::stepSeconds() const { return m->h; }
+void DebrisWorld::addActor(WorldActor* a) {
+    if (a && std::find(m->actors.begin(), m->actors.end(), a) == m->actors.end()) m->actors.push_back(a);
+}
+void DebrisWorld::removeActor(WorldActor* a) { m->actors.erase(std::remove(m->actors.begin(), m->actors.end(), a), m->actors.end()); }
 
 std::uint32_t DebrisWorld::activePieces() const { return m->awake; }
 const std::vector<SolidLoad>& DebrisWorld::solidLoads() const { return m->loads; }

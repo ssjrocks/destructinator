@@ -223,25 +223,38 @@ void ADestructBuilding::MemberTransforms(int32 Member, TArray<FTransform, TInlin
     Frame->memberFrame(static_cast<uint32>(Member), A, B, Axes);
     FVector UA, UB;
     DrawnEnds(Member, UA, UB);
-    const FVector Mid = 0.5 * (UA + UB);
-    const double L = FVector::Dist(UA, UB) / 100.0;  // the cube is 1 m, so scale is in metres
-    const FQuat Q = dc::ue::AxesToUE(Axes);
+    const FQuat Straight = dc::ue::AxesToUE(Axes);
     const Model& M = Frame->model();
     const Section& S = M.sections[M.members[Member].section];
-    if (S.shape == SectionShape::I) {
-        const FVector Off = Q.RotateVector(FVector(0, 0.5 * (S.depth - S.flange) * 100.0, 0));
-        Out.Add(FTransform(Q, Mid, FVector(L, S.depth - 2.0 * S.flange, S.web)));
-        Out.Add(FTransform(Q, Mid + Off, FVector(L, S.flange, S.width)));
-        Out.Add(FTransform(Q, Mid - Off, FVector(L, S.flange, S.width)));
-    } else if (S.pieces > 1) {
-        // Joists side by side at their spacing, one box each.
-        const int32 N = S.pieces;
-        for (int32 K = 0; K < N; ++K) {
-            const FVector Off = Q.RotateVector(FVector(0, 0, (K - 0.5 * (N - 1)) * S.pitch * 100.0));
-            Out.Add(FTransform(Q, Mid + Off, FVector(L, S.depth, S.width)));
+    // The section's plates from P0 to P1, turned from the straight member's axes to lie along that line.
+    auto Piece = [&](const FVector& P0, const FVector& P1) {
+        const FVector Mid = 0.5 * (P0 + P1);
+        const double L = FVector::Dist(P0, P1) / 100.0;  // the cube is 1 m, so scale is in metres
+        const FVector Along = L > 1e-4 ? (P1 - P0) / (L * 100.0) : Straight.GetAxisX();
+        const FQuat Q = FQuat::FindBetweenNormals(Straight.GetAxisX(), Along) * Straight;
+        if (S.shape == SectionShape::I) {
+            const FVector Off = Q.RotateVector(FVector(0, 0.5 * (S.depth - S.flange) * 100.0, 0));
+            Out.Add(FTransform(Q, Mid, FVector(L, S.depth - 2.0 * S.flange, S.web)));
+            Out.Add(FTransform(Q, Mid + Off, FVector(L, S.flange, S.width)));
+            Out.Add(FTransform(Q, Mid - Off, FVector(L, S.flange, S.width)));
+        } else if (S.pieces > 1) {
+            // Joists side by side at their spacing, one box each.
+            const int32 N = S.pieces;
+            for (int32 K = 0; K < N; ++K) {
+                const FVector Off = Q.RotateVector(FVector(0, 0, (K - 0.5 * (N - 1)) * S.pitch * 100.0));
+                Out.Add(FTransform(Q, Mid + Off, FVector(L, S.depth, S.width)));
+            }
+        } else {
+            Out.Add(FTransform(Q, Mid, FVector(L, S.depth, S.width)));
         }
+    };
+    Eigen::Vector3d Kink;
+    if (Frame->memberKink(static_cast<uint32>(Member), Kink)) {
+        const FVector UK = ToUE(Kink - Eigen::Vector3d(Centre.X, Centre.Y, Centre.Z));
+        Piece(UA, UK);
+        Piece(UK, UB);
     } else {
-        Out.Add(FTransform(Q, Mid, FVector(L, S.depth, S.width)));
+        Piece(UA, UB);
     }
 }
 
@@ -306,6 +319,7 @@ void ADestructBuilding::CreateInstances() {
     const int32 NM = static_cast<int32>(M.members.size());
     MemberFirst.SetNum(NM);
     MemberCount.SetNum(NM);
+    FoldFirst.Init(INDEX_NONE, NM);
     MemberHidden.Init(0, NM);
     SyncedEnds.SetNum(2 * NM);
     InstanceMember.Reset();
@@ -383,11 +397,12 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         if (MemberHidden[I]) continue;
         const DynamicMemberState& St = Frame->member(static_cast<uint32>(I));
         if (St.failed) {
-            for (int32 K = 0; K < MemberCount[I]; ++K) {
-                Members->UpdateInstanceTransform(MemberFirst[I] + K, kHidden, false, false, true);
+            for (int32 K = 0; K < DrawnCount(I); ++K) {
+                const int32 In = InstanceOf(I, K);
+                Members->UpdateInstanceTransform(In, kHidden, false, false, true);
                 if (D) {
-                    D->RemoveSolid(InstanceSolid[MemberFirst[I] + K]);
-                    InstanceSolid[MemberFirst[I] + K] = INDEX_NONE;
+                    D->RemoveSolid(InstanceSolid[In]);
+                    InstanceSolid[In] = INDEX_NONE;
                 }
             }
             MemberHidden[I] = 1;
@@ -398,9 +413,19 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         if (!bAll && (A - SyncedEnds[2 * I]).SizeSquared() < MinMove2 && (B - SyncedEnds[2 * I + 1]).SizeSquared() < MinMove2)
             continue;
         MemberTransforms(I, X);
-        for (int32 K = 0; K < X.Num(); ++K) {
-            Members->UpdateInstanceTransform(MemberFirst[I] + K, X[K], false, false, true);
-            if (D) D->MoveSolid(InstanceSolid[MemberFirst[I] + K], X[K] * MW);
+        if (X.Num() > MemberCount[I] && FoldFirst[I] == INDEX_NONE) {
+            // Just folded: its second piece gets instances (and solids) of its own at the end.
+            FoldFirst[I] = Members->GetInstanceCount();
+            for (int32 K = MemberCount[I]; K < X.Num(); ++K) {
+                const int32 In = Members->AddInstance(X[K], false);
+                InstanceMember.Add(I);
+                if (InstanceSolid.Num()) InstanceSolid.Add(D ? D->AddSolid(X[K] * MW, this, In) : INDEX_NONE);
+            }
+            bColoursDirty = true;
+        }
+        for (int32 K = 0; K < FMath::Min(X.Num(), DrawnCount(I)); ++K) {
+            Members->UpdateInstanceTransform(InstanceOf(I, K), X[K], false, false, true);
+            if (D) D->MoveSolid(InstanceSolid[InstanceOf(I, K)], X[K] * MW);
         }
         SyncedEnds[2 * I] = A;
         SyncedEnds[2 * I + 1] = B;
@@ -637,8 +662,8 @@ void ADestructBuilding::UpdateColours() {
             L = Mat == EDestructMaterial::Steel ? Lerp(kSteel, kCutSteel, static_cast<float>(1.0 - St.remaining)) : LookOf(Mat);
         }
         const float Data[kCustomFloats] = {L.R, L.G, L.B, L.Metallic, L.Roughness};
-        for (int32 K = 0; K < MemberCount[I]; ++K)
-            Members->SetCustomData(MemberFirst[I] + K, MakeArrayView(Data, kCustomFloats), false);
+        for (int32 K = 0; K < DrawnCount(I); ++K)
+            Members->SetCustomData(InstanceOf(I, K), MakeArrayView(Data, kCustomFloats), false);
     }
     Members->MarkRenderStateDirty();
 }
@@ -652,7 +677,7 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     const double ColoursMs = (FPlatformTime::Seconds() - TC) * 1e3;
     // A wrecking ball no other building has stepped this frame: the frame steps it whenever it may touch it.
     ADestructCrane* Crane = bSimulate ? ADestructCrane::Get(GetWorld()) : nullptr;
-    if (Crane && (!Crane->IsRigged() || Crane->CarriedThisFrame())) Crane = nullptr;
+    if (Crane && (!Crane->IsPresent() || Crane->CarriedThisFrame())) Crane = nullptr;
     if (!bSimulate || (Frame->atRest() && !Crane)) {
         LastSimMs = 0;
         LastSteps = 0;
@@ -671,22 +696,34 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
         auto DirIn = [&](const Eigen::Vector3d& D) -> Eigen::Vector3d {
             return dc::ue::DirToCore(ToWorld.InverseTransformVectorNoScale(FVector(D.x(), D.y(), D.z())));
         };
-        dc::structure::Striker S = Crane->Ball();
-        S.x = PointIn(S.x);
-        S.v = DirIn(S.v);
-        S.anchor = PointIn(S.anchor);
-        S.pull = DirIn(S.pull);
-        S.groundZ = PointIn(Eigen::Vector3d(0, 0, Crane->Ball().groundZ)).z();
+        auto PointOut = [&](const Eigen::Vector3d& M) -> Eigen::Vector3d {
+            const FVector X = ToWorld.TransformPosition(dc::ue::ToUE(M - C)) / 100.0;
+            return Eigen::Vector3d(X.X, X.Y, X.Z);
+        };
+        auto DirOut = [&](const Eigen::Vector3d& D) -> Eigen::Vector3d {
+            const FVector V = ToWorld.TransformVectorNoScale(dc::ue::DirToUE(D));
+            return Eigen::Vector3d(V.X, V.Y, V.Z);
+        };
+        const dc::structure::Striker& Hung = Crane->Ball();
+        dc::structure::Striker S = Hung;
+        S.x = PointIn(Hung.x);
+        S.v = DirIn(Hung.v);
+        S.anchor = PointIn(Hung.anchor);
+        S.anchorV = DirIn(Hung.anchorV);
+        S.pull = DirIn(Hung.pull);
+        S.cableImpulse = DirIn(Hung.cableImpulse);
+        S.groundZ = PointIn(Eigen::Vector3d(0, 0, Hung.groundZ)).z();
         LastSteps = Frame->advance(Seconds, S);
         if (S.carried) {
-            dc::structure::Striker Back = Crane->Ball();
-            const FVector X = ToWorld.TransformPosition(dc::ue::ToUE(S.x - C)) / 100.0;
-            const FVector V = ToWorld.TransformVectorNoScale(dc::ue::DirToUE(S.v));
-            Back.x = Eigen::Vector3d(X.X, X.Y, X.Z);
-            Back.v = Eigen::Vector3d(V.X, V.Y, V.Z);
-            Back.peakForce = S.peakForce;
-            Back.blows = S.blows;
-            Back.broken = S.broken;
+            // Everything it carries comes back (the cable paid out, the brake slipped, the impulses on the tip).
+            dc::structure::Striker Back = S;
+            Back.x = PointOut(S.x);
+            Back.v = DirOut(S.v);
+            Back.anchor = PointOut(S.anchor);
+            Back.anchorV = DirOut(S.anchorV);
+            Back.pull = DirOut(S.pull);
+            Back.cableImpulse = DirOut(S.cableImpulse);
+            Back.groundZ = Hung.groundZ;
             Crane->TakeBall(Back);
         }
         if (LastSteps == 0) {
@@ -704,6 +741,9 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
         if (Ev.kind == DynamicEvent::Kind::Removed || Ev.kind == DynamicEvent::Kind::Detached) {
             SpawnMemberDebris(static_cast<int32>(Ev.member), Ev);
             ++Pieces;
+        } else if (Ev.kind == DynamicEvent::Kind::Folded) {
+            UE_LOG(LogDestructBuilding, Log, TEXT("%s: member %u folded by the wrecking ball, %.0f mm deep so far, %.0f %% along it"),
+                   *GetName(), Ev.member, 1e3 * Frame->member(Ev.member).foldDepth, 100.0 * Frame->member(Ev.member).foldAt);
         }
     }
     const double T2 = FPlatformTime::Seconds();
@@ -827,9 +867,15 @@ FString ADestructBuilding::DescribeMotion() const {
                Frame->nodeAddedMass(FastNode), Frame->nodeSupported(FastNode) ? TEXT("supported") : TEXT("loose"), *On);
     }
     const DynamicFrame::WakeStats& WS = Frame->wakeStats();
-    return FString::Printf(TEXT("%s: fastest node %.2f m/s, highest %.1f m, %.1f t of debris on %d nodes%s (woken by debris force %llu, "
+    // Folded steel members, by the wrecking ball: how many, and the deepest fold.
+    int32 Folds = 0;
+    double Deepest = 0;
+    for (uint32 I = 0; I < Frame->memberCount(); ++I)
+        if (Frame->member(I).folded && !Frame->member(I).failed) ++Folds, Deepest = FMath::Max(Deepest, Frame->member(I).foldDepth);
+    const FString Folded = Folds ? FString::Printf(TEXT(", %d folded (deepest %.0f mm)"), Folds, 1e3 * Deepest) : FString();
+    return FString::Printf(TEXT("%s: fastest node %.2f m/s, highest %.1f m%s, %.1f t of debris on %d nodes%s (woken by debris force %llu, "
                                 "mass %llu, blows %llu; quiet broken %llu times, last node %u at %.4f m/s)"),
-                           *GetName(), Fastest, Highest, DebrisMass / 1000.0, DebrisNodes.Num(),
+                           *GetName(), Fastest, Highest, *Folded, DebrisMass / 1000.0, DebrisNodes.Num(),
                            Frame->atRest() ? TEXT(", at rest") : TEXT(""), WS.force, WS.mass, WS.impulse, WS.quietBroken,
                            WS.lastNode, WS.lastSpeed);
 }
