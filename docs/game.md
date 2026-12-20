@@ -134,6 +134,11 @@ Checked for 0.2.0 (2026-12-20): the packaged game passes `test_game.sh` (24 chec
 the downloaded archive matches its checksum, holds no run data, starts and draws the block. Reports and the
 update check weren't changed since 0.1.0 and weren't checked again.
 
+Checked for 0.3.0 (2026-12-20): the packaged game passes `test_game.sh` (30 checks, the wrecking ball's among
+them); the downloaded archive matches its checksum, holds no run data, starts, says "0.3.0 is the newest" from the
+update check, and brings in the crane and swings the ball in a scripted run (screenshot). Reports weren't changed
+and weren't checked again.
+
 Use `--no-present` for anything timed: NVIDIA's Vulkan driver can't present to Xvfb directly and copies every
 frame through the X socket, about 40 ms a frame at 1080p (measured with perf: 82 % of the RHI thread in
 `xcb_put_image`). Screenshots work either way.
