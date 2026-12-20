@@ -1,0 +1,19 @@
+# Frame-time benchmark: a jackhammer on the concrete tower's corner ground column (building 2, column 0 0) until
+# it fails and the bays round it fall. Tool power 20x (dc.ToolPower): through the 0.75 m column in about 26 s
+# instead of 8.5 min. Run uncapped: tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench_jackhammer.txt
+waitshaders 600
+cam -19.1 98 1.0 0 0
+aim 2 0 0 0
+tool 3
+exec dc.ToolPower 20
+wait 3
+exec csvprofile start
+wait 0.5
+bench 40 jackhammer async
+use 26
+debrisinfo
+wait 14
+exec csvprofile stop
+debrisinfo
+wait 2
+quit

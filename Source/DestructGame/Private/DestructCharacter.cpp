@@ -22,12 +22,18 @@
 #include "InputModifiers.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "HAL/IConsoleManager.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogDestructPlayer, Log, All);
 
 namespace {
 
 const float kTimeScales[] = {0.01f, 0.02f, 0.05f, 0.1f, 0.25f, 0.5f, 1.f, 2.f, 4.f};
+
+// Tools take material away at real rates; this multiplies the rate, for players who'd rather not spend eight
+// minutes on a column with a jackhammer (docs/decisions.md). Charges and their blast are not affected.
+TAutoConsoleVariable<float> CVarToolPower(TEXT("dc.ToolPower"), 1.f,
+                                          TEXT("Tool cutting rate as a multiple of the real one, 1 to 100 (default 1)"));
 
 }  // namespace
 
@@ -277,7 +283,8 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
         return;
     }
     const double Area = B->MemberArea(TargetMember);
-    const double Rate = Spec.CutRate[static_cast<int>(B->MemberMaterial(TargetMember))];
+    const double Rate = Spec.CutRate[static_cast<int>(B->MemberMaterial(TargetMember))] *
+                        FMath::Clamp(CVarToolPower.GetValueOnGameThread(), 1.f, 100.f);
     double Removed = 0;
     if (Spec.BlowsPerSecond > 0) {
         BlowTimer += DeltaSeconds;

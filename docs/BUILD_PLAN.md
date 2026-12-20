@@ -38,10 +38,10 @@ The core loop: walk up to a building, damage its structure, watch it respond.
       *Done except the wrecking ball (docs/game.md).*
 - [x] Inspect mode: member load and capacity, stress overlay.
 - [x] Time controls and free camera.
-- [ ] Benchmarks: jackhammer a column to failure; drop a 30-storey tower; frame time at 120 fps or the
+- [x] Benchmarks: jackhammer a column to failure; drop a 30-storey tower; frame time at 120 fps or the
       shortfall written down.
-      *Packaged build: 6.0 ms p50, 7.9 ms p99 for a cut column on the test block (docs/game.md); the 30-storey
-      drop and jackhammer runs are still to do.*
+      *Packaged build (docs/game.md, "Frame time"): a cut column 6.0 / 7.9 ms p50 / p99, the jackhammer
+      4.65 / 7.09 ms; the 30-storey drop 110 / 146 ms, 13x short, nearly all in the structure solver.*
 - [x] Spike, early in M1: how many Chaos debris bodies hold 120 fps. If too few, evaluate moving rigid bodies
       to Jolt (MIT) before building more on Chaos.
       *About 500 with one actor per piece; Jolt is 3-5x faster on a large pile, and the per-actor overhead

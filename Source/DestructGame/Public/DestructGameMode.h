@@ -25,7 +25,8 @@
 //                         stepped 1/FPS a frame (tools/video.sh makes an MP4 of them)
 //   sendreport S TEXT...  send TEXT as a problem report and wait (at most S seconds) for the server's answer
 // The update check runs only without a script, or with -DcUpdateCheck.
-//   bench S NAME          record frame times for S seconds into Saved/Bench/NAME.csv and the log
+//   bench S NAME [async]  record frame times for S seconds into Saved/Bench/NAME.csv and the log; the script
+//                         waits for it, or with async goes on meanwhile (to bench a tool in use)
 //   quit
 // Each command is logged with "DcScript:" so test runners can follow it.
 #pragma once
@@ -77,6 +78,7 @@ private:
     double WalkUntil = 0;
 
     bool bBench = false;
+    bool bBenchAsync = false;
     double BenchUntil = 0;
     FString BenchName;
     TArray<float> BenchFrameMs, BenchSimMs;

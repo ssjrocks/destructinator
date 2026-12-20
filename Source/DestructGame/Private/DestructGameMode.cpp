@@ -148,7 +148,7 @@ void ADestructGameMode::Tick(float DeltaSeconds) {
 void ADestructGameMode::RunCommands() {
     const double Now = FPlatformTime::Seconds();
     while (Next < Script.Num()) {
-        if (bBench) return;
+        if (bBench && !bBenchAsync) return;
         if (Now < WaitUntil) {
             if (WaitFor == EWait::Time) return;
             if (WaitFor == EWait::Rest) {
@@ -242,8 +242,10 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         Player->SetInspect(FCString::Atoi(*A[1]) != 0);
     } else if (Cmd == TEXT("slomo") && A.Num() == 2) {
         UGameplayStatics::SetGlobalTimeDilation(this, static_cast<float>(F(1)));
-    } else if (Cmd == TEXT("bench") && A.Num() == 3) {
+    } else if (Cmd == TEXT("bench") && (A.Num() == 3 || (A.Num() == 4 && A[3] == TEXT("async")))) {
+        if (bBench) FinishBench();
         bBench = true;
+        bBenchAsync = A.Num() == 4;
         BenchUntil = Now + F(1);
         BenchName = A[2];
         BenchFrameMs.Reset();

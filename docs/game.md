@@ -149,6 +149,30 @@ them, so later runs don't. Shipping a pipeline cache with the game would fix the
 Measuring pitfall: Unreal's CSV profiler acts on `csvprofile start` / `stop` a frame late and then writes its
 file, dumps async loads and benchmarks itself, about 50 ms in one frame. An earlier version of the bench script
 stopped and restarted it in the frame of the cut and measured that as a 59 ms hitch.
+
+### Jackhammer and a 30-storey drop (2026-12-20)
+
+Same setup, packaged (Development), `--fps 0 --no-present`:
+
+- `tools/scripts/bench_jackhammer.txt`: the jackhammer on the concrete tower's corner ground column at tool power
+  20 (`dc.ToolPower`: 26 s instead of 8.5 min) until it fails and the bays round it come down, 40 s.
+  **4.65 ms p50, 7.09 ms p99, 9.2 ms worst** (215 / 141 fps); the structure solver 0.34 / 1.74 ms. So this holds
+  120 fps at the 99th percentile.
+- `tools/scripts/bench_drop30.txt`: all 49 ground columns of the 30-storey steel tower cut at once, 30 s.
+  **110 ms p50, 146 ms p99** (9 / 7 fps). The shortfall is about 13x at the median, and it is the structure
+  solver: the game thread takes 73.5 ms a frame, of which the tower's frame takes 58 ms (p99 92 ms). The GPU takes
+  15 ms (34 ms p99), the debris world (2900-3000 pieces) and everything else on the game thread about 11 ms.
+  With frames this long the simulation is capped at 1/30 s a frame (`MaxSimPerFrame`), so the collapse plays
+  about 3x slower than real time.
+
+  Why the frame is slow: during the collapse it takes 56 steps per 1/30 s (a 0.6 ms stable step, set by the
+  stiffest member still in it), about 1 ms each for its 4000-odd members, and it keeps stepping all of them while
+  the pile settles (82 ms a tick 30 s after the cut, nodes still at 2 m/s). Ways to close the gap, none tried
+  yet: parts of the frame at rest go to sleep on their own (by connected piece) instead of the whole frame
+  waiting for its last node; loose pieces leave the frame for the debris world as rigid bodies
+  (`detachLoosePieces`, written but off); a larger stable step from selective mass scaling of the few stiffest
+  short members.
+
 ## Known problems
 
 - The first 10-20 s of the first run stutter while the driver compiles pipelines (no bundled pipeline cache yet).
