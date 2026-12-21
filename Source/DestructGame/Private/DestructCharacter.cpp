@@ -42,6 +42,9 @@ TAutoConsoleVariable<float> CVarToolPower(TEXT("dc.ToolPower"), 1.f,
 
 ADestructCharacter::ADestructCharacter() {
     PrimaryActorTick.bCanEverTick = true;
+    // After the buildings have stepped: what the player aims at is traced in the debris world, which steps on a
+    // worker from the end of the last frame until the first building is done stepping (ADestructDebris::Join).
+    PrimaryActorTick.TickGroup = TG_PostPhysics;
     GetCapsuleComponent()->InitCapsuleSize(35.f, 90.f);
     Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
     Camera->SetupAttachment(GetCapsuleComponent());

@@ -391,12 +391,30 @@ void ADestructBuilding::RemoveSolids() {
     SlabSolid.Reset();
 }
 
+void ADestructBuilding::DrawMember(int32 Instance, const FTransform& T) {
+    if (bDrawLate) LateMembers.Emplace(Instance, T);
+    else Members->UpdateInstanceTransform(Instance, T, false, false, true);
+}
+
+void ADestructBuilding::DrawSlab(int32 Panel, const FTransform& T) {
+    if (bDrawLate) LateSlabs.Emplace(Panel, T);
+    else Slabs->UpdateInstanceTransform(Panel, T, false, false, true);
+}
+
+void ADestructBuilding::DrawLate() {
+    for (const auto& [In, T] : LateMembers) Members->UpdateInstanceTransform(In, T, false, false, true);
+    for (const auto& [P, T] : LateSlabs) Slabs->UpdateInstanceTransform(P, T, false, false, true);
+    LateMembers.Reset();
+    LateSlabs.Reset();
+}
+
 void ADestructBuilding::SyncInstances(bool bAll) {
     TArray<FTransform, TInlineAllocator<4>> X;
     ADestructDebris* D = InstanceSolid.Num() ? Debris() : nullptr;
+    const ADestructDebris* Drawn = Debris();
+    bDrawLate = !bAll && Drawn && Drawn->StepsAlongside();
     const FTransform& MW = Members->GetComponentTransform();
     const FTransform& SW = Slabs->GetComponentTransform();
-    bool bMembersMoved = false, bSlabsMoved = false;
     const int32 NM = MemberFirst.Num();
     constexpr float MinMove2 = 0.3f * 0.3f;  // cm^2: closer than 3 mm isn't worth a transform update
     for (int32 I = 0; I < NM; ++I) {
@@ -405,14 +423,13 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         if (St.failed) {
             for (int32 K = 0; K < DrawnCount(I); ++K) {
                 const int32 In = InstanceOf(I, K);
-                Members->UpdateInstanceTransform(In, kHidden, false, false, true);
+                DrawMember(In, kHidden);
                 if (D) {
                     D->RemoveSolid(InstanceSolid[In]);
                     InstanceSolid[In] = INDEX_NONE;
                 }
             }
             MemberHidden[I] = 1;
-            bMembersMoved = true;
             continue;
         }
         const FVector3f A(NodeLocal(Frame->memberNode(I, 0))), B(NodeLocal(Frame->memberNode(I, 1)));
@@ -430,12 +447,11 @@ void ADestructBuilding::SyncInstances(bool bAll) {
             bColoursDirty = true;
         }
         for (int32 K = 0; K < FMath::Min(X.Num(), DrawnCount(I)); ++K) {
-            Members->UpdateInstanceTransform(InstanceOf(I, K), X[K], false, false, true);
+            DrawMember(InstanceOf(I, K), X[K]);
             if (D) D->MoveSolid(InstanceSolid[InstanceOf(I, K)], X[K] * MW);
         }
         SyncedEnds[2 * I] = A;
         SyncedEnds[2 * I + 1] = B;
-        bMembersMoved = true;
     }
     for (int32 P = 0; P < SlabShown.Num(); ++P) {
         if (!SlabShown[P]) continue;
@@ -444,27 +460,27 @@ void ADestructBuilding::SyncInstances(bool bAll) {
             BreakSlab(P);
             BreakMs += (FPlatformTime::Seconds() - B0) * 1e3;
             ++SlabsBroken;
-            bSlabsMoved = true;
             continue;
         }
         FTransform T;
         if (!SlabTransform(P, T)) continue;
         const FVector3f L(T.GetLocation());
         if (!bAll && (L - SlabSynced[P]).SizeSquared() < MinMove2) continue;
-        Slabs->UpdateInstanceTransform(P, T, false, false, true);
+        DrawSlab(P, T);
         if (D && SlabSolid.IsValidIndex(P)) D->MoveSolid(SlabSolid[P], T * SW);
         SlabSynced[P] = L;
-        bSlabsMoved = true;
     }
-    if (bMembersMoved) Members->MarkRenderStateDirty();
-    if (bSlabsMoved) Slabs->MarkRenderStateDirty();
+    bDrawLate = false;
+    // (No MarkRenderStateDirty: the instance updates go to the renderer as they are, at the end of the frame. Making
+    // the render state again re-adds the whole mesh to Lumen's scene, and Lumen captures every card of every instance
+    // again: in the 30-storey drop that was its whole budget, 20 ms of GPU a frame, for as long as anything moved.)
 }
 
 void ADestructBuilding::BreakSlab(int32 Panel) {
     SlabShown[Panel] = 0;
     FTransform T;
     const bool bOk = SlabTransform(Panel, T);
-    Slabs->UpdateInstanceTransform(Panel, kHidden, false, false, true);
+    DrawSlab(Panel, kHidden);
     if (SlabSolid.IsValidIndex(Panel)) {
         if (ADestructDebris* D = Debris()) D->RemoveSolid(SlabSolid[Panel]);
         SlabSolid[Panel] = INDEX_NONE;
@@ -674,7 +690,7 @@ void ADestructBuilding::UpdateColours() {
         for (int32 K = 0; K < DrawnCount(I); ++K)
             Members->SetCustomData(InstanceOf(I, K), MakeArrayView(Data, kCustomFloats), false);
     }
-    Members->MarkRenderStateDirty();
+    // (Sent as instance changes, without making the render state again: see SyncInstances.)
 }
 
 void ADestructBuilding::TraceStep() {
@@ -745,6 +761,7 @@ void ADestructBuilding::TraceStep() {
 void ADestructBuilding::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     if (!Frame) return;
+    DrawLate();  // last frame's moves, drawn with the debris as last frame's step left it
     ColourTimer += DeltaSeconds;
     const double TC = FPlatformTime::Seconds();
     if (bColoursDirty || (bShowUtilisation && ColourTimer > 0.1)) UpdateColours();
@@ -832,12 +849,17 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     if (TotalMs > 8.0 && St.steps > 0) {
         // And the solver's steps (microseconds each): members, topology, slab grid and search, nodes.
         const double Us = 1e6 / double(St.steps);
+        int32 Awake = 0;
+        for (uint32 N = 0; N < uint32(Frame->nodeCount()); ++N) Awake += !Frame->asleep(N);
         UE_LOG(LogDestructBuilding, Log,
                TEXT("%s: slow tick %.1f ms: colours %.1f, solver %.1f (%d steps: members %.0f us, topology %.0f, slab grid %.0f, "
-                    "slab search %.0f, nodes %.0f, rest %.0f), debris %.1f (%d members), sync %.1f (slabs broken %d in %.1f)"),
+                    "slab search %.0f, nodes %.0f, rest %.0f; slab tests a step %.0f, %.0f near their boxes, %.0f near their planes, "
+                    "%.0f over one; %d nodes, %d awake), debris %.1f (%d members), sync %.1f (slabs broken %d in %.1f)"),
                *GetName(), TotalMs, ColoursMs, LastSimMs, LastSteps, St.members * Us, St.topology * Us, St.panelGrid * Us,
                St.panelSearch * Us, St.nodes * Us,
-               (St.rest + St.pending + St.panelCorners) * Us,
+               (St.rest + St.pending + St.panelCorners) * Us, double(St.candidates) / double(St.steps),
+               double(St.nearBox) / double(St.steps), double(St.nearPlane) / double(St.steps), double(St.over) / double(St.steps),
+               int32(Frame->nodeCount()), Awake,
                (T2 - T1) * 1e3, Pieces, (T3 - T2) * 1e3, SlabsBroken, BreakMs);
     }
     Frame->resetStepTimes();

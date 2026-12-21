@@ -26,7 +26,7 @@ def stamp(line):
 
 t0 = next(t for t in map(stamp, log) if t is not None)
 tower = re.compile(re.escape(building) + r": slow tick ([0-9.]+) ms: colours ([0-9.]+), solver ([0-9.]+) \(([0-9]+) steps: members ([0-9]+) us, "
-                   r"topology ([0-9]+), slab grid ([0-9]+), slab search ([0-9]+), nodes ([0-9]+), rest ([0-9]+)\), debris ([0-9.]+).*sync ([0-9.]+)")
+                   r"topology ([0-9]+), slab grid ([0-9]+), slab search ([0-9]+), nodes ([0-9]+), rest ([0-9]+)[;)].*?debris ([0-9.]+).*sync ([0-9.]+)")
 debris = re.compile(r"LogDestructDebris: slow tick ([0-9.]+) ms: step ([0-9.]+) \(([0-9]+) steps, ([0-9]+) pieces, ([0-9]+) moving, ([0-9]+) bodies "
                     r"awake, ([0-9]+) solids moved: send ([0-9.]+), Jolt ([0-9.]+), read ([0-9.]+), loads ([0-9.]+).*loads out ([0-9.]+), redraw ([0-9.]+)")
 b, d = {}, {}

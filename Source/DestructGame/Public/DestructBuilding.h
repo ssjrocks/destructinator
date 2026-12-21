@@ -165,6 +165,14 @@ private:
     // Per model node: the deepest band of wall lying across it, m. Upright wall is drawn between the bands.
     TArray<float> BandDepth;
     TArray<FVector3f> SlabSynced;  // slab centre at the last instance update
+    // When the debris world steps on a worker (ADestructDebris::StepsAlongside), the debris drawn in a frame is
+    // where the last frame's step left it: members and slabs are drawn a frame late too, with it. Their solids in
+    // the debris world move at once (the step at the end of this frame takes them there).
+    void DrawMember(int32 Instance, const FTransform& T);
+    void DrawSlab(int32 Panel, const FTransform& T);
+    void DrawLate();  // last frame's moves
+    bool bDrawLate = false;
+    TArray<TPair<int32, FTransform>> LateMembers, LateSlabs;
     // Collision for the player. The meshes have none: an instance's collision body moves with it, and in the
     // 30-storey drop moving 10 000 of them took 13-21 ms a frame. Boxes stand in for the members and slabs near
     // the player instead (what the player walks on and bumps into); what the player aims at is traced in the

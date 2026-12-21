@@ -237,11 +237,17 @@ Same setup, packaged (Development), `--fps 0 --no-present`:
   **4.65 ms p50, 7.09 ms p99, 9.2 ms worst** (215 / 141 fps); the structure solver 0.34 / 1.74 ms. So this holds
   120 fps at the 99th percentile.
 - `tools/scripts/bench_drop30.txt`: all 49 ground columns of the 30-storey steel tower cut at once, 30 s.
-  **47.2 ms p50, 87.0 ms p99, 93.8 ms worst** in 0.4.1 (21 / 11 fps; an earlier build: 46.1 / 92.1 ms; 0.4.0:
-  110 ms p50, 146 ms p99). Still about 5.5x short of 120 fps at the median. The game thread takes 33-36 ms a
-  frame: the tower's frame 17.8 ms (p99 27.3 ms; 58 ms in 0.4.0), the debris world most of the rest (Jolt about
-  16 ms for its four 1/120 s steps, 2400 of 2600 pieces awake). The GPU takes 15.5-17.6 ms. The collapse plays slower than real time while frames are
-  long (`MaxSimPerFrame`, 1/30 s): 24 s simulated in the first 40 s after the cut, then about real time.
+  **11.2-11.3 ms p50, 30-34 ms p99, 38-41 ms worst** (3 runs, 2026-12-22; 0.4.1: 47.2 / 87.0 / 93.8 ms; 0.4.0:
+  110 ms p50, 146 ms p99). Three changes since 0.4.1: buildings have no Unreal collision (boxes stand in near the
+  player), instanced meshes no longer have their render state remade every frame (that made Lumen recapture
+  every card: 20 ms of GPU a frame), and the debris world steps on a worker alongside the buildings (docs/
+  decisions.md, 2026-12-21 and 2026-12-22). By 5 s window from the cut: frames 14, 20, 14.6, 10.9, 10.8, 10.6 ms,
+  then 6.5 ms (about 150 fps) once the heap has settled. At the peak (5-15 s) the game thread is the limit, 13-18
+  ms, nearly all of it the tower's own solver (about 40 steps of 0.6 ms a frame, the slab contact search 70 % of
+  its CPU time); later the render thread, 10-11 ms while 10 000 instances move (mostly waiting for its tasks on a
+  CPU that Jolt and the solver fill). The GPU takes 4-6 ms. Jolt takes 5-15 ms a step on its worker; the game
+  thread waits 0-2 ms for it. The collapse plays slower than real time only while frames are over 1/30 s
+  (`MaxSimPerFrame`).
 
   What changed (docs/structure-solver.md): slab contacts found through a dense 3D grid of cells, each slab's
   triangles worked out once a step (exact; the step in the pile 1.4-1.6 ms down to 0.29 ms), and nodes sleeping on
@@ -266,6 +272,10 @@ Same setup, packaged (Development), `--fps 0 --no-present`:
   must likewise start clear of what's around it.
 - `dc.Debris.Load` sets what debris does to buildings (1 its resting mass, 2 landing blows, 3 both, the default;
   0 nothing), for finding faults. Blows without the mass are wrong: they strike nodes without the debris on them.
+- The debris world steps on a worker thread, a frame behind the buildings, which are drawn a frame late to match
+  (`dc.Debris.Async 1`; 0 steps it on the game thread at the end of the frame). While the crane is out it always
+  steps on the game thread. `dc.Debris.Threads` sets Jolt's threads (0, the default: the CPU's threads less four,
+  at most 16; 8 and 4 made the 30-storey drop's p99 worse, 25-46 ms against 30).
 - Debris pieces are left out of Lumen's scene (`dc.Debris.Lumen 0`): lit and shadowed, but they don't bounce
   light (docs/spikes/debris.md).
 - Members draw as plain boxes and plates; the modular Nanite kit is still to do.

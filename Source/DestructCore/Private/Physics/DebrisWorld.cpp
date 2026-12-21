@@ -1184,6 +1184,15 @@ std::uint32_t DebrisWorld::solidCount() const { return m->solids; }
 
 void DebrisWorld::optimize() { m->sys.OptimizeBroadPhase(); }
 
+void DebrisWorld::setThreads(int n) {
+    n = std::max(1, n);
+    if (n == m->s.threads) return;
+    m->s.threads = n;
+    m->jobs->SetNumThreads(n - 1);
+}
+
+int DebrisWorld::threads() const { return m->s.threads; }
+
 int DebrisWorld::advance(double dt) {
     const auto t0 = std::chrono::steady_clock::now();
     m->accum = std::min(m->accum + std::max(0.0, dt), m->h * m->s.maxStepsPerAdvance);

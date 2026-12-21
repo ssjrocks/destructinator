@@ -2,6 +2,33 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-22: instance changes go to the renderer as changes; Jolt gets all but four of the CPU's threads
+
+- **Instanced meshes never have their render state made again for a move or a colour change**
+  (`MarkRenderStateDirty`). `UpdateInstanceTransform` and `SetCustomData` already send each change at the end of
+  the frame. Remaking the render state took the whole mesh out of the scene and put it back: Lumen then dropped
+  and re-added every card of every instance and spent its whole capture budget recapturing them (300 card pages a
+  frame, one render pass each, about 65 µs apiece on the RTX 5080). In the 30-storey drop that was 20 ms of GPU
+  time every frame for as long as anything in the tower moved (60 s), and 15 ms of render thread
+  (`FetchVisibilityForPrimitives`). After: Lumen's update 0.4-2.6 ms, the GPU 4-6 ms. Found with
+  `r.GPUCsvStatsEnabled 1` (per-pass GPU times in the CSV) and `profilegpu`.
+- **Jolt's workers: the CPU's threads less four, at most 16** (was 8): 17-25 % less time per moving piece in the
+  drop.
+- **The debris world steps on a worker, alongside the buildings** (`dc.Debris.Async`, on by default). The
+  debris actor ticks last in the frame and hands the step to a background task; it runs on while the frame goes
+  out and the next frame's buildings step, and the first building to move a solid or add a piece waits for it
+  (`ADestructDebris::Join`), as does anything else that reads the world. The physics is the same as stepping in
+  turn: each step still moves the structure's solids from where they were to where this frame's buildings put
+  them. What changes is drawing and timing. The debris drawn in a frame is where the last frame's step left it,
+  so members and slabs are drawn a frame late too, with it (their solids move at once), and a new piece starts
+  where its material was a frame earlier (wound back by its speed), which that step brings to where it broke
+  off. Debris loads reach a building a frame later (8-16 ms: nothing a frame's motion shows). The player's tick
+  moved after the buildings' (what the player aims at is traced in the debris world). While the crane is out
+  the world steps on the game thread (the crane steps its ball in it from its own tick). In the 30-storey drop
+  the game thread waits 0.2-1.6 ms for a step that takes Jolt 5-15 ms: frames 11.3 ms p50 and 33.9 ms p99,
+  from 34.7 and 75.0. The frame is now limited by the tower's own solver at the peak of the collapse (15-20 ms)
+  and by the render thread while 10 000 instances move (10-14 ms).
+
 ## 2026-12-21: buildings have no collision in Unreal; boxes stand in near the player, aiming traces Jolt
 
 - **The buildings' instanced meshes have no collision.** Unreal moves an instance's collision body with it, one

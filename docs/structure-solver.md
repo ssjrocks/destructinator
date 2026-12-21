@@ -425,6 +425,15 @@ sleeping (above), the frame costs 4.0 ms per 1/60 s of simulation 30 s after the
 the tests and the game: the contact bounce cap, node sleeping and debris joining over 2 s. Inside Unreal the engine's task graph runs these loops instead,
 next to rendering and Chaos, so the game figures will be lower. That is to be measured in M1.
 
+Tried and dropped (2026-12-22): per-node slab lists (Verlet lists). Each node kept the slabs within a skin of
+touching it, and the grid was searched again only once slab corners had moved a quarter of the skin. That was
+exact (same fingerprint, and a 10-storey drop to the last bit), but no faster: 235-254 us a step, 6-12 s after
+the cut, with skins of 0-20 cm. The grid was built a tenth as often (36 to 20 us a step), but the search grew
+(102 to 139 us): making the lists costs more than they save. In a pancaked pile the work is genuine. A node sits
+at the corners of four slabs on each floor, and 6-12 floors lie within one contact band, so each awake node is
+within reach of about 32 slabs: 64 triangles near their planes and 12 under it, every step. In the game the
+slab search is 70 % of the solver's CPU time in the 30-storey drop (perf, 24 s from 2 s after the cut).
+
 ## Not realistic yet
 
 - **No floor slabs as members.** Their weight reaches the beams by tributary width, but their strength

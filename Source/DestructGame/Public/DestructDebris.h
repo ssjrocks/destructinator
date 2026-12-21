@@ -7,6 +7,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Tasks/Task.h"
 
 #include "DestructDebris.generated.h"
 
@@ -65,10 +66,19 @@ public:
     };
     bool TraceStructure(const FVector& Start, const FVector& End, FStructureHit& Hit) const;
     // The world itself, for what lives in it (the crane); it lasts as long as the last holder.
+    // (Whoever holds it steps with it: while anyone else holds it, the world steps in this actor's tick.)
     TSharedPtr<dc::physics::DebrisWorld> SharedWorld() {
         W();
         return Sim;
     }
+    // The world steps on a worker thread from the end of one frame into the next, alongside the buildings' own
+    // steps (dc.Debris.Async). Every use of it waits for that step first, here; the step's results (loads on the
+    // buildings, the pieces' poses) are handed out then. A building waits right after its own steps, when it
+    // first moves a solid or adds a piece.
+    void Join() const;
+    // Whether this frame's step goes to a worker: the debris drawn next frame is then where it is at the end of
+    // this frame's step, so buildings draw what they move this frame next frame, with it.
+    bool StepsAlongside() const;
     void Optimize();  // after adding many solids at once
 
     int32 NumPieces() const;
@@ -81,8 +91,14 @@ public:
 
 protected:
     virtual void Tick(float DeltaSeconds) override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    virtual void BeginDestroy() override;
 
 private:
+    void FinishStep();         // after a step on a worker: loads out, redraw, the slow-step log
+    UE::Tasks::FTask Pending;  // the step in flight
+    int32 AsyncSteps = 0;      // what it did (written by the worker, read after the wait)
+    double AsyncMs = 0, WaitedMs = 0;
     dc::physics::DebrisWorld& W();
     void Redraw();
     void DispatchLoads();

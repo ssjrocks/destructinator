@@ -10,6 +10,7 @@
 #include "GameFramework/Character.h"
 #include "Kismet/GameplayStatics.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformMisc.h"
 #include "HAL/PlatformTime.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
@@ -33,6 +34,21 @@ TAutoConsoleVariable<int32> CVarDebrisLumen(
     TEXT("lit and cast shadows, but Lumen ignores them. Lumen's surface-cache update for moving pieces cost 9 ms of ")
     TEXT("GPU time at 4000 pieces (docs/spikes/debris.md); the look differs little (screen traces still shade piles)."));
 
+TAutoConsoleVariable<int32> CVarDebrisThreads(
+    TEXT("dc.Debris.Threads"), 0,
+    TEXT("Jolt's worker threads for the debris world, the calling thread included; 0 (default): chosen from the CPU."));
+
+int32 AutoDebrisThreads() {
+    // All but four of the CPU's threads (the render, RHI and audio threads and the rest of the game), at most 16.
+    return FMath::Clamp(FPlatformMisc::NumberOfCoresIncludingHyperthreads() - 4, 2, 16);
+}
+
+TAutoConsoleVariable<int32> CVarDebrisAsync(
+    TEXT("dc.Debris.Async"), 1,
+    TEXT("1 (default): the debris world steps on a worker from the end of a frame into the next, alongside the ")
+    TEXT("buildings' own steps, and the buildings draw their members a frame late, with the debris; 0: it steps at the ")
+    TEXT("end of the frame on the game thread. It does that anyway while the crane is out (it steps its ball in it)."));
+
 // Unreal transforms (cm, the unit cube scaled to the box's size in m) to the debris world's boxes (m).
 bool Finite(const FTransform& T) {
     return !T.ContainsNaN() && T.GetLocation().GetAbsMax() < 1e8;  // within 1000 km
@@ -50,8 +66,9 @@ void ToBox(const FTransform& T, Eigen::Vector3d& Centre, Eigen::Quaterniond& Rot
 
 ADestructDebris::ADestructDebris() {
     PrimaryActorTick.bCanEverTick = true;
-    // After the buildings (pre-physics), so the members they moved this frame count in this frame's step.
-    PrimaryActorTick.TickGroup = TG_PostPhysics;
+    // Last in the frame: every building has stepped and moved its solids, the crane has hung its loads, the player
+    // has moved. A step on a worker then runs on while the frame goes out and the next one's buildings step.
+    PrimaryActorTick.TickGroup = TG_LastDemotable;
     static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> MaterialFinder(
         TEXT("/Game/Destruct/M_Structure.M_Structure"));
@@ -69,13 +86,61 @@ ADestructDebris::ADestructDebris() {
     Pieces->bAffectDistanceFieldLighting = false;
 }
 
+bool ADestructDebris::StepsAlongside() const {
+    // (Not while anything else holds the world: the crane steps its ball in it from its own tick.)
+    return CVarDebrisAsync.GetValueOnGameThread() != 0 && Sim && Sim.GetSharedReferenceCount() == 1;
+}
+
+void ADestructDebris::EndPlay(const EEndPlayReason::Type Reason) {
+    if (Pending.IsValid()) Pending.Wait();  // (nothing to hand out: the buildings are going too)
+    Pending = UE::Tasks::FTask();
+    Super::EndPlay(Reason);
+}
+
+void ADestructDebris::BeginDestroy() {
+    if (Pending.IsValid()) Pending.Wait();  // (not Join: nothing is handed out any more)
+    Super::BeginDestroy();
+}
+
+void ADestructDebris::Join() const {
+    if (!Pending.IsValid()) return;
+    ADestructDebris* Self = const_cast<ADestructDebris*>(this);
+    const double T0 = FPlatformTime::Seconds();
+    Self->Pending.Wait();
+    Self->Pending = UE::Tasks::FTask();
+    Self->WaitedMs = (FPlatformTime::Seconds() - T0) * 1e3;
+    Self->FinishStep();
+}
+
+void ADestructDebris::FinishStep() {
+    const double T0 = FPlatformTime::Seconds();
+    if (AsyncSteps > 0) DispatchLoads();
+    const double T1 = FPlatformTime::Seconds();
+    Redraw();
+    const double T2 = FPlatformTime::Seconds();
+    // Hitch hunting, as in the tick: the step's own time (on the worker) and what the game thread waited for it.
+    if (AsyncMs > 8.0) {
+        const dc::physics::DebrisWorld::AdvanceTimes& A = Sim->lastAdvanceTimes();
+        UE_LOG(LogDestructDebris, Log,
+               TEXT("slow tick %.1f ms: step %.1f (%d steps, %u pieces, %u moving, %u bodies awake, %d solids moved: send %.1f, Jolt %.1f, read %.1f, "
+                    "loads %.1f (sharing %.1f, passing %.1f), settle %.1f), loads out %.1f, redraw %.1f; alongside, waited %.1f"),
+               WaitedMs + (T2 - T0) * 1e3, AsyncMs, AsyncSteps, Sim->pieceCount(), Sim->activePieces(), Sim->activeBodies(),
+               int32(A.solidsMoved), A.send, A.update, A.read, A.loads, A.loadsShare, A.loadsIgnores, A.settle, (T1 - T0) * 1e3,
+               (T2 - T1) * 1e3, WaitedMs);
+    }
+    AsyncSteps = 0;
+    AsyncMs = 0;
+}
+
 dc::physics::DebrisWorld& ADestructDebris::W() {
+    Join();
     // Made on first use, not in the constructor: that also runs for the class default object, in the editor
     // and the cooker, which must not start Jolt's worker threads.
     if (!Sim) {
         dc::physics::DebrisSettings S;
         S.maxPieces = 32768;
         S.maxSolids = 65536;
+        S.threads = AutoDebrisThreads();
         Sim = MakeShared<DebrisWorld>(S);
         // The ground: the test block's 2 km square, top at z = 0, 100 m deep so nothing fast goes through it.
         Sim->addSolid(Eigen::Vector3d(0, 0, -50), Eigen::Quaterniond::Identity(), Eigen::Vector3d(1000, 1000, 50),
@@ -93,14 +158,17 @@ ADestructDebris* ADestructDebris::Get(UWorld* World) {
 }
 
 FString ADestructDebris::DescribeFar(const FVector& Centre, double RadiusM, int32 N) const {
+    Join();
     return Sim ? FString(UTF8_TO_TCHAR(Sim->describeFar(Centre.X / 100.0, Centre.Y / 100.0, RadiusM, N).c_str())) : FString();
 }
 
 FString ADestructDebris::DescribeAwake(int32 N) const {
+    Join();
     return Sim ? FString(UTF8_TO_TCHAR(Sim->describeAwake(N).c_str())) : FString();
 }
 
 FString ADestructDebris::DescribeSolid(int32 Id) const {
+    Join();
     return Sim && Id >= 0 ? FString(UTF8_TO_TCHAR(Sim->describeSolid(uint32(Id)).c_str())) : FString();
 }
 
@@ -118,9 +186,17 @@ void ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVe
         Order.RemoveAt(0, OrderHead);
         OrderHead = 0;
     }
+    FTransform At = World;
+    if (StepsAlongside()) {
+        // The debris world is a frame behind the buildings (this frame's step comes at the end of it): the piece
+        // starts where its material was then, and that step brings it here.
+        const double Dt = GetWorld()->GetDeltaSeconds();
+        At.AddToTranslation(-VelocityCmS * Dt);
+        if (const double Rate = SpinRadS.Size(); Rate > 0) At.SetRotation(FQuat(SpinRadS / Rate, -Rate * Dt) * World.GetRotation());
+    }
     Eigen::Vector3d C, H;
     Eigen::Quaterniond R;
-    ToBox(World, C, R, H);
+    ToBox(At, C, R, H);
     const FVector V = VelocityCmS / 100.0;
     const uint32 Slot = W().addPiece(C, R, H, MassKg, Eigen::Vector3d(V.X, V.Y, V.Z),
                                      Eigen::Vector3d(SpinRadS.X, SpinRadS.Y, SpinRadS.Z));
@@ -161,6 +237,7 @@ int32 ADestructDebris::AddSolid(const FTransform& World, ADestructBuilding* Owne
 }
 
 bool ADestructDebris::TraceStructure(const FVector& Start, const FVector& End, FStructureHit& Hit) const {
+    Join();
     if (!Sim) return false;
     const FVector A = Start / 100.0, B = End / 100.0;
     dc::physics::DebrisWorld::RayHit R;
@@ -200,11 +277,23 @@ void ADestructDebris::RemoveSolid(int32 Id) {
 
 void ADestructDebris::Optimize() { W().optimize(); }
 
-int32 ADestructDebris::NumPieces() const { return Sim ? static_cast<int32>(Sim->pieceCount()) : 0; }
-int32 ADestructDebris::NumActive() const { return Sim ? static_cast<int32>(Sim->activePieces()) : 0; }
-double ADestructDebris::LastStepMs() const { return Sim ? Sim->lastAdvanceMs() : 0.0; }
+int32 ADestructDebris::NumPieces() const {
+    Join();
+    return Sim ? static_cast<int32>(Sim->pieceCount()) : 0;
+}
+
+int32 ADestructDebris::NumActive() const {
+    Join();
+    return Sim ? static_cast<int32>(Sim->activePieces()) : 0;
+}
+
+double ADestructDebris::LastStepMs() const {
+    Join();
+    return Sim ? Sim->lastAdvanceMs() : 0.0;
+}
 
 FString ADestructDebris::Describe() const {
+    Join();
     if (!Sim) return TEXT("no debris");
     float Lo, Hi, V;
     Sim->stats(Lo, Hi, V);
@@ -221,6 +310,22 @@ void ADestructDebris::Tick(float DeltaSeconds) {
         Pieces->MarkRenderStateDirty();
     }
     if (!Sim) return;
+    Join();  // (normally done: the first building to move a solid waited for it)
+    const int32 Threads = CVarDebrisThreads.GetValueOnGameThread();
+    Sim->setThreads(Threads > 0 ? Threads : AutoDebrisThreads());
+    if (StepsAlongside()) {
+        SyncPlayer();
+        dc::physics::DebrisWorld* World = Sim.Get();  // (EndPlay and BeginDestroy wait for the step)
+        Pending = UE::Tasks::Launch(
+            UE_SOURCE_LOCATION,
+            [this, World, DeltaSeconds] {
+                const double T0 = FPlatformTime::Seconds();
+                AsyncSteps = World->advance(DeltaSeconds);
+                AsyncMs = (FPlatformTime::Seconds() - T0) * 1e3;
+            },
+            UE::Tasks::ETaskPriority::BackgroundHigh);  // (a background worker: the buildings' steps use the others)
+        return;
+    }
     const double T0 = FPlatformTime::Seconds();
     SyncPlayer();
     const int Steps = Sim->advance(DeltaSeconds);
@@ -308,13 +413,14 @@ void ADestructDebris::Redraw() {
         TArray<FTransform> Range;
         Range.SetNumUninitialized(Hi - Lo + 1);
         for (int32 S = Lo; S <= Hi; ++S) Range[S - Lo] = Xf(S);
-        Pieces->BatchUpdateInstancesTransforms(Lo, Range, true, true, false);
+        Pieces->BatchUpdateInstancesTransforms(Lo, Range, true, false, false);
     } else {
         for (const uint32 S : Moved)
             if (int32(S) <= Hi) Pieces->UpdateInstanceTransform(int32(S), Xf(int32(S)), true, false, false);
         for (const int32 S : Changed)
             if (S <= Hi) Pieces->UpdateInstanceTransform(S, Xf(S), true, false, false);
-        Pieces->MarkRenderStateDirty();
     }
+    // (Without making the render state again: the instance changes are sent at the end of the frame by themselves,
+    // and a new render state each frame redoes the whole mesh's scene, ray-tracing and draw-command data.)
     Changed.Reset();
 }

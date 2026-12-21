@@ -58,7 +58,7 @@ public:
 struct DebrisSettings {
     double stepHz = 120.0;       // fixed simulation rate
     int maxStepsPerAdvance = 4;  // a slower frame drops the rest of its time: the debris runs slow, not unstable
-    int threads = 8;             // Jolt worker threads, including the caller (8 does a 4000-piece pile in 0.9 ms)
+    int threads = 8;             // Jolt worker threads, including the caller (the game sets it from the CPU)
     std::uint32_t maxPieces = 32768;
     std::uint32_t maxSolids = 65536;  // boxes the debris lands on: ground, building members, slabs
     double friction = 0.7, restitution = 0.3;
@@ -118,6 +118,9 @@ public:
 
     // After adding many bodies at once (a building's members): rebuilds the broad phase for fast queries.
     void optimize();
+    // Jolt's worker threads, the caller included (between steps only).
+    void setThreads(int n);
+    int threads() const;
 
     // Advances time by dt seconds in fixed steps; returns the number of steps taken.
     int advance(double dt);
