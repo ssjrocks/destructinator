@@ -683,6 +683,9 @@ void ADestructBuilding::TraceStep() {
         double Fastest = 0;
         for (uint32 N = 0; N < Frame->nodeCount(); ++N)
             if (Frame->nodeMass(N) > 0 && Frame->velocity(N).norm() > Fastest) Fastest = Frame->velocity(N).norm(), TraceNode = int32(N);
+        // Or the awake node furthest out of balance (DC_TRACE_WHAT=unbalanced).
+        const char* What = std::getenv("DC_TRACE_WHAT");
+        if (What && FCStringAnsi::Strcmp(What, "unbalanced") == 0) TraceNode = int32(Frame->awakeSummary().worstNode);
         if (TraceNode == INDEX_NONE) return;
         // It and the nodes at the far ends of its members.
         std::vector<uint32> Nodes{uint32(TraceNode)};
@@ -691,6 +694,12 @@ void ADestructBuilding::TraceStep() {
             if (!Frame->member(I).failed && (Frame->memberNode(I, 0) == uint32(TraceNode) || Frame->memberNode(I, 1) == uint32(TraceNode))) {
                 On += FString::Printf(TEXT(" %u (%u-%u)"), I, Frame->memberNode(I, 0), Frame->memberNode(I, 1));
                 Nodes.push_back(Frame->memberNode(I, 0) == uint32(TraceNode) ? Frame->memberNode(I, 1) : Frame->memberNode(I, 0));
+            }
+        // And the nodes resting on slabs it is a corner of (wait a moment for one, as they come and go).
+        if (What && FCStringAnsi::Strcmp(What, "unbalanced") == 0)
+            for (const uint32 N : Frame->nodesOnPanelsOf(uint32(TraceNode))) {
+                Nodes.push_back(N);
+                On += FString::Printf(TEXT(" [on its slab: node %u]"), N);
             }
         for (const uint32 N : Nodes)
             if (N != uint32(TraceNode))
@@ -703,10 +712,26 @@ void ADestructBuilding::TraceStep() {
     }
     for (const DynamicFrame::TraceSample& S : Frame->takeTrace())
         UE_LOG(LogDestructBuilding, Log,
-               TEXT("trace %u %.4f x (%.3f %.3f %.4f) v (%.3f %.3f %.3f) debris %.0f kg contact (%.0f %.0f %.0f) loads (%.0f %.0f %.0f)%s%s"),
-               S.node, S.t, S.x.x(), S.x.y(), S.x.z(), S.v.x(), S.v.y(), S.v.z(), S.added, S.contact.x(), S.contact.y(), S.contact.z(),
-               S.loads.x(), S.loads.y(), S.loads.z(), S.panel ? TEXT(" on a slab") : TEXT(""), S.asleep ? TEXT(" asleep") : TEXT(""));
-    if (Frame->time() > After + 3.0) {
+               TEXT("trace %u %.4f x (%.3f %.3f %.5f) v (%.4f %.4f %.4f) w (%.4f %.4f %.4f) debris %.0f kg (to %.0f) contact (%.0f %.0f %.0f) "
+                    "loads (%.0f %.0f %.0f) ground (%.0f %.0f %.0f, spring %.0f) member damping (%.0f %.0f %.0f) imbalance %.3f%s%s%s"),
+               S.node, S.t, S.x.x(), S.x.y(), S.x.z(), S.v.x(), S.v.y(), S.v.z(), S.w.x(), S.w.y(), S.w.z(), S.added, S.target,
+               S.contact.x(), S.contact.y(), S.contact.z(), S.loads.x(), S.loads.y(), S.loads.z(), S.ground.x(), S.ground.y(),
+               S.ground.z(), S.groundStatic, S.memberDamp.x(), S.memberDamp.y(), S.memberDamp.z(), S.imbalance,
+               S.panel ? TEXT(" on a slab") : TEXT(""), S.asleep ? TEXT(" asleep") : TEXT(""), S.damped ? TEXT(" damped") : TEXT(""));
+    // What touches the traced node's members, at the start and the end.
+    const bool Last = Frame->time() > After + 3.0;
+    if (ADestructDebris* D = Debris(); D && (Last || !bTraceShown)) {
+        bTraceShown = true;
+        for (uint32 I = 0; I < Frame->memberCount(); ++I)
+            if (!Frame->member(I).failed && (Frame->memberNode(I, 0) == uint32(TraceNode) || Frame->memberNode(I, 1) == uint32(TraceNode)))
+                for (int32 K = 0; K < DrawnCount(int32(I)); ++K) {
+                    const int32 Id = InstanceSolid[InstanceOf(int32(I), K)];
+                    UE_LOG(LogDestructBuilding, Log, TEXT("%s: node %d at (%.2f %.2f %.2f), member %u: %s"), *GetName(), TraceNode,
+                           Frame->position(uint32(TraceNode)).x(), Frame->position(uint32(TraceNode)).y(),
+                           Frame->position(uint32(TraceNode)).z(), I, *D->DescribeSolid(Id));
+                }
+    }
+    if (Last) {
         Frame->traceNodes({});
         bTraceDone = true;
     }
@@ -931,13 +956,64 @@ FString ADestructBuilding::DescribeMotion() const {
     const FString Folded = Folds ? FString::Printf(TEXT(", %d folded (deepest %.0f mm)"), Folds, 1e3 * Deepest) : FString();
     int32 Live = 0;
     for (uint32 N = 0; N < Frame->nodeCount(); ++N) Live += Frame->nodeMass(N) > 0;
+    // Node wakes since the last report, by cause.
+    const DynamicFrame::NodeWakes& NW = Frame->nodeWakes();
+    const uint64 Now[15] = {NW.mass, NW.force, NW.slab, NW.other, NW.sleeps, NW.massBins[0], NW.massBins[1], NW.massBins[2],
+                            NW.massBins[3], NW.massBack, NW.forceBins[0], NW.forceBins[1], NW.forceBins[2], NW.forceBins[3], NW.forceSoon};
+    uint64 D[15];
+    for (int32 K = 0; K < 15; ++K) D[K] = Now[K] - LastWakes[K], LastWakes[K] = Now[K];
+    const DynamicFrame::AwakeSummary AS = Frame->awakeSummary();
+    const FString Awake = FString::Printf(TEXT("; awake now: %u over 0.1 m/s, %u 0.01-0.1, %u rest speed-0.01, slower %u in balance and %u "
+                                               "not (%u partly fixed, %u on the ground, %u on a slab, %u supported, %u none of these; %u over 1 m/s2; "
+                                               "the worst node %u at %.2f m/s2: fixed %u, at (%.2f %.2f %.3f), v %.4f, %.0f kg + %.0f kg debris, %d members%s)"),
+                                          AS.fast, AS.medium, AS.slow, AS.restingBalanced, AS.restingUnbalanced, AS.unFixed, AS.unGround,
+                                          AS.unSlab, AS.unSupported, AS.unFree, AS.unOver1, AS.worstNode, AS.worstAcceleration, uint32(Frame->model().nodes[AS.worstNode].fixed),
+                                          Frame->position(AS.worstNode).x(), Frame->position(AS.worstNode).y(), Frame->position(AS.worstNode).z(),
+                                          Frame->velocity(AS.worstNode).norm(), Frame->nodeMass(AS.worstNode), Frame->nodeAddedMass(AS.worstNode),
+                                          Frame->nodeMemberCount(AS.worstNode), Frame->nodeSupported(AS.worstNode) ? TEXT(", supported") : TEXT(""));
+    const FString Wakes = FString::Printf(TEXT("; since the last report %llu nodes woken by debris weight (sleeping nodes' debris changed by 2-5 %% "
+                                               "%llu times, 5-20 %% %llu, 20-100 %% %llu, more %llu; %llu back within 0.5 s), %llu by forces (under 0.3 m/s2 "
+                                               "%llu, 0.3-1 %llu, 1-3 %llu, more %llu; %llu within 5 ms of falling asleep), %llu by the slab "
+                                               "under them, %llu by the frame changing or blows, and %llu fell asleep"),
+                                          D[0], D[5], D[6], D[7], D[8], D[9], D[1], D[10], D[11], D[12], D[13], D[14], D[2], D[3], D[4]);
+    // The nodes that woke most since the last report: how far they went, and what woke them last.
+    FString Often;
+    {
+        const auto& Tally = Frame->wakeTally();
+        LastTally.SetNum(int32(Tally.size()));
+        LastReportPos.SetNum(int32(Tally.size()));
+        TArray<TPair<uint32, uint32>> By;
+        for (int32 N = 0; N < int32(Tally.size()); ++N)
+            if (Tally[size_t(N)].count > LastTally[N]) By.Add({Tally[size_t(N)].count - LastTally[N], uint32(N)});
+        By.Sort([](const TPair<uint32, uint32>& A, const TPair<uint32, uint32>& B) { return A.Key > B.Key; });
+        static const TCHAR* Causes[] = {TEXT("?"), TEXT("debris weight"), TEXT("forces"), TEXT("slab under it"), TEXT("frame or blow")};
+        Often = FString::Printf(TEXT("; %d nodes woke, the most often:"), By.Num());
+        for (int32 K = 0; K < By.Num() && K < 8; ++K) {
+            const uint32 N = By[K].Value;
+            const auto& T = Tally[N];
+            const Eigen::Vector3d X = Frame->position(N);
+            const FVector& P = LastReportPos[int32(N)];
+            const bool bHad = !P.IsZero();
+            Often += FString::Printf(TEXT(" node %u %u times (last by %s%s), at (%.2f %.2f %.3f) moved (%.1f %.1f %.1f) mm, %.0f kg + %.0f kg debris, %d members%s%s;"),
+                                     N, By[K].Key, Causes[FMath::Min<int32>(T.cause, 4)],
+                                     T.cause == 2 ? *FString::Printf(TEXT(" %.2f m/s2"), T.acceleration) : TEXT(""), X.x(), X.y(), X.z(),
+                                     bHad ? 1e3 * (X.x() - P.X) : 0.0, bHad ? 1e3 * (X.y() - P.Y) : 0.0, bHad ? 1e3 * (X.z() - P.Z) : 0.0,
+                                     Frame->nodeMass(N), Frame->nodeAddedMass(N), Frame->nodeMemberCount(N),
+                                     Frame->nodeSupported(N) ? TEXT(", supported") : TEXT(""), Frame->asleep(N) ? TEXT(", asleep") : TEXT(""));
+        }
+        for (int32 N = 0; N < int32(Tally.size()); ++N) {
+            LastTally[N] = Tally[size_t(N)].count;
+            const Eigen::Vector3d X = Frame->position(uint32(N));
+            LastReportPos[N] = FVector(X.x(), X.y(), X.z());
+        }
+    }
     // (tools/test_game.sh reads the fields up to "t of debris" by their order: add new ones at the end.)
     return FString::Printf(TEXT("%s: fastest node %.2f m/s, highest %.1f m%s, %.1f t of debris on %d nodes%s (woken by debris force %llu, "
                                 "mass %llu, blows %llu; quiet broken %llu times, last node %u at %.4f m/s); %.1f s simulated, "
-                                "%d of %d nodes asleep"),
+                                "%d of %d nodes asleep%s%s"),
                            *GetName(), Fastest, Highest, *Folded, DebrisMass / 1000.0, DebrisNodes.Num(),
                            Frame->atRest() ? TEXT(", at rest") : TEXT(""), WS.force, WS.mass, WS.impulse, WS.quietBroken,
-                           WS.lastNode, WS.lastSpeed, Frame->time(), int32(Frame->sleepingNodes()), Live);
+                           WS.lastNode, WS.lastSpeed, Frame->time(), int32(Frame->sleepingNodes()), Live, *Wakes, *(Awake + Often));
 }
 
 FString ADestructBuilding::DescribeMember(int32 Member) const {

@@ -325,6 +325,65 @@ TEST(a_dropped_beam_comes_to_rest_on_the_ground) {
                 f.position(b).z(), f.position(c).z());
 }
 
+TEST(a_beam_on_the_ground_pushed_inside_friction_does_not_creep) {
+    // Pushed sideways at a third of what friction holds, both ends, and kept awake: it stays where it lies.
+    Model m;
+    const Material st = makeSteel();
+    const auto mat = m.addMaterial(st);
+    const auto sec = m.addSection(makeSteelI(st, 0.30, 0.135, 0.0075, 0.012));
+    const auto a = m.addNode({0, 0, 0.15}), b = m.addNode({3, 0, 0.15});
+    m.addMember(a, b, sec, mat, MemberRole::Beam);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    ds.nodeSleep = false;
+    DynamicFrame f(m, ds);
+    f.advance(1.0);  // settled onto its contact springs
+    const Eigen::Vector3d a0 = f.position(a), b0 = f.position(b);
+    const double half = 0.5 * f.totalMass() * 9.81;
+    for (std::uint32_t n : {a, b}) f.setNodeForce(n, Eigen::Vector3d(ds.friction * half / 3.0, 0.5 * ds.friction * half / 3.0, 0));
+    f.advance(10.0);
+    const double moved = std::max((f.position(a) - a0).norm(), (f.position(b) - b0).norm());
+    CHECK(moved < 2e-4);
+    std::printf("    moved %.3f mm in 10 s\n", 1e3 * moved);
+}
+
+TEST(heavy_beams_on_a_fallen_floor_come_to_rest) {
+    // A floor fallen flat on the ground (one panel on its four edge beams) with two beams lying on it, each carrying
+    // 30 t of debris: the panel's corners hold their own ground springs and the beams' springs at once. Each sized
+    // for one spring alone, together they were past the step's stable limit: the corners buzzed at the step rate for
+    // ever (10 um at 1.5 cm/s in the 30-storey drop), and nothing near them slept.
+    Model m;
+    const Material st = makeSteel();
+    const auto mat = m.addMaterial(st);
+    const auto sec = m.addSection(makeSteelI(st, 0.40, 0.18, 0.0086, 0.0135));
+    const double xy[4][2] = {{0, 0}, {6, 0}, {6, 6}, {0, 6}};
+    std::uint32_t corner[4];
+    for (int k = 0; k < 4; ++k) corner[k] = m.addNode({xy[k][0], xy[k][1], 0.2});
+    for (int k = 0; k < 4; ++k) m.addMember(corner[k], corner[(k + 1) % 4], sec, mat, MemberRole::Beam);
+    m.panels.push_back({corner[0], corner[1], corner[2], corner[3]});
+    std::uint32_t on[4];
+    for (int k = 0; k < 2; ++k) {
+        on[2 * k] = m.addNode({1.0, 2.0 + 2 * k, 0.8});
+        on[2 * k + 1] = m.addNode({5.0, 2.0 + 2 * k, 0.8});
+        m.addMember(on[2 * k], on[2 * k + 1], sec, mat, MemberRole::Beam);
+    }
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    DynamicFrame f(m, ds);
+    for (const std::uint32_t n : on) f.setNodeAddedMass(n, 30000);
+    double t = 0;
+    while (!f.atRest() && t < 30) {
+        f.advance(0.1);
+        t += 0.1;
+    }
+    CHECK(f.atRest());
+    double fastest = 0;
+    for (std::uint32_t n = 0; n < f.nodeCount(); ++n) fastest = std::max(fastest, f.velocity(n).norm());
+    // On the floor, not pushed through it: half the slab and half the beam above the floor's corners.
+    CHECK(std::abs(f.position(on[0]).z() - (f.position(corner[0]).z() + 0.075 + 0.2)) < 0.01);
+    std::printf("    at rest after %.1f s (fastest node %.4f m/s); the beams lie at z = %.3f m\n", t, fastest, f.position(on[0]).z());
+}
+
 TEST(a_sleeping_node_wakes_for_a_blow_a_load_and_a_lost_member) {
     Model m;
     const Material st = makeSteel();

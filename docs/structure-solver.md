@@ -109,7 +109,20 @@ it falls as debris, and its floor load and mass leave the beams it bore on. Noth
 was part of (the model puts slabs through the beam axes, though they sit on top). Contact stiffness, damping
 and friction are sized at each node from what the step's stability limit leaves free; against a slab, for the
 node and the slab's mass at the contact point together (reduced mass), at the lowest frequency any of them
-can take.
+can take. That budget keeps one contact stable, and contacts on one node add up: a slab corner on the ground
+under four heavy nodes resting on its slab had five springs and five rebound limits each setting its speed for
+the step, and flipped up and down every step for minutes. So each contact gets its share of the node's budget
+(of the node and of each corner), the count held at its highest for a second so that a contact coming and going
+doesn't change the others' stiffness each step; what a support holds up is not shared. A node keeps to the slab
+triangle it touched while no other is 1 mm deeper (two slabs lying level, it switched between them every step
+with its whole weight). On the ground, friction and a resting face are a stop, not a damper: they stop the slide
+or turn the step would make, from everything on the node, up to what the contact holds (0.5 of the normal force;
+the normal force times the half-width). A stop can't overshoot, so it needs none of the step's damping budget.
+Taking a share of the speed the node already had instead, it never stopped the push of the step itself, and a
+node pushed sideways crept at dt a / share however far inside friction the push was: column bases at the edge of
+the 30-storey heap crept 20-75 mm a half minute, and a beam pushed at a third of its friction 16 mm in 10 s
+(now 0). Against a slab, friction is still the share of the sliding speed: a stop there pushes the slab's
+corners with the node's whole weight's worth of friction, and that is not tried yet.
 
 **Contacts don't bounce harder than things do.** A penalty spring hands back what it stored, and more when the
 overlap grows within one step: in the 30-storey drop a 192 kg beam end landed on a slab at 0.33 m/s and left at
@@ -124,21 +137,32 @@ So nodes sleep on their own (`nodeSleep`): one that has been slower than 5 mm/s 
 balance is held where it lies, its slab contact (and the reaction on the slab) kept as it was, and a member with
 both ends asleep isn't worked out again. Balanced means the forces on it, not counting the damping of its own
 motion, would accelerate it at under 0.05 m/s^2 (half a percent of g), allowing what static friction (0.5 of the
-normal force) and a flat face lying on its support hold. Without the balance rule a heavily damped node creeping
-towards its balance slower than 5 mm/s fell asleep short of it; without the friction allowance a node pushed
-sideways on the ground never balanced (the contact's friction acts only once it slides) and half the pile never
-slept. A sleeping node wakes the step its forces stop balancing, when a member on it breaks, yields, lets go or
+normal force) and a flat face lying on its support hold. Nothing that comes from moving counts: its own damping,
+its members' stiffness damping, its contacts' damping and sliding friction; their springs alone hold it (counted,
+those forces balanced a node creeping at the rest speed, gone the step it fell asleep, and two thirds of the
+nodes woken by forces in the 30-storey drop were woken within 5 ms of falling asleep). Without the balance rule a
+heavily damped node creeping towards its balance slower than 5 mm/s fell asleep short of it; without the friction
+allowance a node pushed sideways against a slab never balanced (that friction acts only once it slides) and half
+the pile never slept. A sleeping node wakes the step its forces stop balancing, when a member on it breaks, yields, lets go or
 changes, when the slab under it moves, or for a blow that would move it faster than 5 mm/s. Like the frame as a
 whole at rest, it keeps the force it fell asleep under until it changes by 2 % of its own weight and 1 N, and the
 debris on it until that changes by 2 % of what it carries, debris included, and 1 kg (debris shares a pile's
-weight a little differently every step, and a light beam end under a pile carries ten times its own mass). The offcut-on-a-floor test still passes
+weight a little differently every step, and a light beam end under a pile carries ten times its own mass). The
+debris is judged by its average over 0.5 s, so a change that comes and goes leaves it asleep (87 % of the changes
+that woke sleeping nodes went back within 0.5 s), and a node falls asleep only once the debris on it has settled
+to within that 2 %. With debris, 1666 of the 1707 nodes of the 30-storey drop are asleep 109 s after the cut,
+and once it has settled the frame costs 0.15 ms a frame at the median, 0.62 ms at p99, and the whole game thread with the debris 0.48 / 1.96 ms (`tools/scripts/bench_drop30_settled.txt`, headless and uncapped). The offcut-on-a-floor test still passes
 its weight to the columns within 2 %. In the 30-storey drop (`dc_stepprobe 30 6`, frame alone) 1517 of the 1823
 nodes still carrying mass are asleep 31 s after the cut, against 850 without the friction allowance, and the frame
 costs 4.0 ms a 1/60 s of simulation there instead of 8 ms.
 
-**Debris on the frame, in a pile.** The debris world shares a pile's weight among everything it rests on by
-contact, so a beam end moving away from the pieces on it lost its share at once and got it back as it sprang up
-into them: one frame late, the load pumped light beam ends up and down. In the 30-storey drop a 320 kg beam end
+**Debris on the frame, in a pile.** Each piece passes its weight, and what lies on it, to what holds it up: the
+structure and pieces below it that it touches, each by how much that contact points up (highest pieces first).
+A piece with nothing below it (wedged between others) leaves its weight to its pile, shared over the pile's
+structure supports. Shared over a whole pile by contact count instead, a beam in a heap carried as much of the
+heap as the floor under it. Once it was shared among everything a pile rests on by contact, so a beam end moving
+away from the pieces on it lost its share at once and got it back as it sprang up into them: one frame late, the
+load pumped light beam ends up and down. In the 30-storey drop a 320 kg beam end
 went between 0.2 t and 10.6 t of debris and 0.26 m and 0.84 m every 0.8 s, for minutes. So debris joins a node
 over about 2 s (`addedMassTime`; landing blows still arrive at once). When the frame comes to rest, every node
 takes up the rest of its debris at once, and only one still short by more than would wake a frame at rest (2 %

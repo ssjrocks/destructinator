@@ -2,6 +2,24 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-21: settled debris freezes; weight goes down through the pile; friction on the ground is a stop
+
+- **A debris piece still for 1 s, resting on something and not passing through structure, freezes**: it becomes
+  kinematic in Jolt, out of the solver, and keeps what it rested on for the loads. Jolt sleeps a touching group
+  only all together, and in a heap of 2600 something always moves, so the 30-storey heap never slept (Jolt about
+  16 ms an advance). A frozen piece thaws when hit hard, when structure it rests on or is in the way of moves
+  5 mm, when something it rests on moves 5 mm (pieces above, or level and lighter), or when what is around it is
+  removed. Kinematic pairs don't collide in Jolt, so those rules are the whole of how a frozen piece learns of the
+  world; the tests in `DebrisTests.cpp` hold each one.
+- **Each piece passes its weight to what holds it up**, by how much each contact points up, not shared over the
+  whole pile by contact count: a beam in a heap carried as much of it as the floor under it. Jolt doesn't give
+  its contact impulses out, so this is the static path, not the solved forces.
+- **Contacts share a node's stability budget, and friction on the ground is a stop.** The budget keeps one
+  contact stable; five on a slab corner made it buzz for minutes. Friction as a share of the sliding speed (a
+  damper, inside the explicit step's damping budget) let a pushed node creep at dt a / share; a stop of the
+  step's slide, up to mu N, can't overshoot and holds it still. Against slabs it is still a damper for now (a
+  stop there pushes the slab's light corners with all of it: not tried yet).
+
 ## 2026-12-20: nodes sleep on their own; debris joins a frame over 2 s
 
 - **Nodes of a frame sleep one by one** once slow and in balance (static friction counted), instead of the frame

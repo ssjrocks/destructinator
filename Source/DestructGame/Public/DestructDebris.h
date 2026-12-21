@@ -44,6 +44,7 @@ public:
     void AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
                   const FVector& SpinRadS = FVector::ZeroVector);
     FString DescribeAwake(int32 N) const;  // up to N awake pieces, one per line (diagnostics)
+    FString DescribeSolid(int32 Id) const;  // the pieces touching a solid (diagnostics)
     FString DescribeFar(const FVector& Centre, double RadiusM, int32 N) const;  // pieces far from Centre (cm)
     void Clear();  // removes every piece
 

@@ -100,6 +100,10 @@ FString ADestructDebris::DescribeAwake(int32 N) const {
     return Sim ? FString(UTF8_TO_TCHAR(Sim->describeAwake(N).c_str())) : FString();
 }
 
+FString ADestructDebris::DescribeSolid(int32 Id) const {
+    return Sim && Id >= 0 ? FString(UTF8_TO_TCHAR(Sim->describeSolid(uint32(Id)).c_str())) : FString();
+}
+
 void ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS,
                                TArrayView<const float> Look, const FVector& SpinRadS) {
     while (W().pieceCount() >= static_cast<uint32>(FMath::Max(1, MaxPieces)) && OrderHead < Order.Num()) {
@@ -215,10 +219,10 @@ void ADestructDebris::Tick(float DeltaSeconds) {
     if ((T3 - T0) * 1e3 > 8.0) {
         const dc::physics::DebrisWorld::AdvanceTimes& A = Sim->lastAdvanceTimes();
         UE_LOG(LogDestructDebris, Log,
-               TEXT("slow tick %.1f ms: step %.1f (%d steps, %u pieces, %u moving, %d solids moved: send %.1f, Jolt %.1f, read %.1f, "
-                    "loads %.1f, settle %.1f), loads out %.1f, redraw %.1f"),
-               (T3 - T0) * 1e3, (T1 - T0) * 1e3, Steps, Sim->pieceCount(), Sim->activePieces(), int32(A.solidsMoved), A.send,
-               A.update, A.read, A.loads, A.settle, (T2 - T1) * 1e3, (T3 - T2) * 1e3);
+               TEXT("slow tick %.1f ms: step %.1f (%d steps, %u pieces, %u moving, %u bodies awake, %d solids moved: send %.1f, Jolt %.1f, read %.1f, "
+                    "loads %.1f (sharing %.1f, passing %.1f), settle %.1f), loads out %.1f, redraw %.1f"),
+               (T3 - T0) * 1e3, (T1 - T0) * 1e3, Steps, Sim->pieceCount(), Sim->activePieces(), Sim->activeBodies(), int32(A.solidsMoved), A.send,
+               A.update, A.read, A.loads, A.loadsShare, A.loadsIgnores, A.settle, (T2 - T1) * 1e3, (T3 - T2) * 1e3);
     }
 }
 

@@ -94,6 +94,11 @@ public:
     // Diagnostics (DC_TRACE_AFTER=T: the fastest node T s into the frame's simulation, logged every step for 3 s).
     int32 TraceNode = INDEX_NONE;
     bool bTraceDone = false;
+    bool bTraceShown = false;
+    // The frame's node wakes (as in DescribeMotion's report) at the last DescribeMotion, which reports the change.
+    mutable uint64 LastWakes[15] = {};
+    mutable TArray<uint32> LastTally;      // each node's wake count at the last report
+    mutable TArray<FVector> LastReportPos; // and where it was then (solver coordinates, m)
     int32 SlabsBroken = 0;  // this tick, and the time it took
     double BreakMs = 0;
     int32 LastSteps = 0;

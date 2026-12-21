@@ -146,8 +146,11 @@ building's motion (and what woke it), `debrisawake N` the N fastest debris piece
 `debrisfar B R N` how much debris lies more than R m from building B's centre. Run with `DC_DEBRIS_KICKS=1`, the
 log names every piece that gets faster than 25 m/s in one step and what it touched. With `DC_TRACE_AFTER=T`, the
 log follows the fastest frame node at T s of simulation and its neighbours every step for 3 s (`trace` lines:
-position, velocity, debris on it, contact force, loads); `DC_ADDED_MASS_TIME=S` overrides how long debris takes to
-join a node. Buildings and the debris world log where the time went in any tick over 8 ms (`slow tick`). The
+position, velocity, debris on it, contact force, loads, ground, spring, member damping, imbalance; with
+`DC_TRACE_WHAT=unbalanced`, the node furthest out of balance and the nodes resting on its slabs instead);
+`DC_ADDED_MASS_TIME=S` overrides how long debris takes to join a node. A building's report also names the nodes
+that woke most often since the last one, what woke them and how far they moved; `debrisawake` gives how many
+debris pieces are frozen, what thawed them, and the structure that thawed most. Buildings and the debris world log where the time went in any tick over 8 ms (`slow tick`). The
 frame alone is timed step by step with `core/build/dc_stepprobe STOREYS BAYS` (docs/structure-solver.md). `--packaged` runs the
 packaged game (`tools/package.sh`) instead, whose Saved folder is `build/package/Linux/Destructinator/Saved`.
 Runs switch crash reports and the update check off unless given `--reports` / `--update-check`, and never

@@ -25,7 +25,7 @@ struct Pose {
 };
 
 // What debris put on one solid over the last advance() that stepped, in world axes, and where on average:
-// - mass: what rests on it (kg; a pile shares its mass among the solids it touches, by contact);
+// - mass: what rests on it (kg: each piece's mass, and what rests on it, goes to what lies under it);
 // - weight: that mass's weight as an impulse over the advance (N s; / seconds gives N);
 // - blow: what landed on it this advance, the downward momentum it came in with (N s, once).
 // A structure takes the mass as its own (it moves with it), then the blow.
@@ -66,6 +66,13 @@ struct DebrisSettings {
     // has moved faster than sleepSpeed for sleepTime.
     int velocitySteps = 10, positionSteps = 2;
     double sleepSpeed = 0.03, sleepTime = 0.5;
+    // A piece that has rested on something, no point of it faster than freezeSpeed (m/s), for freezeTime (s) is
+    // frozen: held still as a kinematic body. It holds up what rests on it, but no longer ties all it touches into
+    // one island, and Jolt puts an island to sleep only when all of it is still: in a pile of 2400 pieces a few
+    // always creep, and 2200 still ones stayed awake with them. It thaws when hit hard enough to move faster than
+    // thawSpeed if it were free, when a vehicle touches it, when structure moves into it or what it rests on moves
+    // or goes, and when what it rests on thaws. 0 for freezeTime: no freezing.
+    double freezeTime = 1.0, freezeSpeed = 0.01, thawSpeed = 0.1;
 };
 
 class DC_API DebrisWorld {
@@ -116,7 +123,9 @@ public:
     // Actors stepped with the world, until removed (they must be removed before the world goes).
     void addActor(WorldActor* a);
     void removeActor(WorldActor* a);
-    std::uint32_t activePieces() const;  // pieces awake (not asleep at rest)
+    std::uint32_t activePieces() const;  // pieces awake (not asleep at rest, nor frozen)
+    std::uint32_t activeBodies() const;  // all bodies Jolt steps: awake pieces, moving solids, vehicles
+    std::uint32_t frozenPieces() const;
 
     // The loads debris put on solids during the last advance() that stepped (none on a solid means none), and
     // that advance's length in seconds: impulse / seconds is the mean force. Pieces resting asleep still
@@ -130,11 +139,14 @@ public:
     // back after them, the loads on the solids, and putting the solids where they were sent; and how many moved.
     struct AdvanceTimes {
         double send = 0, update = 0, read = 0, loads = 0, settle = 0;
+        double loadsShare = 0, loadsIgnores = 0;  // of loads: sharing the weight out, and checking what passes through structure
         std::size_t solidsMoved = 0;
     };
     const AdvanceTimes& lastAdvanceTimes() const;
     // Up to n awake pieces, one per line: slot, centre, half extents, velocity, spin, solids passed through.
     std::string describeAwake(int n) const;
+    // Diagnostics: the pieces that touched a solid in their last awake step, where they are and how they hold.
+    std::string describeSolid(std::uint32_t solid) const;
     // Pieces whose centre lies further than radius (m) across the ground from (x, y): how many, their mass,
     // and up to n of the furthest (diagnostics).
     std::string describeFar(double x, double y, double radius, int n) const;

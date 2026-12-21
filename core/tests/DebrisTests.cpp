@@ -249,6 +249,165 @@ TEST(debris_pile_loads_its_supports) {
     CHECK(ja.z() < 0 && jb.z() < 0);  // both carry part of it
 }
 
+TEST(debris_pile_weight_goes_to_what_holds_it_up) {
+    // A row of five pieces on the ground, a slab lying on top of them and a wall against their ends: the pile's
+    // weight is on the ground alone. (Shared out by contact count, the slab and the wall took a third each: a beam
+    // lying on rubble was pressed down by the rubble's own weight, sank into it and bounced on it.)
+    DebrisWorld w(settings());
+    const std::uint32_t floor = ground(w);
+    for (int i = 0; i < 5; ++i) w.addPiece(Vector3d(0, -0.6 + 0.3 * i, 0.15), Quaterniond::Identity(), kPieceHalf, 100);
+    const std::uint32_t lid = w.addSolid(Vector3d(0, 0, 0.405), Quaterniond::Identity(), Vector3d(1, 1, 0.1));
+    const std::uint32_t wall = w.addSolid(Vector3d(0.855, 0, 0.5), Quaterniond::Identity(), Vector3d(0.1, 1, 0.5));
+    run(w, 2.0);
+    const Vector3d jf = runLoad(w, floor, 1.0), jl = runLoad(w, lid, 1.0), jw = runLoad(w, wall, 1.0);
+    CHECK_NEAR(jf.z(), -9.81 * 500, 0.02 * 9.81 * 500);
+    CHECK_NEAR(jl.norm(), 0.0, 1.0);
+    CHECK_NEAR(jw.norm(), 0.0, 1.0);
+}
+
+TEST(debris_a_beam_in_a_heap_carries_what_lies_on_it) {
+    // A plank bridging two stacks, one on a beam lying on the ground and one on the ground itself (its lower piece a
+    // tonne): the beam carries its stack and half the plank, 150 kg. (Shared over the heap by contact, it carried half
+    // of everything, 650 kg, and any piece settling anywhere in the heap changed it.)
+    DebrisWorld w(settings());
+    const std::uint32_t floor = ground(w);
+    const std::uint32_t beam = w.addSolid(Vector3d(0, 0, 0.15), Quaterniond::Identity(), Vector3d(0.5, 0.5, 0.15));
+    const Vector3d cube(0.4, 0.4, 0.15);
+    w.addPiece(Vector3d(0, 0, 0.45), Quaterniond::Identity(), cube, 100);
+    w.addPiece(Vector3d(2, 0, 0.15), Quaterniond::Identity(), cube, 1000);
+    w.addPiece(Vector3d(2, 0, 0.45), Quaterniond::Identity(), cube, 100);
+    w.addPiece(Vector3d(1, 0, 0.75), Quaterniond::Identity(), Vector3d(1.5, 0.4, 0.15), 100);
+    run(w, 2.0);
+    const Vector3d jb = runLoad(w, beam, 1.0), jf = runLoad(w, floor, 1.0);
+    CHECK_NEAR(jb.z(), -9.81 * 150, 0.1 * 9.81 * 150);
+    CHECK_NEAR(jf.z(), -9.81 * 1150, 0.02 * 9.81 * 1150);
+}
+
+// Jolt puts a piece to sleep, with all it touches, once all of that has been still for 0.5 s: before it freezes.
+// In a big pile, where something always creeps, it never does; these tests take Jolt's sleep away instead.
+DebrisSettings sleepless() {
+    DebrisSettings s = settings();
+    s.sleepTime = 1e6;
+    return s;
+}
+
+TEST(debris_settled_pieces_freeze_and_stay_put) {
+    DebrisWorld w(sleepless());
+    const std::uint32_t floor = ground(w);
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<double> jitter(-0.3, 0.3);
+    for (int i = 0; i < 40; ++i)
+        w.addPiece(Vector3d(jitter(rng), (i % 4 - 1.5) * 0.4, 0.4 + (i / 4) * 0.35), Quaterniond(Eigen::AngleAxisd(jitter(rng), Vector3d::UnitZ())),
+                   kPieceHalf, 100);
+    run(w, 8.0);
+    CHECK(w.frozenPieces() > 30);
+    CHECK(w.activePieces() < 10);
+    std::vector<Eigen::Vector3f> at;
+    for (std::uint32_t s = 0; s < w.slotCount(); ++s) at.push_back(w.pose(s).p);
+    run(w, 4.0);
+    float moved = 0;
+    for (std::uint32_t s = 0; s < w.slotCount(); ++s) moved = std::max(moved, (w.pose(s).p - at[s]).norm());
+    CHECK(moved < 0.01f);
+    // Frozen, they still weigh on what holds them up.
+    const Vector3d j = runLoad(w, floor, 1.0);
+    CHECK_NEAR(j.z(), -9.81 * 4000, 0.02 * 9.81 * 4000);
+}
+
+TEST(debris_a_frozen_piece_thaws_when_hit_hard_not_when_brushed) {
+    DebrisWorld w(sleepless());
+    ground(w);
+    w.addPiece(Vector3d(0, 0, 0.15), Quaterniond::Identity(), kPieceHalf, 100);
+    run(w, 2.0);
+    CHECK(w.frozenPieces() == 1);
+    // A 1 kg stone dropped on it at 2 m/s would move it at under 3 cm/s: it stays frozen.
+    w.addPiece(Vector3d(0, 0, 0.45), Quaterniond::Identity(), Vector3d(0.05, 0.05, 0.05), 1.0, Vector3d(0, 0, -2));
+    run(w, 0.25);
+    CHECK(w.frozenPieces() == 1);
+    // Another 100 kg piece falling on it at 4 m/s thaws it.
+    w.addPiece(Vector3d(0.3, 0, 0.8), Quaterniond::Identity(), kPieceHalf, 100, Vector3d(0, 0, -4));
+    double lowest = 1;
+    for (int i = 0; i < 30; ++i) {
+        run(w, 1.0 / 60.0);
+        if (w.frozenPieces() == 0) lowest = 0;
+    }
+    CHECK(lowest == 0);
+}
+
+TEST(debris_a_frozen_piece_is_pushed_by_structure_moving_into_it) {
+    DebrisWorld w(sleepless());
+    ground(w);
+    w.addPiece(Vector3d(0, 0, 0.15), Quaterniond::Identity(), kPieceHalf, 100);
+    const std::uint32_t wall = w.addSolid(Vector3d(-2, 0, 0.5), Quaterniond::Identity(), Vector3d(0.1, 1, 0.5));
+    run(w, 2.0);
+    CHECK(w.frozenPieces() == 1);
+    for (int k = 0; k < 120; ++k) {  // 1 m/s along x for 2 s: it reaches the piece after 1.15 m
+        w.moveSolid(wall, Vector3d(-2 + (k + 1) / 60.0, 0, 0.5), Quaterniond::Identity());
+        w.advance(1.0 / 60.0);
+    }
+    CHECK(w.pose(0).p.x() > -2 + 2.0 + 0.1 + 0.75 - 0.05);  // ahead of the wall's face, not inside it
+}
+
+TEST(debris_structure_that_moved_far_before_anything_froze_thaws_only_what_is_near_it) {
+    // A beam falls 20 m while nothing is frozen, then settles by a few millimetres at a time: it thaws what is
+    // within a few centimetres of it, not everything within the 20 m it fell.
+    DebrisWorld w(sleepless());
+    ground(w);
+    const std::uint32_t beam = w.addSolid(Vector3d(5, 0, 21), Quaterniond::Identity(), Vector3d(2, 0.15, 0.15));
+    for (int k = 0; k < 60; ++k) {  // 20 m in a second, before the piece has settled
+        w.moveSolid(beam, Vector3d(5, 0, 21 - 20.0 * (k + 1) / 60.0), Quaterniond::Identity());
+        w.advance(1.0 / 60.0);
+    }
+    w.addPiece(Vector3d(0, 0, 0.15), Quaterniond::Identity(), kPieceHalf, 100);  // 2 m from the beam's end
+    run(w, 2.0);
+    CHECK(w.frozenPieces() == 1);
+    for (int k = 0; k < 60; ++k) {  // settles 1 cm a second, 3 mm from the piece at its nearest at the most
+        w.moveSolid(beam, Vector3d(5, 0, 1 - 0.01 * (k + 1) / 60.0), Quaterniond::Identity());
+        w.advance(1.0 / 60.0);
+    }
+    CHECK(w.frozenPieces() == 1);
+}
+
+TEST(debris_a_frozen_piece_is_not_left_floating_when_what_it_rests_on_is_pushed_away) {
+    DebrisWorld w(sleepless());
+    ground(w);
+    const std::uint32_t low = w.addPiece(Vector3d(0, 0, 0.15), Quaterniond::Identity(), kPieceHalf, 100);
+    const std::uint32_t top = w.addPiece(Vector3d(0, 0, 0.45), Quaterniond(Eigen::AngleAxisd(1.5708, Vector3d::UnitZ())), kPieceHalf, 100);
+    // Low enough (top at 0.24 m) to miss the upper piece, even with the 2 cm around what a solid moving thaws.
+    const std::uint32_t wall = w.addSolid(Vector3d(-2, 0, 0.12), Quaterniond::Identity(), Vector3d(0.1, 1, 0.12));
+    run(w, 2.0);
+    CHECK(w.frozenPieces() == 2);
+    for (int k = 0; k < 150; ++k) {  // 1 m/s for 2.5 s: shoves the lower piece 1.25 m along
+        w.moveSolid(wall, Vector3d(-2 + (k + 1) / 60.0, 0, 0.12), Quaterniond::Identity());
+        w.advance(1.0 / 60.0);
+    }
+    run(w, 2.0);
+    CHECK(w.pose(low).p.x() > 1.0);
+    // The upper piece fell off or rode along; either way it lies on something, not in the air where it was.
+    const Eigen::Vector3f p = w.pose(top).p;
+    const bool onGround = std::abs(p.z() - 0.15f) < 0.05f, riding = std::abs(p.x() - w.pose(low).p.x()) < 0.8f;
+    CHECK(onGround || riding);
+}
+
+TEST(debris_frozen_pieces_follow_a_slab_lowered_slowly) {
+    // Kinematic both, a frozen piece and a slab don't collide: lowered 5 mm a second, the slab would leave
+    // the pieces on it floating. They thaw once it has gone 5 mm, and fall onto it.
+    DebrisWorld w(sleepless());
+    ground(w);
+    const std::uint32_t slab = w.addSolid(Vector3d(0, 0, 3), Quaterniond::Identity(), Vector3d(3, 3, 0.1));
+    for (int i = 0; i < 4; ++i) w.addPiece(Vector3d(0, -0.9 + 0.6 * i, 3.25), Quaterniond::Identity(), kPieceHalf, 100);
+    run(w, 3.0);
+    CHECK(w.frozenPieces() == 4);
+    double z = 3;
+    for (int k = 0; k < 600; ++k) {
+        z -= 0.005 / 60.0;
+        w.moveSolid(slab, Vector3d(0, 0, z), Quaterniond::Identity());
+        w.advance(1.0 / 60.0);
+    }
+    run(w, 1.0);
+    for (std::uint32_t s = 0; s < w.slotCount(); ++s)
+        if (w.hasPiece(s)) CHECK_NEAR(w.pose(s).p.z(), z + 0.1 + 0.15, 0.01);  // on the slab's top face
+}
+
 TEST(debris_impact_on_solid) {
     DebrisWorld w(settings());
     ground(w);
