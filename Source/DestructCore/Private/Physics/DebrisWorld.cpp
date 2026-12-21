@@ -15,7 +15,9 @@ THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
@@ -1135,6 +1137,36 @@ void DebrisWorld::teleportSolid(std::uint32_t id, const Eigen::Vector3d& centre,
     sd.target = toR(centre);  // a move still pending goes nowhere
     sd.targetRot = toJ(rot);
     sd.anchor = m->bounds(sd.body);  // what was around it, there and here, has thawed
+}
+
+bool DebrisWorld::castRay(const Eigen::Vector3d& from, const Eigen::Vector3d& to, RayHit& hit) const {
+    const Eigen::Vector3d d = to - from;
+    if (!(d.squaredNorm() > 0) || !from.allFinite() || !d.allFinite()) return false;
+    struct OnlyStructure : JPH::BodyFilter {
+        const Impl* m = nullptr;
+        bool ShouldCollideLocked(const JPH::Body& b) const override {
+            const JPH::uint64 u = b.GetUserData();
+            if ((u & kSolidBit) == 0) return false;
+            const std::uint64_t sid = u & ~kSolidBit;
+            return sid < m->solid.size() && m->solid[sid].kind == SolidKind::Structure;
+        }
+    } filter;
+    filter.m = m.get();
+    const JPH::RRayCast ray{toR(from), toJ(d)};
+    JPH::RayCastResult r;
+    if (!m->sys.GetNarrowPhaseQuery().CastRay(ray, r, JPH::SpecifiedBroadPhaseLayerFilter(kBpSolid),
+                                              JPH::SpecifiedObjectLayerFilter(kSolid), filter))
+        return false;
+    JPH::BodyLockRead lock(m->sys.GetBodyLockInterface(), r.mBodyID);
+    if (!lock.Succeeded()) return false;
+    const JPH::Body& b = lock.GetBody();
+    const JPH::RVec3 p = ray.GetPointOnRay(r.mFraction);
+    const JPH::Vec3 n = b.GetWorldSpaceSurfaceNormal(r.mSubShapeID2, p);
+    hit.solid = std::uint32_t(b.GetUserData() & ~kSolidBit);
+    hit.distance = double(r.mFraction) * d.norm();
+    hit.point = Eigen::Vector3d(double(p.GetX()), double(p.GetY()), double(p.GetZ()));
+    hit.normal = Eigen::Vector3d(n.GetX(), n.GetY(), n.GetZ());
+    return true;
 }
 
 void DebrisWorld::removeSolid(std::uint32_t id) {

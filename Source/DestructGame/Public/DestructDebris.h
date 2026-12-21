@@ -55,6 +55,15 @@ public:
     // A ball that pushes debris aside (a wrecking ball), centre and radius in cm; moved with MoveSolid.
     int32 AddBallSolid(const FVector& Centre, double RadiusCm);
     void RemoveSolid(int32 Id);
+    // The nearest member or slab of a building on the line from Start to End (cm), as the debris world has it: what
+    // the player aims at (the buildings' meshes have no collision of their own).
+    struct FStructureHit {
+        TWeakObjectPtr<ADestructBuilding> Building;
+        int32 Tag = 0;  // what the building registered the solid as
+        FVector Point = FVector::ZeroVector, Normal = FVector::ZeroVector;
+        double Distance = 0;  // cm
+    };
+    bool TraceStructure(const FVector& Start, const FVector& End, FStructureHit& Hit) const;
     // The world itself, for what lives in it (the crane); it lasts as long as the last holder.
     TSharedPtr<dc::physics::DebrisWorld> SharedWorld() {
         W();

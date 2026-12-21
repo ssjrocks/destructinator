@@ -10,12 +10,15 @@
 #include "Structure/TowerDesigner.h"
 #include "Structure/WalkupDesigner.h"
 
+#include "Components/BoxComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
 #include "HAL/PlatformTime.h"
+#include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Math/RandomStream.h"
@@ -121,7 +124,7 @@ ADestructBuilding::ADestructBuilding() {
         C->SetStaticMesh(Cube);
         C->SetMaterial(0, StructureMaterial);
         C->NumCustomDataFloats = kCustomFloats;
-        C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+        C->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);  // (UpdatePlayerCollision)
         C->SetCanEverAffectNavigation(false);
         return C;
     };
@@ -752,6 +755,7 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     if (!bSimulate || (Frame->atRest() && !Crane)) {
         LastSimMs = 0;
         LastSteps = 0;
+        UpdatePlayerCollision();
         return;
     }
     const double T0 = FPlatformTime::Seconds();
@@ -820,6 +824,7 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     const double T2 = FPlatformTime::Seconds();
     TraceStep();
     SyncInstances(false);
+    UpdatePlayerCollision();
     const double T3 = FPlatformTime::Seconds();
     // Hitch hunting: say where the time went whenever this tick costs more than a 120 fps frame.
     const double TotalMs = (T3 - TC) * 1e3;
@@ -843,6 +848,94 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
 int32 ADestructBuilding::MemberFromHit(const FHitResult& Hit) const {
     if (Hit.GetComponent() != Members || !InstanceMember.IsValidIndex(Hit.Item)) return INDEX_NONE;
     return InstanceMember[Hit.Item];
+}
+
+FHitResult ADestructBuilding::HitFromSolid(int32 Tag, const FVector& Start, const FVector& End, const FVector& Point,
+                                           const FVector& Normal) const {
+    FHitResult Hit(const_cast<ADestructBuilding*>(this), Tag >= 0 ? Members.Get() : Slabs.Get(), Point, Normal);
+    Hit.Item = Tag >= 0 ? Tag : -1 - Tag;
+    Hit.TraceStart = Start;
+    Hit.TraceEnd = End;
+    Hit.Distance = FVector::Dist(Start, Point);
+    Hit.Time = Hit.Distance / FMath::Max(1e-3, FVector::Dist(Start, End));
+    return Hit;
+}
+
+void ADestructBuilding::UpdatePlayerCollision() {
+    // The members and slabs within 6 m of the player, measured to their boxes, the nearest first, at most 512 (6 m is
+    // far more than the player, or a member falling at 40 m/s, moves in a frame).
+    constexpr double Reach = 600.0;  // cm
+    constexpr int32 MaxBoxes = 512;
+    TArray<TPair<double, int32>, TInlineAllocator<256>> Near;  // distance, tag
+    const APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
+    const UPrimitiveComponent* Body = Player ? Cast<UPrimitiveComponent>(Player->GetRootComponent()) : nullptr;
+    if (Body && Body->GetCollisionEnabled() != ECollisionEnabled::NoCollision && Frame) {
+        const FVector World = Player->GetActorLocation();
+        const FVector3f At(Members->GetComponentTransform().InverseTransformPosition(World));
+        auto Consider = [&](int32 Tag) {
+            FTransform T;
+            const bool bOk = Tag >= 0 ? Members->GetInstanceTransform(Tag, T, true) : Slabs->GetInstanceTransform(-1 - Tag, T, true);
+            if (!bOk || T.GetScale3D().GetMin() < 0.01) return;  // (hidden)
+            // The nearest point of its box (the engine's 1 m cube, scaled), in its own axes.
+            const FVector L = T.InverseTransformPosition(World);
+            const FVector C(FMath::Clamp(L.X, -50.0, 50.0), FMath::Clamp(L.Y, -50.0, 50.0), FMath::Clamp(L.Z, -50.0, 50.0));
+            const double D = FVector::Dist(T.TransformPosition(C), World);
+            if (D < Reach) Near.Add({D, Tag});
+        };
+        const int32 NM = MemberFirst.Num();
+        for (int32 I = 0; I < NM; ++I) {
+            if (MemberHidden[I]) continue;
+            const FVector3f A = SyncedEnds[2 * I], AB = SyncedEnds[2 * I + 1] - A;
+            const float T = FMath::Clamp(FVector3f::DotProduct(At - A, AB) / FMath::Max(1e-3f, AB.SizeSquared()), 0.f, 1.f);
+            if ((A + T * AB - At).SizeSquared() > FMath::Square(Reach + 200.0)) continue;  // (its axis; its section is narrower)
+            for (int32 K = 0; K < DrawnCount(I); ++K) Consider(InstanceOf(I, K));
+        }
+        for (int32 P = 0; P < SlabShown.Num(); ++P)
+            if (SlabShown[P] && (SlabSynced[P] - At).SizeSquared() < FMath::Square(Reach + 800.0)) Consider(-1 - P);  // (half a 9 m panel's diagonal)
+        Near.Sort([](const TPair<double, int32>& A, const TPair<double, int32>& B) { return A.Key < B.Key; });
+        if (Near.Num() > MaxBoxes) Near.SetNum(MaxBoxes);
+    }
+    TArray<int32, TInlineAllocator<256>> Want;
+    for (const TPair<double, int32>& N : Near) Want.Add(N.Value);
+    // Boxes no longer wanted go free; the rest follow their instances. (Free isn't INDEX_NONE: that is slab 0's tag.)
+    constexpr int32 Free = MIN_int32;
+    TSet<int32> Wanted(Want);
+    for (int32 B = 0; B < NearBoxes.Num(); ++B)
+        if (NearBoxTag[B] != Free && !Wanted.Contains(NearBoxTag[B])) {
+            NearBoxOf.Remove(NearBoxTag[B]);
+            NearBoxTag[B] = Free;
+            NearBoxes[B]->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        }
+    for (const int32 Tag : Want) {
+        FTransform T;
+        const bool bOk = Tag >= 0 ? Members->GetInstanceTransform(Tag, T, true) : Slabs->GetInstanceTransform(-1 - Tag, T, true);
+        if (!bOk || T.GetScale3D().GetMin() < 0.01) continue;  // (hidden)
+        int32* Has = NearBoxOf.Find(Tag);
+        int32 B = Has ? *Has : NearBoxTag.Find(Free);
+        if (B == INDEX_NONE) {
+            UBoxComponent* Box = NewObject<UBoxComponent>(this);
+            Box->SetupAttachment(RootComponent);
+            Box->SetMobility(EComponentMobility::Movable);
+            Box->SetCanEverAffectNavigation(false);
+            Box->SetGenerateOverlapEvents(false);
+            Box->SetHiddenInGame(true);
+            Box->RegisterComponent();
+            B = NearBoxes.Add(Box);
+            NearBoxTag.Add(Free);
+            NearBoxPlaced.Add(FTransform::Identity);
+        }
+        UBoxComponent* Box = NearBoxes[B];
+        if (!Has) {
+            NearBoxTag[B] = Tag;
+            NearBoxOf.Add(Tag, B);
+            Box->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+            NearBoxPlaced[B].SetScale3D(FVector::ZeroVector);  // placed below
+        }
+        if (NearBoxPlaced[B].Equals(T, 0.1)) continue;
+        Box->SetBoxExtent(T.GetScale3D() * 50.0, false);  // (the engine's 1 m cube, scaled)
+        Box->SetWorldLocationAndRotation(T.GetLocation(), T.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+        NearBoxPlaced[B] = T;
+    }
 }
 
 int32 ADestructBuilding::NumMembers() const { return Frame ? static_cast<int32>(Frame->memberCount()) : 0; }

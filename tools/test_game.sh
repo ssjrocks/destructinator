@@ -10,7 +10,8 @@
 # the crane's ball swung into the walk-up's front wall knocks out one pier with one blow, the wall above arches
 # over the gap, and it comes to rest; then tools/scripts/crane.txt, that the truck crane drives, brakes, sets its
 # outriggers, slews, luffs, reels the ball in and lets it fall free, folds a steel column of the 10-storey tower, and
-# drops the ball through the walk-up's roof.
+# drops the ball through the walk-up's roof; then tools/scripts/stand.txt, that the player lands on a floor, is
+# stopped by a column and aims at it (the buildings' meshes have no collision: boxes stand in near the player).
 # Exit 0 if every check passes. Log: build/logs/game.log. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -125,5 +126,17 @@ slab=$(echo "$infos" | sed -n 10p | sed -E 's/.* on ([0-9.]+) m of cable.* ([0-9
 roofdebris=$(grep -oE 'DcScript: [0-9]+ debris pieces' "$log" | tail -1 | grep -oE '[0-9]+')
 check2 "a ball dropped on the walk-up's roof breaks through" "$(echo "$slab" | awk '{print ($1 > 14.5 && $2 >= 1)}')" "cable and broken: $slab"
 check2 "the broken roof falls as debris"         "$([ "${roofdebris:-0}" -ge 10 ] && echo 1 || echo 0)" "${roofdebris:-0} debris pieces"
+errors
+
+"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/stand.txt" || { echo "test_game: the stand run failed" >&2; exit 1; }
+expect "stand script ran to the end"            'DcScript: quit'
+# "target: eye (X, Y, Z) m ... member M of B, D m", in order: landed, walked into the column, aiming at it.
+st=$(grep -oE 'DcScript: target: eye \([0-9., -]+\) m.*member -?[0-9]+ of [A-Za-z_0-9]+' "$log" |
+     sed -E 's/.*eye \(([0-9.-]+), ([0-9.-]+), ([0-9.-]+)\) m.*member (-?[0-9]+) of .*/\1 \2 \3 \4/')
+srow() { echo "$st" | sed -n "$1p"; }
+# The first floor's top is at 4.4 m and the eye 1.6 m over the feet; the column's centre is at (-9, 9), 0.3 m wide.
+check2 "the player lands on the first floor"     "$(srow 1 | awk '{print ($3 >= 5.7 && $3 <= 6.3)}')" "$(srow 1)"
+check2 "a column stops the player"               "$(srow 2 | awk '{d = sqrt(($1 + 9) ^ 2 + ($2 - 9) ^ 2); print ($3 >= 5.7 && d >= 0.4 && d <= 0.8)}')" "$(srow 2)"
+check2 "the player aims at that column"          "$(srow 3 | awk '{print ($4 == 31)}')" "$(srow 3)"
 errors
 exit $fail

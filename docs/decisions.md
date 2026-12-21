@@ -2,6 +2,17 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-21: buildings have no collision in Unreal; boxes stand in near the player, aiming traces Jolt
+
+- **The buildings' instanced meshes have no collision.** Unreal moves an instance's collision body with it, one
+  body at a time, and there is no way to turn that off for some instances: in the 30-storey drop it was 13-21 ms
+  of every tick while 10 000 instances moved. Without it the rendered drop30 bench (editor build) went from
+  61 to 33 ms per frame at the median, and 103 to 77 ms at p99.
+- **The player walks on boxes that stand in for the members and slabs within 6 m** (at most 512). Each follows
+  its instance only when that instance moves.
+- **Aiming traces the debris world**, which already holds every member and slab as a Jolt solid. It wins over
+  Unreal's own trace when it is nearer.
+
 ## 2026-12-21: mass scaling for a few light nodes only; small frames on one thread
 
 - **A node left light and stiff by a break gets extra mass, weight and all, so the frame keeps the step it was

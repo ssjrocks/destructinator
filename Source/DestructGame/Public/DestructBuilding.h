@@ -9,6 +9,7 @@
 #include "GameFramework/Actor.h"
 #include "DestructBuilding.generated.h"
 
+class UBoxComponent;
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UStaticMesh;
@@ -68,6 +69,9 @@ public:
     // --- Used by tools, the HUD and test scripts -------------------------------------------------
     // The member a hit on this building landed on, or INDEX_NONE.
     int32 MemberFromHit(const FHitResult& Hit) const;
+    // A hit on the solid the debris world holds for one of its instances (ADestructDebris::TraceStructure's tag),
+    // as if traced against its mesh: component and instance filled in.
+    FHitResult HitFromSolid(int32 Tag, const FVector& Start, const FVector& End, const FVector& Point, const FVector& Normal) const;
     int32 NumMembers() const;
     bool IsMemberGone(int32 Member) const;
     // Share of the member's section left (1 intact), and its full section area (m^2).
@@ -161,6 +165,16 @@ private:
     // Per model node: the deepest band of wall lying across it, m. Upright wall is drawn between the bands.
     TArray<float> BandDepth;
     TArray<FVector3f> SlabSynced;  // slab centre at the last instance update
+    // Collision for the player. The meshes have none: an instance's collision body moves with it, and in the
+    // 30-storey drop moving 10 000 of them took 13-21 ms a frame. Boxes stand in for the members and slabs near
+    // the player instead (what the player walks on and bumps into); what the player aims at is traced in the
+    // debris world, which holds every one of them.
+    void UpdatePlayerCollision();
+    UPROPERTY()
+    TArray<TObjectPtr<UBoxComponent>> NearBoxes;
+    TArray<int32> NearBoxTag;          // the instance a box stands for (slab P: -1 - P), MIN_int32 when free
+    TArray<FTransform> NearBoxPlaced;  // where it was last put
+    TMap<int32, int32> NearBoxOf;      // tag to box
     bool bShowUtilisation = false;
     bool bColoursDirty = true;
     double ColourTimer = 0;

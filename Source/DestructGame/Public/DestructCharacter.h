@@ -86,6 +86,9 @@ private:
     void WorkCrane();
 
     void UpdateTarget();
+    // The nearest thing on the line: in Unreal's world (the ground, the crane) or a building's member or slab (traced
+    // in the debris world, since the buildings' meshes have no collision).
+    bool TraceView(FHitResult& Hit, const FVector& Start, const FVector& End, const FCollisionQueryParams& Params) const;
     void UseTool(float DeltaSeconds);
     void PlaceCharge();
     void HaulBall();

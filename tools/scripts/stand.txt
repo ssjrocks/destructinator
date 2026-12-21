@@ -1,0 +1,15 @@
+# The player on a floor of building 0 (steel, 4 x 4 bays of 9 m, 4 m storeys): dropped in the first bay 2 m above
+# the first floor it lands on that floor, walks into the column at (-9, 9) and is stopped by it, then aims at that
+# column (member 31). The buildings' meshes have no collision: boxes stand in for the members and slabs near the
+# player (ADestructBuilding::UpdatePlayerCollision), and what the player aims at is traced in the debris world.
+waitshaders 600
+wait 1
+cam -13.5 13.5 6 0 0
+walk 0 0 2
+target
+walk 1 -1 3
+target
+aim 0 1 1 1
+wait 0.5
+target
+quit

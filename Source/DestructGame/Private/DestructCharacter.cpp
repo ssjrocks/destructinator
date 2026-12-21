@@ -3,9 +3,11 @@
 
 #include "DestructBuilding.h"
 #include "DestructCrane.h"
+#include "DestructDebris.h"
 #include "DestructGameMode.h"
 
 #include "Camera/CameraComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -289,7 +291,7 @@ void ADestructCharacter::WorkCrane() {
     FHitResult Hit;
     FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructCraneCamera), false, this);
     Params.AddIgnoredActor(Crane);
-    if (GetWorld()->LineTraceSingleByChannel(Hit, Pivot, Eye, ECC_Visibility, Params)) Eye = Hit.Location + Hit.ImpactNormal * 50.0;
+    if (TraceView(Hit, Pivot, Eye, Params)) Eye = Hit.Location + Hit.ImpactNormal * 50.0;
     Eye.Z = FMath::Max(Eye.Z, 150.0);
     Camera->SetWorldLocation(Eye);
     ToolStatus = Crane->Describe();
@@ -442,6 +444,18 @@ void ADestructCharacter::Alt() {
         if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) Crane->Remove();
 }
 
+bool ADestructCharacter::TraceView(FHitResult& Hit, const FVector& Start, const FVector& End, const FCollisionQueryParams& Params) const {
+    const bool bWorld = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
+    // A box standing in for a member or slab near the player (ADestructBuilding::UpdatePlayerCollision) is that
+    // member: the debris world's hit says which.
+    const bool bStandIn = bWorld && Cast<ADestructBuilding>(Hit.GetActor()) && Cast<UBoxComponent>(Hit.GetComponent());
+    ADestructDebris::FStructureHit S;
+    ADestructDebris* D = ADestructDebris::Get(GetWorld());
+    if (!D || !D->TraceStructure(Start, End, S) || (bWorld && !bStandIn && Hit.Distance <= S.Distance)) return bWorld;
+    Hit = S.Building->HitFromSolid(S.Tag, Start, End, S.Point, S.Normal);
+    return true;
+}
+
 void ADestructCharacter::UpdateTarget() {
     TargetBuilding.Reset();
     TargetMember = INDEX_NONE;
@@ -451,7 +465,7 @@ void ADestructCharacter::UpdateTarget() {
     // the view when a frame is drawn, so without rendering (-nullrhi tests) it never turns.
     const FVector End = Start + GetViewRotation().Vector() * 30000.0;  // inspect reaches 300 m
     FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructTarget), false, this);
-    if (!GetWorld()->LineTraceSingleByChannel(TargetHit, Start, End, ECC_Visibility, Params)) return;
+    if (!TraceView(TargetHit, Start, End, Params)) return;
     if (ADestructBuilding* B = Cast<ADestructBuilding>(TargetHit.GetActor())) {
         const int32 M = B->MemberFromHit(TargetHit);
         if (M != INDEX_NONE && !B->IsMemberGone(M)) {

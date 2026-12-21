@@ -160,6 +160,20 @@ int32 ADestructDebris::AddSolid(const FTransform& World, ADestructBuilding* Owne
     return static_cast<int32>(Id);
 }
 
+bool ADestructDebris::TraceStructure(const FVector& Start, const FVector& End, FStructureHit& Hit) const {
+    if (!Sim) return false;
+    const FVector A = Start / 100.0, B = End / 100.0;
+    dc::physics::DebrisWorld::RayHit R;
+    if (!Sim->castRay(Eigen::Vector3d(A.X, A.Y, A.Z), Eigen::Vector3d(B.X, B.Y, B.Z), R)) return false;
+    if (!SolidOwner.IsValidIndex(int32(R.solid)) || !SolidOwner[R.solid].Building.IsValid()) return false;
+    Hit.Building = SolidOwner[R.solid].Building;
+    Hit.Tag = SolidOwner[R.solid].Tag;
+    Hit.Point = FVector(R.point.x(), R.point.y(), R.point.z()) * 100.0;
+    Hit.Normal = FVector(R.normal.x(), R.normal.y(), R.normal.z());
+    Hit.Distance = R.distance * 100.0;
+    return true;
+}
+
 int32 ADestructDebris::AddBallSolid(const FVector& Centre, double RadiusCm) {
     if (Centre.ContainsNaN()) return INDEX_NONE;
     const FVector C = Centre / 100.0;

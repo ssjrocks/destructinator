@@ -106,6 +106,14 @@ public:
     // moveSolid would carry it there within one advance, shoving whatever is in the way.
     void teleportSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot);
     void removeSolid(std::uint32_t id);
+    // The nearest structure solid (SolidKind::Structure) on the line from `from` to `to`, where it was at the end of
+    // the last advance (a move asked for since is not there yet): what the player aims at.
+    struct RayHit {
+        std::uint32_t solid = UINT32_MAX;
+        double distance = 0;  // m from `from`
+        Eigen::Vector3d point = Eigen::Vector3d::Zero(), normal = Eigen::Vector3d::Zero();
+    };
+    bool castRay(const Eigen::Vector3d& from, const Eigen::Vector3d& to, RayHit& hit) const;
     std::uint32_t solidCount() const;
 
     // After adding many bodies at once (a building's members): rebuilds the broad phase for fast queries.

@@ -85,6 +85,30 @@ TEST(debris_pile_stays_sane) {
     CHECK(farthest < 15.0);  // nor out sideways
 }
 
+TEST(a_ray_finds_the_nearest_structure_solid_where_it_was_moved) {
+    // What the player aims at: the nearest structure solid, at its face, with the face's normal; the ground and
+    // pieces are seen through. A solid moved is found where the move took it once the world has advanced.
+    DebrisWorld w(settings());
+    ground(w);
+    w.addPiece(Vector3d(-3, 0, 1), Quaterniond::Identity(), kPieceHalf, 100);
+    const std::uint32_t nearWall = w.addSolid(Vector3d(0, 0, 1), Quaterniond::Identity(), Vector3d(0.2, 2, 1));
+    w.addSolid(Vector3d(4, 0, 1), Quaterniond::Identity(), Vector3d(0.2, 2, 1));
+    DebrisWorld::RayHit hit;
+    CHECK(w.castRay(Vector3d(-10, 0, 1), Vector3d(10, 0, 1), hit));
+    CHECK(hit.solid == nearWall);
+    CHECK_NEAR(hit.distance, 9.8, 1e-3);
+    CHECK_NEAR(hit.normal.x(), -1.0, 1e-3);
+    CHECK(!w.castRay(Vector3d(-10, 0, 3), Vector3d(10, 0, 3), hit));  // over them both
+    CHECK(!w.castRay(Vector3d(0, 5, 0.5), Vector3d(0, 5, -5), hit));   // the ground isn't structure
+    w.moveSolid(nearWall, Vector3d(0, 0, 4), Quaterniond::Identity());
+    w.advance(1.0 / 60.0);
+    CHECK(w.castRay(Vector3d(-10, 0, 4), Vector3d(10, 0, 4), hit));
+    CHECK(hit.solid == nearWall);
+    CHECK(w.castRay(Vector3d(-10, 0, 1), Vector3d(10, 0, 1), hit));
+    CHECK(hit.solid != nearWall);
+    CHECK_NEAR(hit.distance, 13.8, 1e-3);
+}
+
 TEST(debris_pushed_by_moving_solid) {
     DebrisWorld w(settings());
     ground(w);

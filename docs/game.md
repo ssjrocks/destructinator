@@ -38,6 +38,14 @@ still lands and rests on it. The player's capsule shoves what it walks into at a
 applies to it). Debris uses Jolt's swept collision (linear cast), so a falling board 4 cm thick
 doesn't go through a floor between steps.
 
+The buildings' meshes have no collision in Unreal's own physics. Each mesh instance used to carry a collision
+body that Unreal moved whenever the instance moved, and in the 30-storey drop that was 13-21 ms a frame for
+10 000 of them. The player still walks on floors and into columns: up to 512 collision-only boxes stand in for the
+members and slabs within 6 m of the player and follow them (`ADestructBuilding::UpdatePlayerCollision`). Aiming,
+and the crane camera's trace, look for structure in the debris world, which holds every member and slab as a
+Jolt solid (`ADestructDebris::TraceStructure`; the nearer of that and Unreal's own trace wins).
+`tools/scripts/stand.txt` checks that the player lands on a floor, is stopped by a column and aims at it.
+
 Colours come from per-instance custom data in one material (`M_Structure`): mill-scale steel, cast
 concrete, and steel that turns to bare metal as a tool cuts into it.
 
@@ -134,7 +142,7 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/test_block.txt              # scr
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # every tool, by effect
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
-tools/test_game.sh [--packaged]                                            # headless: tools, debris, concrete and walk-up collapses, wrecking ball, crane; pass/fail
+tools/test_game.sh [--packaged]                                            # headless: tools, debris, concrete and walk-up collapses, wrecking ball, crane, standing on a floor; pass/fail
 tools/video.sh tools/scripts/collapse_video_face.txt build/videos/collapse.mp4  # a 12 s collapse as an MP4
 ```
 
