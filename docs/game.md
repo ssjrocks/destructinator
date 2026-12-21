@@ -220,10 +220,10 @@ Same setup, packaged (Development), `--fps 0 --no-present`:
   **4.65 ms p50, 7.09 ms p99, 9.2 ms worst** (215 / 141 fps); the structure solver 0.34 / 1.74 ms. So this holds
   120 fps at the 99th percentile.
 - `tools/scripts/bench_drop30.txt`: all 49 ground columns of the 30-storey steel tower cut at once, 30 s.
-  **46.1 ms p50, 92.1 ms p99, 97.8 ms worst** (22 / 11 fps; 0.4.0: 110 ms p50, 146 ms p99). Still about 5.5x
-  short of 120 fps at the median. The game thread takes 33 ms a frame: the tower's frame 17.8 ms (p99 27.7 ms;
-  58 ms in 0.4.0), the debris world most of the rest (Jolt about 16 ms for its four 1/120 s steps, 2400 of 2600
-  pieces awake). The GPU takes 17.6 ms (28 ms p99). The collapse plays slower than real time while frames are
+  **47.2 ms p50, 87.0 ms p99, 93.8 ms worst** in 0.4.1 (21 / 11 fps; an earlier build: 46.1 / 92.1 ms; 0.4.0:
+  110 ms p50, 146 ms p99). Still about 5.5x short of 120 fps at the median. The game thread takes 33-36 ms a
+  frame: the tower's frame 17.8 ms (p99 27.3 ms; 58 ms in 0.4.0), the debris world most of the rest (Jolt about
+  16 ms for its four 1/120 s steps, 2400 of 2600 pieces awake). The GPU takes 15.5-17.6 ms. The collapse plays slower than real time while frames are
   long (`MaxSimPerFrame`, 1/30 s): 24 s simulated in the first 40 s after the cut, then about real time.
 
   What changed (docs/structure-solver.md): slab contacts found through a dense 3D grid of cells, each slab's
@@ -260,8 +260,9 @@ Same setup, packaged (Development), `--fps 0 --no-present`:
   150 s). Until then the frame and the pile keep each other going: the pile's pieces are pinched between members
   and the ground (1700-4300 a run) and pass through them, and its shifting weight wakes the frame's light beam
   ends (up to 12 times their own mass of debris on them). The rubble (about 2000 pieces) often goes on creeping in
-  Jolt after the frame is at rest (1700-1860 pieces awake in 3 of 4 runs), costing debris-world time but no longer
-  waking the frame.
+  Jolt after the frame is at rest (1700-1860 pieces awake in 3 of 4 runs), and can wake the frame again: in
+  `walkup.txt`'s 5 s bench after rest the structure solver took 0 ms in two editor runs and 4.3 ms (p50) of each
+  33 ms headless frame in the packaged 0.4.1 run.
 - The structure solver slows when debris piles up on slabs (docs/structure-solver.md).
 - After the 30-storey drop the pile doesn't come to rest: Jolt keeps 2400 of its 2600 pieces awake and a third of
   the tower's frame nodes stay awake under it, some beam ends cantilevered over it vibrating at 1.6-1.7 Hz (the

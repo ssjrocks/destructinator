@@ -43,7 +43,7 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 - [x] Benchmarks: jackhammer a column to failure; drop a 30-storey tower; frame time at 120 fps or the
       shortfall written down.
       *Packaged build (docs/game.md, "Frame time"): a cut column 6.0 / 7.9 ms p50 / p99, the jackhammer
-      4.65 / 7.09 ms; the 30-storey drop 110 / 146 ms in 0.4.0, 46 / 92 ms since (5.5x short: the frame
+      4.65 / 7.09 ms; the 30-storey drop 110 / 146 ms in 0.4.0, 47 / 87 ms in 0.4.1 (5.5x short: the frame
       under the pile, the pile itself, which never sleeps, and the GPU).*
 - [x] Spike, early in M1: how many Chaos debris bodies hold 120 fps. If too few, evaluate moving rigid bodies
       to Jolt (MIT) before building more on Chaos.
