@@ -15,6 +15,7 @@ walk 1 0 1
 debrisinfo
 walk 1 0 1
 debrisinfo
-wait 3
+# Pieces the player scattered far take 3-5 s to sleep again.
+wait 5
 debrisinfo
 quit

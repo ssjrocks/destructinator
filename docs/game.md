@@ -144,7 +144,11 @@ low priority, stopped if a game appears on the GPU). Screenshots go to `Saved/Sc
 or more commands a line, split by `;`, and lines starting with `#` are comments. `debrisinfo` reports each
 building's motion (and what woke it), `debrisawake N` the N fastest debris pieces still awake in Jolt,
 `debrisfar B R N` how much debris lies more than R m from building B's centre. Run with `DC_DEBRIS_KICKS=1`, the
-log names every piece that gets faster than 25 m/s in one step and what it touched. `--packaged` runs the
+log names every piece that gets faster than 25 m/s in one step and what it touched. With `DC_TRACE_AFTER=T`, the
+log follows the fastest frame node at T s of simulation and its neighbours every step for 3 s (`trace` lines:
+position, velocity, debris on it, contact force, loads); `DC_ADDED_MASS_TIME=S` overrides how long debris takes to
+join a node. Buildings and the debris world log where the time went in any tick over 8 ms (`slow tick`). The
+frame alone is timed step by step with `core/build/dc_stepprobe STOREYS BAYS` (docs/structure-solver.md). `--packaged` runs the
 packaged game (`tools/package.sh`) instead, whose Saved folder is `build/package/Linux/Destructinator/Saved`.
 Runs switch crash reports and the update check off unless given `--reports` / `--update-check`, and never
 write core dumps.
@@ -216,19 +220,20 @@ Same setup, packaged (Development), `--fps 0 --no-present`:
   **4.65 ms p50, 7.09 ms p99, 9.2 ms worst** (215 / 141 fps); the structure solver 0.34 / 1.74 ms. So this holds
   120 fps at the 99th percentile.
 - `tools/scripts/bench_drop30.txt`: all 49 ground columns of the 30-storey steel tower cut at once, 30 s.
-  **110 ms p50, 146 ms p99** (9 / 7 fps). The shortfall is about 13x at the median, and it is the structure
-  solver: the game thread takes 73.5 ms a frame, of which the tower's frame takes 58 ms (p99 92 ms). The GPU takes
-  15 ms (34 ms p99), the debris world (2900-3000 pieces) and everything else on the game thread about 11 ms.
-  With frames this long the simulation is capped at 1/30 s a frame (`MaxSimPerFrame`), so the collapse plays
-  about 3x slower than real time.
+  **46.1 ms p50, 92.1 ms p99, 97.8 ms worst** (22 / 11 fps; 0.4.0: 110 ms p50, 146 ms p99). Still about 5.5x
+  short of 120 fps at the median. The game thread takes 33 ms a frame: the tower's frame 17.8 ms (p99 27.7 ms;
+  58 ms in 0.4.0), the debris world most of the rest (Jolt about 16 ms for its four 1/120 s steps, 2400 of 2600
+  pieces awake). The GPU takes 17.6 ms (28 ms p99). The collapse plays slower than real time while frames are
+  long (`MaxSimPerFrame`, 1/30 s): 24 s simulated in the first 40 s after the cut, then about real time.
 
-  Why the frame is slow: during the collapse it takes 56 steps per 1/30 s (a 0.6 ms stable step, set by the
-  stiffest member still in it), about 1 ms each for its 4000-odd members, and it keeps stepping all of them while
-  the pile settles (82 ms a tick 30 s after the cut, nodes still at 2 m/s). Ways to close the gap, none tried
-  yet: parts of the frame at rest go to sleep on their own (by connected piece) instead of the whole frame
-  waiting for its last node; loose pieces leave the frame for the debris world as rigid bodies
-  (`detachLoosePieces`, written but off); a larger stable step from selective mass scaling of the few stiffest
-  short members.
+  What changed (docs/structure-solver.md): slab contacts found through a dense 3D grid of cells, each slab's
+  triangles worked out once a step (exact; the step in the pile 1.4-1.6 ms down to 0.29 ms), and nodes sleeping on
+  their own once slow and balanced (a third of the frame's nodes are still awake in the pile: beam ends bobbing on
+  the shifting weight of the debris). What's left: the pile in the debris world never sleeps (Jolt sleeps a
+  touching group only all together, and something in a pile of 2600 always moves), about 16 ms; the frame
+  still awake under it, about 18 ms; the GPU. Ways on: a settled pile becoming fewer, rigid compound bodies;
+  loose pieces leaving the frame for the debris world (`detachLoosePieces`, written but off); a larger stable step
+  from selective mass scaling of the few stiffest short members.
 
 ## Known problems
 
@@ -251,8 +256,14 @@ Same setup, packaged (Development), `--fps 0 --no-present`:
   whole and slides on: in `walkup.txt` a handful of the 2000 pieces end 20-35 m past the walls (the test allows
   1 % beyond 30 m from the centre). A few pieces a collapse still reach 25-45 m/s for a step, wedged between
   other pieces and structure.
-- After the walk-up's long cut the rubble (about 2000 pieces) was still awake when the runs ended, a minute or
-  two after the cut: a joist or two creeping at 3 cm/s keeps the whole touching pile from sleeping, and the
-  shifting pile keeps waking the walk-up's frame. In `walkup.txt`'s 5 s bench after the cut, the structure
-  solver still took 4.4 ms (p50) of each 33 ms headless frame.
+- After the walk-up's long cut the frame comes to rest 77-107 s later (4 runs, 2026-12-21; `walkup.txt` allows
+  150 s). Until then the frame and the pile keep each other going: the pile's pieces are pinched between members
+  and the ground (1700-4300 a run) and pass through them, and its shifting weight wakes the frame's light beam
+  ends (up to 12 times their own mass of debris on them). The rubble (about 2000 pieces) often goes on creeping in
+  Jolt after the frame is at rest (1700-1860 pieces awake in 3 of 4 runs), costing debris-world time but no longer
+  waking the frame.
 - The structure solver slows when debris piles up on slabs (docs/structure-solver.md).
+- After the 30-storey drop the pile doesn't come to rest: Jolt keeps 2400 of its 2600 pieces awake and a third of
+  the tower's frame nodes stay awake under it, some beam ends cantilevered over it vibrating at 1.6-1.7 Hz (the
+  fastest node at 0.3-0.7 m/s 25-100 s after the cut) for a minute or more. Rubble damping calmed them but went with pieces thrown at 110-150 m/s in the
+  walk-up, so it was taken out (docs/decisions.md).

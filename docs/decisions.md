@@ -2,6 +2,27 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-20: nodes sleep on their own; debris joins a frame over 2 s
+
+- **Nodes of a frame sleep one by one** once slow and in balance (static friction counted), instead of the frame
+  stepping every node until its last one is still. A pile never comes to rest as a whole, and a 30-storey frame
+  in a pile cost 8 ms of every 1/60 s of play. Exact islands (pieces of the frame that sleep together, as Jolt
+  does) would never sleep in a pile: everything touches. The price is a node held a little out of balance (under
+  0.05 m/s^2, or what friction holds) and loads held until they change by 2 % of its weight, as the whole frame
+  already was at rest.
+- **Contact pushes back no faster than 0.4 of the approach speed plus 0.1 m/s.** Penalty contact that overlaps
+  within a step hands back more than it took (a beam end left a slab at 3x its landing speed). Restitution 0.4 is
+  about what steel on concrete rubble gives; the 0.1 m/s lets a node out of an overlap it began in.
+- **Debris joins a node over about 2 s.** The debris world's share of a pile's weight follows contacts, not
+  stiffness, so it rose and fell with a member's motion and pumped light beam ends for minutes. The exact answer
+  is the contact forces of a joint solve of frame and debris (see "debris passes through structure" below for why
+  not). The cost: a floor feels new debris over a couple of seconds (a landing's blow still at once).
+- **No rubble damping on the frame.** Damping a member by its speed through the rubble on it calmed the
+  30-storey pile, but held a failing node to a crawl, and in every capped or filtered form it went with debris
+  thrown out of the walk-up at 110-150 m/s (3 of 5 runs, none in 4 without; the mechanism wasn't found). Calm piles
+  aren't worth a thrown piece or a frame that never rests. Revisit with the debris-to-frame coupling itself (a
+  pile settled into rigid compounds, or a joint solve).
+
 ## 2026-12-20: a drivable truck crane; steel folds; the ball strikes slabs
 
 - **The crane is a truck crane the player drives, simulated in Jolt** (asked for by the user: "a portable

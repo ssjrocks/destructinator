@@ -41,6 +41,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace dc::structure {
@@ -65,6 +66,28 @@ struct DynamicSettings {
     double groundZ = -std::numeric_limits<double>::infinity();
     double friction = 0.5;
     double contactDamping = 0.5;    // damping ratio of the contact springs
+    // A contact never sends what hit it back faster than this share of the speed it came in at, plus
+    // contactPushOut (m/s). Penalty springs resolved in a step or two otherwise hand back more than they took
+    // (an overlap found only after the step, a slab corner moving up into the node), and a pile never comes to
+    // rest: a beam end on a slab bounced back at three times its landing speed. An overlap that turns up with
+    // nothing coming in (a warped slab in a pile, met 5-10 mm deep) is cleared under the rest speed, so a node
+    // lying there isn't kept hopping. Loads are still held by the springs: this only takes from the rebound.
+    double contactRestitution = 0.4;
+    double contactPushOut = 0.1;
+    // Nodes sleep on their own: one slower than restSpeed for nodeRestTime is held still (its contacts as they
+    // were), and a member with both ends asleep isn't worked out again (nothing about it can change). It wakes
+    // the step the forces on it would accelerate it faster than wakeAcceleration (a support gone, debris landing,
+    // a neighbour pushing, a blow), or a member on it changes. In a pile some node is always creeping, so the
+    // frame as a whole doesn't come to rest; this way only what moves costs anything.
+    bool nodeSleep = true;
+    // Debris resting on a node joins it gradually, over about this long (s). The debris world shares a pile's
+    // weight among what it rests on by contact, so a beam end moving away from the pieces on it loses its share at
+    // once and gets it back as it springs up into them: in the 30-storey drop a 320 kg beam end under 0.2-10 t of
+    // debris was pumped up and down 0.6 m every 0.8 s, for minutes. A floor loaded by debris takes about this long
+    // to feel all of it; landing blows still arrive at once.
+    double addedMassTime = 2.0;
+    double nodeRestTime = 0.5;
+    double wakeAcceleration = 0.05;  // m/s^2: half a percent of its weight left unbalanced, at most
     // At rest: every node slower than restSpeed for restTime. A frame at rest isn't stepped until something
     // changes (a force, damage, a release).
     double restSpeed = 5e-3;
@@ -73,6 +96,9 @@ struct DynamicSettings {
     // landing on its end nodes only.
     bool detachLoosePieces = false;
     double restTime = 1.0;
+    // The slab contact grid is a dense box of cells over the slabs, up to this many cells; past that (a slab
+    // thrown far off) the cells are sorted instead. Both find the same contacts in the same order.
+    std::size_t panelGridCells = std::size_t(1) << 22;
 };
 
 struct HingeState {
@@ -188,6 +214,21 @@ public:
     void step(double dt);
 
     double stableStep() const { return stableDt_; }
+    std::uint32_t stepLimitNode() const { return stepLimitNode_; }  // the node whose stiffness for its mass sets it
+    bool nodeAsleep(std::uint32_t node) const { return node < asleep_.size() && asleep_[node]; }
+    // Diagnostics: one node's state after every step (kUnset: none).
+    struct TraceSample {
+        std::uint32_t node;
+        double t, added;
+        Eigen::Vector3d x, v, contact, loads;  // loads: members, its own and debris weight, applied forces
+        bool asleep, panel;
+    };
+    void traceNodes(std::vector<std::uint32_t> nodes) {
+        traceNodes_ = std::move(nodes);
+        trace_.clear();
+    }
+    std::vector<TraceSample> takeTrace() { return std::exchange(trace_, {}); }
+    std::size_t sleepingNodes() const;
     double time() const { return time_; }
     bool atRest() const { return quietTime_ >= settings_.restTime; }
     // Diagnostics: what woke the frame (debris force, debris mass, blows) and how often a node broke the quiet,
@@ -198,10 +239,29 @@ public:
         double lastSpeed = 0;
     };
     const WakeStats& wakeStats() const { return wakeStats_; }
+    // Where the steps' time went (seconds, on the calling thread) since the last reset: for profiling.
+    struct StepTimes {
+        double members = 0, pending = 0, topology = 0, panelGrid = 0, panelSearch = 0, panelCorners = 0, nodes = 0,
+               rest = 0;
+        long steps = 0, rebuilds = 0;
+        // Slab contact tests: panels in the nodes' cells, those near enough in their boxes, triangles near
+        // enough to their planes, and nodes over a triangle.
+        long candidates = 0, nearBox = 0, nearPlane = 0, over = 0;
+        long wakes = 0, sleeps = 0;  // nodes woken by the forces on them, and nodes that fell asleep
+        long wakesSoon = 0;          // of the wakes, those within 5 ms of falling asleep
+        long wakeAccel[6] = {};      // wakes by the acceleration they'd have: < 0.1, 0.3, 1, 3, 10, more m/s^2
+    };
+    const StepTimes& stepTimes() const { return stepTimes_; }
+    void resetStepTimes() { stepTimes_ = StepTimes{}; }
     void wake() { quietTime_ = 0; }
 
     // Nodes: the model's, then one more for every connection that has let go.
     std::size_t nodeCount() const { return x_.size(); }
+    int nodeMemberCount(std::uint32_t node) const {  // its members still standing
+        int k = 0;
+        for (std::uint32_t s = nodeAdjStart_[node]; s < nodeAdjStart_[node + 1]; ++s) k += !state_[nodeAdj_[s] >> 1].failed;
+        return k;
+    }
     Eigen::Vector3d position(std::uint32_t node) const { return x_[node]; }
     Eigen::Vector3d displacement(std::uint32_t node) const { return x_[node] - x0_[node]; }
     Eigen::Vector3d velocity(std::uint32_t node) const { return v_[node]; }
@@ -242,8 +302,8 @@ public:
     // Break a floor panel (it falls as debris): its floor load and mass leave the beams it bore on.
     void breakPanel(std::size_t p);
     // Mass resting on a node (debris), on top of its own, until changed: it moves with the node and adds its
-    // weight. Wakes a frame at rest only once it differs by over 1 kg and 2 % of the node's own mass from what
-    // the frame came to rest with. Massless nodes ignore it.
+    // weight. Wakes a frame at rest (or a sleeping node) only once it differs by over 1 kg and 2 % of what the
+    // node carries, its own mass and the debris, from what it came to rest with. Massless nodes ignore it.
     void setNodeAddedMass(std::uint32_t node, double kg);
     // A blow: changes the node's velocity by impulse / mass (N s; added mass included), in its free directions.
     void applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse);
@@ -290,6 +350,8 @@ private:
         double w[3];
         Eigen::Vector3d force;  // on the node; the corners get -force * w
         Eigen::Vector3d moment; // rolling resistance on the node
+        Eigen::Vector3d normal = Eigen::Vector3d::UnitZ();
+        double fn = 0;          // its normal force
     };
 
     void setElementProperties(std::size_t i);
@@ -302,7 +364,10 @@ private:
     void elementForces(std::size_t e, double dt);
     void applyPending();
     void findPanelContacts(double dt);
-    void moveNodes(std::size_t begin, std::size_t end, double dt);
+    // Returns how many nodes woke (by the forces on them) and fell asleep.
+    // Every node's debris to its target at once; false when one of them changed by more than wakes a frame at rest.
+    bool takeUpDebris();
+    std::array<long, 9> moveNodes(std::size_t begin, std::size_t end, double dt);
     void rebuildTopology();
     void updateStability();
     void detachLoosePieces();
@@ -350,7 +415,9 @@ private:
     // Nodes.
     std::vector<Eigen::Vector3d> x0_, x_, v_, w_, fext_, fuser_, fcontact_, mcontact_;
     std::vector<Eigen::Vector3d> fwake_;  // per node: the user force the frame last moved under
-    std::vector<double> addedMass_, massWake_;  // per node: mass resting on it, and what the frame last moved with
+    // Per node: mass resting on it, where that is heading (what the debris world last said), and what the frame
+    // last moved with.
+    std::vector<double> addedMass_, addedTarget_, massWake_;
     std::vector<Eigen::Quaterniond> q_;
     std::vector<double> m_, J_, physicalJ_, radius_;
     // Per node, the compression across the bed joints of the upright masonry there (Pa, last step), and whether
@@ -378,11 +445,43 @@ private:
     std::vector<std::uint8_t> hasContact_;
     // Per node, how far it has crushed into the slab it rests on (m): crushed boards don't push back.
     std::vector<double> crush_;
+    // Sleeping nodes, and how long each awake node has been slower than the rest speed (s).
+    std::vector<std::uint32_t> traceNodes_;
+    std::vector<TraceSample> trace_;
+    std::vector<std::uint8_t> asleep_;
+    std::vector<float> quiet_, sleptAt_;
+    void wakeNode(std::uint32_t n) {
+        if (n < asleep_.size()) asleep_[n] = 0, quiet_[n] = 0;
+    }
+    // The fastest approach of each node's current contact with a slab and with the ground (m/s).
+    std::vector<double> approach_, approachGround_;
+    Eigen::Vector3d loadsOn(std::uint32_t node) const;  // every force on it this step but contact
     std::vector<PanelContact> contact_;
+    // The slab contact grid: each cell's panels in cellPanels_ from cellStart_[cell] to cellStart_[cell + 1], cells
+    // numbered in a dense box from gridLo_ (gridDense_), or else the cells' keys sorted in cellKeys_.
+    struct PanelSpan {
+        std::uint32_t panel;
+        long x0, x1, y0, y1, z0, z1;
+    };
+    void buildPanelGrid(double band);
+    std::vector<PanelSpan> panelSpans_;
+    std::vector<std::array<double, 6>> panelBox_;  // per panel: its corners' lowest x, y, z and highest x, y, z
+    struct PanelTriangle {
+        Eigen::Vector3d p0, v0, v1, nrm;  // a corner, the edges from it, the upward unit normal
+        double d00 = 0, d01 = 0, d11 = 0, den = 0;
+        bool ok = false;  // not degenerate
+    };
+    std::vector<std::array<PanelTriangle, 2>> panelTriangles_;
+    std::vector<std::uint32_t> cellPanels_, cellStart_, cellFill_;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> panelCells_;  // (cell key, panel), sorted
+    std::vector<std::uint64_t> cellKeys_;
+    bool gridDense_ = false;
+    long gridLo_[3] = {0, 0, 0}, gridSize_[3] = {0, 0, 0};
     double cellSize_ = 10.0;
     double stableDt_ = 0, beta_ = 0, wMax_ = 0, time_ = 0, quietTime_ = 0;
+    std::uint32_t stepLimitNode_ = 0;
     WakeStats wakeStats_;
+    StepTimes stepTimes_;
     // The striker while advance() carries it, the members it may touch, the blows in progress, and the nodes its
     // force is on this step.
     Striker* striker_ = nullptr;

@@ -161,6 +161,7 @@ struct DebrisWorld::Impl {
     std::uint32_t solids = 0;
 
     double accum = 0, lastMs = 0;
+    DebrisWorld::AdvanceTimes times;
     JPH::BodyIDVector active;
     std::vector<WorldActor*> actors;
     // Vehicles' parts, the ball and the player's capsule share a group whose members don't collide.
@@ -918,6 +919,11 @@ int DebrisWorld::advance(double dt) {
     m->accum -= steps * m->h;
     ++m->advanceNo;
     m->moved.clear();
+    using Clock = std::chrono::steady_clock;
+    auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    AdvanceTimes& times = m->times;
+    times = AdvanceTimes{};
+    times.solidsMoved = m->pendingSolids.size();
 
     // Solids moved since the last advance get there by its end, at constant speed, pushing what they hit.
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
@@ -926,6 +932,8 @@ int DebrisWorld::advance(double dt) {
         const Impl::Solid& sd = m->solid[id];
         if (!sd.body.IsInvalid()) bi.MoveKinematic(sd.body, sd.target, sd.targetRot, span);
     }
+    Clock::time_point tl = Clock::now();
+    times.send = ms(t0, tl);
 
     const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();  // nothing else touches the world meanwhile
     m->awakeSlots.clear();
@@ -939,7 +947,11 @@ int DebrisWorld::advance(double dt) {
             m->prev[slot] = m->cur[slot];
         }
         for (WorldActor* a : m->actors) a->beforeStep(m->h);
+        const Clock::time_point tu = Clock::now();
+        times.read += ms(tl, tu);
         m->sys.Update(float(m->h), 1, m->temp.get(), m->jobs.get());
+        tl = Clock::now();
+        times.update += ms(tu, tl);
         for (WorldActor* a : m->actors) a->afterStep(m->h);
         m->active.clear();
         m->sys.GetActiveBodies(JPH::EBodyType::RigidBody, m->active);
@@ -958,8 +970,12 @@ int DebrisWorld::advance(double dt) {
         }
     }
 
+    Clock::time_point tc = Clock::now();
+    times.read += ms(tl, tc);
     m->computeLoads(steps);
     m->dropClearIgnores();
+    tl = Clock::now();
+    times.loads = ms(tc, tl);
 
     // Moved solids stop where they were sent.
     for (const std::uint32_t id : m->pendingSolids) {
@@ -970,7 +986,9 @@ int DebrisWorld::advance(double dt) {
         bi.SetLinearAndAngularVelocity(sd.body, JPH::Vec3::sZero(), JPH::Vec3::sZero());
     }
     m->pendingSolids.clear();
-    m->lastMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const Clock::time_point te = Clock::now();
+    times.settle = ms(tl, te);
+    m->lastMs = ms(t0, te);
     return steps;
 }
 
@@ -996,6 +1014,7 @@ std::uint32_t DebrisWorld::activePieces() const { return m->awake; }
 const std::vector<SolidLoad>& DebrisWorld::solidLoads() const { return m->loads; }
 double DebrisWorld::lastAdvanceSeconds() const { return m->lastSeconds; }
 double DebrisWorld::lastAdvanceMs() const { return m->lastMs; }
+const DebrisWorld::AdvanceTimes& DebrisWorld::lastAdvanceTimes() const { return m->times; }
 
 std::string DebrisWorld::describeFar(double x, double y, double radius, int n) const {
     const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();

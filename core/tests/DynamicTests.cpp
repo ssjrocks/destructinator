@@ -115,18 +115,23 @@ TEST(dynamic_added_mass_weighs_and_slows) {
     DynamicSettings ds;
     ds.massDamping = 50;
     DynamicFrame f(r.m, ds);
-    f.setNodeAddedMass(r.ids.back(), mass);
-    f.advance(3.0);
-    CHECK_REL(f.displacement(r.ids.back()).z(), -P * r.L * r.L * r.L / (3 * r.EI), 5e-3);
     const std::uint32_t tip = r.ids.back();
-    const Eigen::Vector3d v0 = f.velocity(tip);
-    f.applyImpulse(tip, {0, 0, -100.0});
-    CHECK_REL(f.velocity(tip).z() - v0.z(), -100.0 / (f.nodeMass(tip) + mass), 1e-9);
+    f.setNodeAddedMass(tip, mass);
+    f.advance(15.0);  // (debris joins a node over a few seconds: addedMassTime)
+    CHECK_REL(f.displacement(tip).z(), -P * r.L * r.L * r.L / (3 * r.EI), 5e-3);
+    CHECK_REL(f.nodeAddedMass(tip), mass, 1e-3);
     // Taken off again, the tip comes back up.
     f.setNodeAddedMass(tip, 0);
-    f.advance(3.0);
+    f.advance(15.0);
     // (to within what the rest test leaves: this frame is damped so heavily that it creeps the last bit)
     CHECK(std::abs(f.displacement(tip).z()) < 0.03 * P * r.L * r.L * r.L / (3 * r.EI));
+    // Back on, a blow moves the tip and what rests on it together.
+    f.setNodeAddedMass(tip, mass);
+    f.advance(15.0);
+    const Eigen::Vector3d v0 = f.velocity(tip);
+    f.applyImpulse(tip, {0, 0, -100.0});
+    CHECK_REL(f.velocity(tip).z() - v0.z(), -100.0 / (f.nodeMass(tip) + f.nodeAddedMass(tip)), 1e-9);
+    CHECK_REL(f.nodeAddedMass(tip), mass, 1e-3);
 }
 
 TEST(dynamic_cantilever_large_deflection_matches_the_elastica) {
@@ -318,6 +323,52 @@ TEST(a_dropped_beam_comes_to_rest_on_the_ground) {
     CHECK(std::abs(f.position(a).x()) < 0.5);
     std::printf("    at rest %.1f s after the drop, z = %.4f / %.4f / %.4f m\n", t, f.position(a).z(),
                 f.position(b).z(), f.position(c).z());
+}
+
+TEST(a_sleeping_node_wakes_for_a_blow_a_load_and_a_lost_member) {
+    Model m;
+    const Material st = makeSteel();
+    const auto mat = m.addMaterial(st);
+    const auto sec = m.addSection(makeSteelI(st, 0.30, 0.135, 0.0075, 0.012));
+    const auto a = m.addNode({0, 0, 0.5}), b = m.addNode({3, 0, 0.5}), c = m.addNode({6, 0, 0.5});
+    m.addMember(a, b, sec, mat, MemberRole::Beam);
+    const auto bc = m.addMember(b, c, sec, mat, MemberRole::Beam);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    ds.restTime = 1e9;  // the frame as a whole keeps stepping: only the nodes sleep
+    DynamicFrame f(m, ds);
+    f.advance(4.0);
+    for (std::uint32_t n : {a, b, c}) CHECK(f.nodeAsleep(n));
+    const double z0 = f.position(c).z();
+    // A tap, or a pile on it shifting its weight a little, doesn't.
+    f.applyImpulse(c, {0, 0, 0.1});
+    f.setNodeAddedMass(c, 0.5);
+    CHECK(f.nodeAsleep(c));
+    // A blow (debris landing, a tool) moves it at once.
+    f.applyImpulse(c, {0, 0, 200});
+    CHECK(!f.nodeAsleep(c));
+    f.advance(0.05);
+    const double lift = f.position(c).z() - z0;
+    CHECK(lift > 0.01);
+    f.advance(4.0);
+    CHECK(f.nodeAsleep(c));
+    // A load set on it (debris resting there, the player) goes into the balance it's checked against.
+    const double x0 = f.position(a).x();
+    f.setNodeForce(a, {2000, 0, 0});
+    f.advance(0.5);
+    CHECK(f.position(a).x() > x0 + 0.01);
+    f.setNodeForce(a, {0, 0, 0});
+    f.advance(4.0);
+    // Debris piling up on it does (its weight goes into the node's balance with the rest).
+    f.setNodeAddedMass(c, 200);
+    f.advance(0.2);
+    CHECK(!f.nodeAsleep(c));
+    f.advance(4.0);
+    // Losing a member wakes both its ends, and what's left of the beam doesn't hang on the stale forces.
+    f.breakMember(bc, FailureMode::None);
+    CHECK(!f.nodeAsleep(b) && !f.nodeAsleep(c));
+    std::printf("    a blow lifted the end %.0f mm in 50 ms; a 2 kN push moved the other %.0f mm\n", 1e3 * lift,
+                1e3 * (f.position(a).x() - x0));
 }
 
 namespace {
@@ -666,6 +717,40 @@ TEST(dynamic_results_do_not_depend_on_the_thread_count) {
     CHECK(one.size() > t.model.nodes.size());  // some connections did let go
     double diff = 0;
     for (std::size_t n = 0; n < std::min(one.size(), many.size()); ++n) diff = std::max(diff, (one[n] - many[n]).norm());
+    CHECK(diff == 0.0);
+}
+
+TEST(slab_contacts_are_the_same_from_the_dense_grid_and_the_sorted_one) {
+    // Every ground column cut: the floors come down onto each other and the ground, so slabs meet nodes. The
+    // dense box of cells and the sorted cell keys (used when a slab is thrown far off) must find the same.
+    TowerSpec spec;
+    spec.baysX = spec.baysY = 3;
+    spec.floors = 6;
+    const Tower t = designSteelTower(spec);
+    const SolveResult st = solveStatic(t.model);
+    CHECK(st.ok);
+    auto run = [&](std::size_t gridCells, long& over) {
+        DynamicSettings ds;
+        ds.groundZ = 0;
+        ds.panelGridCells = gridCells;
+        DynamicFrame f(t.model, ds);
+        f.startFromStatic(st);
+        for (int i = 0; i <= spec.baysX; ++i)
+            for (int j = 0; j <= spec.baysY; ++j) f.breakMember(t.column(i, j, 0));
+        f.advance(2.5);
+        over = f.stepTimes().over;
+        std::vector<Vector3d> x;
+        for (std::size_t n = 0; n < f.nodeCount(); ++n) x.push_back(f.position(static_cast<std::uint32_t>(n)));
+        return x;
+    };
+    long overDense = 0, overSorted = 0;
+    const auto dense = run(DynamicSettings{}.panelGridCells, overDense), sorted = run(0, overSorted);
+    std::printf("    node over a slab %ld times (dense grid), %ld (sorted)\n", overDense, overSorted);
+    CHECK(overDense > 1000);  // the slabs did catch what fell on them
+    CHECK(overDense == overSorted);
+    CHECK(dense.size() == sorted.size());
+    double diff = 0;
+    for (std::size_t n = 0; n < std::min(dense.size(), sorted.size()); ++n) diff = std::max(diff, (dense[n] - sorted[n]).norm());
     CHECK(diff == 0.0);
 }
 

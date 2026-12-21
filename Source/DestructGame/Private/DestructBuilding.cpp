@@ -176,6 +176,7 @@ void ADestructBuilding::Design() {
     DynamicSettings Settings;
     Settings.groundZ = 0.0;
     Settings.detachLoosePieces = true;  // loose members go on as Jolt debris
+    if (const char* V = std::getenv("DC_ADDED_MASS_TIME")) Settings.addedMassTime = std::atof(V);  // diagnostics
     Frame = MakeShared<DynamicFrame>(*Designed, Settings);
 }
 
@@ -434,7 +435,10 @@ void ADestructBuilding::SyncInstances(bool bAll) {
     for (int32 P = 0; P < SlabShown.Num(); ++P) {
         if (!SlabShown[P]) continue;
         if (!Frame->panelActive(P)) {
+            const double B0 = FPlatformTime::Seconds();
             BreakSlab(P);
+            BreakMs += (FPlatformTime::Seconds() - B0) * 1e3;
+            ++SlabsBroken;
             bSlabsMoved = true;
             continue;
         }
@@ -668,6 +672,46 @@ void ADestructBuilding::UpdateColours() {
     Members->MarkRenderStateDirty();
 }
 
+void ADestructBuilding::TraceStep() {
+    static const double After = [] {
+        const char* V = std::getenv("DC_TRACE_AFTER");
+        return V ? std::atof(V) : -1.0;
+    }();
+    if (After < 0 || bTraceDone) return;
+    if (TraceNode == INDEX_NONE) {
+        if (Frame->time() < After) return;
+        double Fastest = 0;
+        for (uint32 N = 0; N < Frame->nodeCount(); ++N)
+            if (Frame->nodeMass(N) > 0 && Frame->velocity(N).norm() > Fastest) Fastest = Frame->velocity(N).norm(), TraceNode = int32(N);
+        if (TraceNode == INDEX_NONE) return;
+        // It and the nodes at the far ends of its members.
+        std::vector<uint32> Nodes{uint32(TraceNode)};
+        FString On;
+        for (uint32 I = 0; I < Frame->memberCount(); ++I)
+            if (!Frame->member(I).failed && (Frame->memberNode(I, 0) == uint32(TraceNode) || Frame->memberNode(I, 1) == uint32(TraceNode))) {
+                On += FString::Printf(TEXT(" %u (%u-%u)"), I, Frame->memberNode(I, 0), Frame->memberNode(I, 1));
+                Nodes.push_back(Frame->memberNode(I, 0) == uint32(TraceNode) ? Frame->memberNode(I, 1) : Frame->memberNode(I, 0));
+            }
+        for (const uint32 N : Nodes)
+            if (N != uint32(TraceNode))
+                UE_LOG(LogDestructBuilding, Log, TEXT("%s: and node %u (%.0f kg, radius %.2f m, %d members)"), *GetName(), N,
+                       Frame->nodeMass(N), Frame->nodeRadius(N), Frame->nodeMemberCount(N));
+        Frame->traceNodes(Nodes);
+        UE_LOG(LogDestructBuilding, Log, TEXT("%s: tracing node %d (%.0f kg, radius %.2f m), members%s"), *GetName(), TraceNode,
+               Frame->nodeMass(uint32(TraceNode)), Frame->nodeRadius(uint32(TraceNode)), *On);
+        return;
+    }
+    for (const DynamicFrame::TraceSample& S : Frame->takeTrace())
+        UE_LOG(LogDestructBuilding, Log,
+               TEXT("trace %u %.4f x (%.3f %.3f %.4f) v (%.3f %.3f %.3f) debris %.0f kg contact (%.0f %.0f %.0f) loads (%.0f %.0f %.0f)%s%s"),
+               S.node, S.t, S.x.x(), S.x.y(), S.x.z(), S.v.x(), S.v.y(), S.v.z(), S.added, S.contact.x(), S.contact.y(), S.contact.z(),
+               S.loads.x(), S.loads.y(), S.loads.z(), S.panel ? TEXT(" on a slab") : TEXT(""), S.asleep ? TEXT(" asleep") : TEXT(""));
+    if (Frame->time() > After + 3.0) {
+        Frame->traceNodes({});
+        bTraceDone = true;
+    }
+}
+
 void ADestructBuilding::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     if (!Frame) return;
@@ -747,14 +791,26 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
         }
     }
     const double T2 = FPlatformTime::Seconds();
+    TraceStep();
     SyncInstances(false);
     const double T3 = FPlatformTime::Seconds();
     // Hitch hunting: say where the time went whenever this tick costs more than a 120 fps frame.
     const double TotalMs = (T3 - TC) * 1e3;
-    if (TotalMs > 8.0)
+    const DynamicFrame::StepTimes& St = Frame->stepTimes();
+    if (TotalMs > 8.0 && St.steps > 0) {
+        // And the solver's steps (microseconds each): members, topology, slab grid and search, nodes.
+        const double Us = 1e6 / double(St.steps);
         UE_LOG(LogDestructBuilding, Log,
-               TEXT("%s: slow tick %.1f ms: colours %.1f, solver %.1f (%d steps), debris %.1f (%d members), sync %.1f"),
-               *GetName(), TotalMs, ColoursMs, LastSimMs, LastSteps, (T2 - T1) * 1e3, Pieces, (T3 - T2) * 1e3);
+               TEXT("%s: slow tick %.1f ms: colours %.1f, solver %.1f (%d steps: members %.0f us, topology %.0f, slab grid %.0f, "
+                    "slab search %.0f, nodes %.0f, rest %.0f), debris %.1f (%d members), sync %.1f (slabs broken %d in %.1f)"),
+               *GetName(), TotalMs, ColoursMs, LastSimMs, LastSteps, St.members * Us, St.topology * Us, St.panelGrid * Us,
+               St.panelSearch * Us, St.nodes * Us,
+               (St.rest + St.pending + St.panelCorners) * Us,
+               (T2 - T1) * 1e3, Pieces, (T3 - T2) * 1e3, SlabsBroken, BreakMs);
+    }
+    Frame->resetStepTimes();
+    SlabsBroken = 0;
+    BreakMs = 0;
 }
 
 int32 ADestructBuilding::MemberFromHit(const FHitResult& Hit) const {
@@ -873,11 +929,15 @@ FString ADestructBuilding::DescribeMotion() const {
     for (uint32 I = 0; I < Frame->memberCount(); ++I)
         if (Frame->member(I).folded && !Frame->member(I).failed) ++Folds, Deepest = FMath::Max(Deepest, Frame->member(I).foldDepth);
     const FString Folded = Folds ? FString::Printf(TEXT(", %d folded (deepest %.0f mm)"), Folds, 1e3 * Deepest) : FString();
+    int32 Live = 0;
+    for (uint32 N = 0; N < Frame->nodeCount(); ++N) Live += Frame->nodeMass(N) > 0;
+    // (tools/test_game.sh reads the fields up to "t of debris" by their order: add new ones at the end.)
     return FString::Printf(TEXT("%s: fastest node %.2f m/s, highest %.1f m%s, %.1f t of debris on %d nodes%s (woken by debris force %llu, "
-                                "mass %llu, blows %llu; quiet broken %llu times, last node %u at %.4f m/s)"),
+                                "mass %llu, blows %llu; quiet broken %llu times, last node %u at %.4f m/s); %.1f s simulated, "
+                                "%d of %d nodes asleep"),
                            *GetName(), Fastest, Highest, *Folded, DebrisMass / 1000.0, DebrisNodes.Num(),
                            Frame->atRest() ? TEXT(", at rest") : TEXT(""), WS.force, WS.mass, WS.impulse, WS.quietBroken,
-                           WS.lastNode, WS.lastSpeed);
+                           WS.lastNode, WS.lastSpeed, Frame->time(), int32(Frame->sleepingNodes()), Live);
 }
 
 FString ADestructBuilding::DescribeMember(int32 Member) const {

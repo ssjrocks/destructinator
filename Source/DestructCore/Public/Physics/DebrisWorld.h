@@ -126,6 +126,13 @@ public:
     // Lowest and highest piece centre (z) and the fastest piece's speed (m/s); all 0 without pieces.
     void stats(float& minZ, float& maxZ, float& maxSpeed) const;
     double lastAdvanceMs() const;        // wall time of the last advance()
+    // Where the last advance's time went (ms): sending the solids on their way, Jolt's steps, reading the pieces
+    // back after them, the loads on the solids, and putting the solids where they were sent; and how many moved.
+    struct AdvanceTimes {
+        double send = 0, update = 0, read = 0, loads = 0, settle = 0;
+        std::size_t solidsMoved = 0;
+    };
+    const AdvanceTimes& lastAdvanceTimes() const;
     // Up to n awake pieces, one per line: slot, centre, half extents, velocity, spin, solids passed through.
     std::string describeAwake(int n) const;
     // Pieces whose centre lies further than radius (m) across the ground from (x, y): how many, their mass,

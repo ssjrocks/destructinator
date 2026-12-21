@@ -10,12 +10,15 @@
 #include "GameFramework/Character.h"
 #include "Kismet/GameplayStatics.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogDestructDebris, Log, All);
 
 namespace {
 
@@ -200,9 +203,23 @@ void ADestructDebris::Tick(float DeltaSeconds) {
         Pieces->MarkRenderStateDirty();
     }
     if (!Sim) return;
+    const double T0 = FPlatformTime::Seconds();
     SyncPlayer();
-    if (Sim->advance(DeltaSeconds) > 0) DispatchLoads();
+    const int Steps = Sim->advance(DeltaSeconds);
+    const double T1 = FPlatformTime::Seconds();
+    if (Steps > 0) DispatchLoads();
+    const double T2 = FPlatformTime::Seconds();
     Redraw();
+    const double T3 = FPlatformTime::Seconds();
+    // Hitch hunting, as the buildings do: where the time went whenever a tick costs more than a 120 fps frame.
+    if ((T3 - T0) * 1e3 > 8.0) {
+        const dc::physics::DebrisWorld::AdvanceTimes& A = Sim->lastAdvanceTimes();
+        UE_LOG(LogDestructDebris, Log,
+               TEXT("slow tick %.1f ms: step %.1f (%d steps, %u pieces, %u moving, %d solids moved: send %.1f, Jolt %.1f, read %.1f, "
+                    "loads %.1f, settle %.1f), loads out %.1f, redraw %.1f"),
+               (T3 - T0) * 1e3, (T1 - T0) * 1e3, Steps, Sim->pieceCount(), Sim->activePieces(), int32(A.solidsMoved), A.send,
+               A.update, A.read, A.loads, A.settle, (T2 - T1) * 1e3, (T3 - T2) * 1e3);
+    }
 }
 
 void ADestructDebris::DispatchLoads() {

@@ -111,6 +111,47 @@ and friction are sized at each node from what the step's stability limit leaves 
 node and the slab's mass at the contact point together (reduced mass), at the lowest frequency any of them
 can take.
 
+**Contacts don't bounce harder than things do.** A penalty spring hands back what it stored, and more when the
+overlap grows within one step: in the 30-storey drop a 192 kg beam end landed on a slab at 0.33 m/s and left at
+1.1 m/s, and nodes were kicked at 0.7-4 m/s 40 s after the cut. So a contact pushes no harder than sends the node
+out at 0.4 of its fastest approach in that contact plus 0.1 m/s (`contactRestitution`, `contactPushOut`), counting
+the other loads on it that step; slabs and the ground alike. With it, nothing in that pile moves faster than
+0.1 m/s from 28 s after the cut. A push-out of 0.03 m/s was quieter on average but let one 2 m/s kick through at
+40 s; 0.004 m/s let kicks of up to 4 m/s through.
+
+**Sleeping nodes.** A pile never comes to rest as a whole: some beam end is always creeping over a warped slab.
+So nodes sleep on their own (`nodeSleep`): one that has been slower than 5 mm/s for 0.5 s and whose forces
+balance is held where it lies, its slab contact (and the reaction on the slab) kept as it was, and a member with
+both ends asleep isn't worked out again. Balanced means the forces on it, not counting the damping of its own
+motion, would accelerate it at under 0.05 m/s^2 (half a percent of g), allowing what static friction (0.5 of the
+normal force) and a flat face lying on its support hold. Without the balance rule a heavily damped node creeping
+towards its balance slower than 5 mm/s fell asleep short of it; without the friction allowance a node pushed
+sideways on the ground never balanced (the contact's friction acts only once it slides) and half the pile never
+slept. A sleeping node wakes the step its forces stop balancing, when a member on it breaks, yields, lets go or
+changes, when the slab under it moves, or for a blow that would move it faster than 5 mm/s. Like the frame as a
+whole at rest, it keeps the force it fell asleep under until it changes by 2 % of its own weight and 1 N, and the
+debris on it until that changes by 2 % of what it carries, debris included, and 1 kg (debris shares a pile's
+weight a little differently every step, and a light beam end under a pile carries ten times its own mass). The offcut-on-a-floor test still passes
+its weight to the columns within 2 %. In the 30-storey drop (`dc_stepprobe 30 6`, frame alone) 1517 of the 1823
+nodes still carrying mass are asleep 31 s after the cut, against 850 without the friction allowance, and the frame
+costs 4.0 ms a 1/60 s of simulation there instead of 8 ms.
+
+**Debris on the frame, in a pile.** The debris world shares a pile's weight among everything it rests on by
+contact, so a beam end moving away from the pieces on it lost its share at once and got it back as it sprang up
+into them: one frame late, the load pumped light beam ends up and down. In the 30-storey drop a 320 kg beam end
+went between 0.2 t and 10.6 t of debris and 0.26 m and 0.84 m every 0.8 s, for minutes. So debris joins a node
+over about 2 s (`addedMassTime`; landing blows still arrive at once). When the frame comes to rest, every node
+takes up the rest of its debris at once, and only one still short by more than would wake a frame at rest (2 %
+of its own mass) keeps it going: waiting for every node to finish never ended under a pile that shares its weight
+a little differently every step.
+
+Tried and taken out again: rubble damping a member moving through it (as in a particle damper). It calmed the
+30-storey pile (fastest node 60-100 s after the drop 0.1-0.2 m/s, against 0.4-0.7 m/s without), but as a damper
+on the whole speed it held a walk-up's failing frame node to a 3.6 cm/s crawl for minutes, and capped, or acting
+only on the speed's fast part, it went with debris pieces thrown out of the walk-up's pile at 110-150 m/s, in 3 of
+5 runs against none in 4 without it (how, not found). Pinned on the frame, a pile's motion now dies away by itself
+more slowly: some beam ends cantilevered over it vibrate at 1.6-1.7 Hz for a minute or more.
+
 **Debris on the frame.** Debris resting on members and slabs (Jolt, `DebrisWorld`) becomes added mass on
 their nodes: it weighs on them and moves with them, so a floor carrying a pile sags and swings with the
 pile's inertia. Debris landing gives the nodes a blow, once, when a piece goes from falling to supported: its
@@ -310,7 +351,31 @@ performance + 16 efficiency cores), 3 s after a ground column is cut, simulated 
 | 100 storeys 6x6, corner cut (13300 members) | 0.4x | 1.4x | 2.6x | 3.1x | 3.7x | 1.0x |
 
 With all 24 threads busy, the OS preempts a worker for the desktop and the whole step waits for it, so the
-default leaves a third of the cores free. Inside Unreal the engine's task graph runs these loops instead,
+default leaves a third of the cores free.
+
+### The 30-storey drop, step by step (2026-12-20)
+
+`core/bench/StepProbe.cpp` (`dc_stepprobe 30 6 2`): the 30-storey 6x6 steel tower, 1519 nodes and 3990 members,
+every ground column cut at once, timed by phase per step; it prints a fingerprint of all node positions, so a
+change meant to be exact is checked to the last bit. Standing, the stable step is 2.19 ms (slab mass sits on the
+joints); from about 2 s after the cut it is 0.60 ms, set by bare column ends (a 384 kg node on a 4 m column alone:
+its axial mode, 2c/L).
+
+The slab contact search was most of the cost: every node tested against every slab near it, in a grid of
+horizontal cells only, and a 30-storey stack of slabs over every cell.
+
+| Change (exact: same fingerprint) | Step, falling | Step, in the pile |
+|---|---|---|
+| Before | 785-801 us | 1398-1629 us |
+| Cells 2 m high as well | 687 us | |
+| Grid by counting sort into dense cells, slabs rejected by their bounding box first | 146 us | 364 us |
+| Each slab's two triangles worked out once a step, not once per node | | 298 us |
+| A node outside a triangle rejected before the division | | 290 us |
+
+In the pile, per step: members 39 us, topology 10, slab grid 40, slab search 160, nodes 19. The pile is
+genuinely dense there: 157680 node-slab pairs a step to look at, 24576 nodes over a slab. Then, with nodes
+sleeping (above), the frame costs 4.0 ms per 1/60 s of simulation 30 s after the cut. Not exact, so checked by
+the tests and the game: the contact bounce cap, node sleeping and debris joining over 2 s. Inside Unreal the engine's task graph runs these loops instead,
 next to rendering and Chaos, so the game figures will be lower. That is to be measured in M1.
 
 ## Not realistic yet

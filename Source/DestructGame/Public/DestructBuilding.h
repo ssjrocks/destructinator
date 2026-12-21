@@ -91,6 +91,11 @@ public:
     double TotalMassTonnes() const;
 
     double LastSimMs = 0;
+    // Diagnostics (DC_TRACE_AFTER=T: the fastest node T s into the frame's simulation, logged every step for 3 s).
+    int32 TraceNode = INDEX_NONE;
+    bool bTraceDone = false;
+    int32 SlabsBroken = 0;  // this tick, and the time it took
+    double BreakMs = 0;
     int32 LastSteps = 0;
     int32 EventCount = 0;
 
@@ -112,6 +117,7 @@ private:
     void Design();
     void CreateInstances();
     void SyncInstances(bool bAll);
+    void TraceStep();
     void MemberTransforms(int32 Member, TArray<FTransform, TInlineAllocator<4>>& Out) const;
     // The member's drawn ends (component space, cm): an upright piece of wall stops at the bands across it.
     void DrawnEnds(int32 Member, FVector& A, FVector& B) const;
