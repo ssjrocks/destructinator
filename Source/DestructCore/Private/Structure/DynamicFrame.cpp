@@ -400,10 +400,42 @@ void DynamicFrame::updateStability() {
         kt[e.n0] += t; kt[e.n1] += t;
         kr[e.n0] += rr; kr[e.n1] += rr;
     }
+    // (The first time: the frame as built, whose step mass scaling holds, and its mass.)
+    if (targetW2_ <= 0) {
+        for (std::size_t n = 0; n < nN; ++n) {
+            builtMass_ += m_[n];
+            if (m_[n] > 0 && fixed_[n] != kFixAll) targetW2_ = std::max(targetW2_, kt[n] / m_[n]);
+        }
+    }
+    scaleMass_.resize(nN, 0.0);
+    scaleMassTotal_ = 0;
+    // What a node needs for the frame to step as built (at most massScaling times its mass), and all of them: only
+    // if that is within the budget (a few light nodes) is anything scaled.
+    double T = targetW2_;
+    auto scaleFor = [&](std::size_t n) { return std::clamp(kt[n] / T - m_[n], 0.0, settings_.massScaling * m_[n]); };
+    if (settings_.massScaling > 0 && T > 0) {
+        double needed = 0;
+        for (std::size_t n = 0; n < nN; ++n)
+            if (m_[n] > 0 && fixed_[n] != kFixAll) needed += scaleFor(n);
+        if (needed > settings_.massScalingBudget * builtMass_) T = std::numeric_limits<double>::infinity();
+    } else {
+        T = std::numeric_limits<double>::infinity();
+    }
     double w2 = 0;
     stepLimitNode_ = 0;
-    for (std::size_t n = 0; n < nN; ++n)
-        if (m_[n] > 0 && fixed_[n] != kFixAll && kt[n] / m_[n] > w2) w2 = kt[n] / m_[n], stepLimitNode_ = std::uint32_t(n);
+    for (std::size_t n = 0; n < nN; ++n) {
+        if (m_[n] <= 0 || fixed_[n] == kFixAll) {
+            scaleMass_[n] = 0;
+            continue;
+        }
+        const double s = std::isfinite(T) ? scaleFor(n) : 0.0;
+        // (Its weight changes with it: a sleeping node feels that.)
+        if (std::abs(s - scaleMass_[n]) > 0.02 * (m_[n] + scaleMass_[n])) wakeNode(std::uint32_t(n));
+        scaleMass_[n] = s;
+        scaleMassTotal_ += s;
+        const double wn = kt[n] / (m_[n] + s);
+        if (wn > w2) w2 = wn, stepLimitNode_ = std::uint32_t(n);
+    }
     wMax_ = std::sqrt(std::max(w2, 1e-12));
     // Rotary inertia scaling: no node may rotate faster than the fastest stretching mode.
     J_.resize(nN);
@@ -424,7 +456,7 @@ void DynamicFrame::updateStability() {
             contactW_[n] = slideStop_[n] = spinStop_[n] = 0;
             continue;
         }
-        const double wt = kt[n] / m_[n], wr = kr[n] / J_[n];  // squared frequencies
+        const double wt = kt[n] / (m_[n] + scaleMass_[n]), wr = kr[n] / J_[n];  // squared frequencies
         const double margin = std::max(0.05, 0.9 * (4.0 - dt * dt * wt - 2.0 * dt * (beta_ * wt + settings_.massDamping)));
         const double marginR = std::max(0.05, 0.9 * (4.0 - dt * dt * wr - 2.0 * dt * (beta_ * wr + settings_.massDamping)));
         const double y = -2.0 * zc + std::sqrt(4.0 * zc * zc + margin);  // y^2 + 4 zeta y = margin
@@ -585,6 +617,7 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     fcontact_.push_back(Eigen::Vector3d::Zero());
     mcontact_.push_back(Eigen::Vector3d::Zero());
     m_.push_back(0.0);
+    scaleMass_.push_back(0.0);
     J_.push_back(0.0);
     physicalJ_.push_back(0.0);
     radius_.push_back(0.05);
@@ -717,7 +750,7 @@ void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
 
 void DynamicFrame::applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse) {
     if (m_[node] <= 0 || fixed_[node] == kFixAll) return;
-    const Eigen::Vector3d dv = impulse / (m_[node] + addedMass_[node]);
+    const Eigen::Vector3d dv = impulse / (m_[node] + addedMass_[node] + scaleMass_[node]);
     // A blow too small to move a sleeping node faster than it was when it fell asleep (a piece in a pile settling
     // again on it) is taken up where it lands.
     if (asleep_[node] && dv.norm() < settings_.restSpeed) return;
@@ -1113,7 +1146,7 @@ void DynamicFrame::findPanelContacts(double dt) {
     buildPanelGrid(2.0 * (maxRadius + half) + lift + 1e-3);
     // Each slab's two triangles, once a step: plane, edges and the barycentric terms that every node needs.
     panelTriangles_.resize(model_.panels.size());
-    parallelFor(panelSpans_.size(), 64, [&](std::size_t b, std::size_t e) {
+    parallelFor(panelSpans_.size(), grain(panelSpans_.size(), 64), [&](std::size_t b, std::size_t e) {
         for (std::size_t s = b; s < e; ++s) {
             const std::uint32_t p = panelSpans_[s].panel;
             const auto& c = model_.panels[p];
@@ -1145,7 +1178,7 @@ void DynamicFrame::findPanelContacts(double dt) {
     // Nodes in a pile have much more to test than those in the air: small chunks keep the threads even.
     std::atomic<long> statCandidates{0}, statBox{0}, statPlane{0}, statOver{0}, slabWakes{0};
     const double rest2 = settings_.restSpeed * settings_.restSpeed;
-    parallelFor(nN, std::max<std::size_t>(32, nN / (16 * threads) + 1), [&](std::size_t b, std::size_t e) {
+    parallelFor(nN, grain(nN, std::max<std::size_t>(32, nN / (16 * threads) + 1)), [&](std::size_t b, std::size_t e) {
         long candidates = 0, nearBox = 0, nearPlane = 0, over = 0;
         struct Flush {
             std::atomic<long>& a; long& v;
@@ -1294,14 +1327,14 @@ void DynamicFrame::findPanelContacts(double dt) {
             double inv = 0, wc = contactW_[n], share = springShare(std::uint32_t(n));
             for (int k = 0; k < 3; ++k) {
                 const std::uint32_t cn = best.corner[k];
-                const double mc = m_[cn] + addedMass_[cn];
+                const double mc = m_[cn] + addedMass_[cn] + scaleMass_[cn];
                 if (mc <= 0 || fixed_[cn] == kFixAll || best.w[k] <= 0) continue;
                 inv += best.w[k] * best.w[k] / mc;
                 wc = std::min(wc, contactW_[cn]);
                 share = std::min(share, springShare(cn));
             }
             wc *= std::sqrt(share);  // its share of the budget at the node and at each corner
-            const double mn = m_[n] + addedMass_[n];
+            const double mn = m_[n] + addedMass_[n] + scaleMass_[n];
             const double me = inv > 0 ? mn / (1.0 + mn * inv) : mn;  // 1 / (1/mn + inv)
             const double k = me * wc * wc, c = 2.0 * zeta * me * wc;
             // The slab can't push back harder than its punching shear: past that, whatever landed on it
@@ -1417,7 +1450,7 @@ DynamicFrame::AwakeSummary DynamicFrame::awakeSummary() const {
 }
 
 Eigen::Vector3d DynamicFrame::loadsOn(std::uint32_t n) const {
-    Eigen::Vector3d f = fext_[n] + fuser_[n] + addedMass_[n] * model_.gravity;
+    Eigen::Vector3d f = fext_[n] + fuser_[n] + (addedMass_[n] + scaleWeight(n)) * model_.gravity;
     if (n < fstrike_.size()) f += fstrike_[n];
     for (std::uint32_t k = nodeAdjStart_[n]; k < nodeAdjStart_[n + 1]; ++k) {
         const std::uint32_t a = nodeAdj_[k], i = a >> 1;
@@ -1461,8 +1494,8 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
             addedMass_[n] += dt / (settings_.addedMassTime + dt) * gap;
             if (std::abs(gap) <= close && addedAverage_[n] == addedTarget_[n]) addedMass_[n] = addedTarget_[n];
         }
-        const double me = m_[n] + addedMass_[n];
-        Eigen::Vector3d f = fext_[n] + fuser_[n] + fcontact_[n] + fstrike_[n] + addedMass_[n] * model_.gravity;
+        const double me = m_[n] + addedMass_[n] + scaleMass_[n];
+        Eigen::Vector3d f = fext_[n] + fuser_[n] + fcontact_[n] + fstrike_[n] + (addedMass_[n] + scaleWeight(n)) * model_.gravity;
         Eigen::Vector3d mom = mcontact_[n] + mstrike_[n];
         Eigen::Vector3d fMemberDamp = Eigen::Vector3d::Zero(), mMemberDamp = Eigen::Vector3d::Zero();
         for (std::uint32_t k = nodeAdjStart_[n]; k < nodeAdjStart_[n + 1]; ++k) {
@@ -1592,7 +1625,7 @@ void DynamicFrame::step(double dt) {
     const std::size_t threads = threadCount();
     const std::size_t nM = el_.size();
     std::atomic<bool> anyPending{false};
-    parallelFor(nM, std::max<std::size_t>(128, nM / (4 * threads) + 1), [&](std::size_t b, std::size_t e) {
+    parallelFor(nM, grain(nM, std::max<std::size_t>(128, nM / (4 * threads) + 1)), [&](std::size_t b, std::size_t e) {
         bool found = false;
         for (std::size_t i = b; i < e; ++i) {
             if (state_[i].failed || (asleep_[el_[i].n0] && asleep_[el_[i].n1])) continue;  // still as it was
@@ -1605,7 +1638,7 @@ void DynamicFrame::step(double dt) {
         // The bands' joint friction comes from the upright masonry at their ends (read next step).
         const std::size_t nN0 = x_.size();
         bedStress_.resize(nN0);
-        parallelFor(nN0, std::max<std::size_t>(512, nN0 / (4 * threads) + 1), [&](std::size_t b, std::size_t e) {
+        parallelFor(nN0, grain(nN0, std::max<std::size_t>(512, nN0 / (4 * threads) + 1)), [&](std::size_t b, std::size_t e) {
             for (std::size_t n = b; n < e; ++n) {
                 double sum = 0;
                 int count = 0;
@@ -1662,7 +1695,7 @@ void DynamicFrame::step(double dt) {
     }
     lap(times.rest, t);
     std::atomic<long> wakes{0}, sleeps{0}, soon{0}, bins[6] = {}, massWakes{0};
-    parallelFor(nN, std::max<std::size_t>(256, nN / (4 * threads) + 1), [&](std::size_t b, std::size_t e) {
+    parallelFor(nN, grain(nN, std::max<std::size_t>(256, nN / (4 * threads) + 1)), [&](std::size_t b, std::size_t e) {
         const auto r = moveNodes(b, e, dt);
         massWakes.fetch_add(r[9], std::memory_order_relaxed);
         wakes.fetch_add(r[0], std::memory_order_relaxed);
@@ -2024,7 +2057,7 @@ Eigen::Vector3d DynamicFrame::strike(Striker& s, double dt) {
             if (o.n.dot(h.n) > sameSide && (o.p - h.p).norm() < R) ++count;
         h.share = 1.0 / std::max(count, 1);
     }
-    auto nodeMass = [&](std::uint32_t nd) { return fixed_[nd] == kFixAll ? inf : m_[nd] + addedMass_[nd]; };
+    auto nodeMass = [&](std::uint32_t nd) { return fixed_[nd] == kFixAll ? inf : m_[nd] + addedMass_[nd] + scaleMass_[nd]; };
     auto blowFor = [&](std::uint32_t index) -> StrikeContact& {
         std::size_t ki = 0;
         while (ki < strikes_.size() && strikes_[ki].member != index) ++ki;

@@ -50,6 +50,19 @@ struct DynamicSettings {
     double massDamping = 0.5;       // 1/s: mass-proportional damping (air, joints, cladding friction)
     double stiffnessDamping = 0.05; // damping ratio at the highest frequency (kills numerical ringing)
     double stepSafety = 0.8;        // fraction of the stable time step used
+    // Selective mass scaling: a node that has become stiffer for its mass than every node of the frame as built
+    // (the free end of a broken member, a short piece hanging on), and would cut the step of the whole frame,
+    // gets extra mass, so the frame steps as it was built: at most massScaling times a node's own mass (0: none),
+    // and only if all of it together is within massScalingBudget of the frame's mass as built; otherwise nothing
+    // is scaled. The extra mass has its weight, so what is scaled falls and swings as before; what it hangs on
+    // carries the extra. A 6-7 kg joist end left bare by a break halved the walk-up's step, and doubled its cost:
+    // 84-124 kg in all (of 759 t) holds the step.
+    // It is for a few light nodes only: when a whole frame has become stiffer for its mass than it was built (the
+    // 30-storey tower, whose step as built is set by floor-laden joints, once its floors fell), scaling changes how
+    // it falls. With 1 % of the tower's mass scaled (250 t, up to four times what a joint weighed) it broke into half
+    // as many pieces again, with its weight or without (inertia that weighs nothing makes a joint fall late).
+    double massScaling = 3.0;
+    double massScalingBudget = 3e-4;
     bool plasticHinges = true;
     double rotationCapacity = 0.05; // rad of plastic rotation at which a connection fractures
     // Plastic stretch (share of the member's length) at which a member yielding in tension tears loose,
@@ -220,6 +233,9 @@ public:
 
     double stableStep() const { return stableDt_; }
     std::uint32_t stepLimitNode() const { return stepLimitNode_; }  // the node whose stiffness for its mass sets it
+    // Mass scaling (DynamicSettings::massScaling): the extra mass on one node, and on all of them.
+    double scaledMass(std::uint32_t node) const { return node < scaleMass_.size() ? scaleMass_[node] : 0.0; }
+    double scaledMassTotal() const { return scaleMassTotal_; }
     bool nodeAsleep(std::uint32_t node) const { return node < asleep_.size() && asleep_[node]; }
     // Diagnostics: one node's state after every step (kUnset: none).
     struct TraceSample {
@@ -475,6 +491,9 @@ private:
     std::vector<double> addedMass_, addedTarget_, addedAverage_, massWake_;
     std::vector<Eigen::Quaterniond> q_;
     std::vector<double> m_, J_, physicalJ_, radius_;
+    std::vector<double> scaleMass_;  // mass scaling's extra mass (inertia and weight), per node
+    double scaleWeight(std::size_t n) const { return n < scaleMass_.size() ? scaleMass_[n] : 0.0; }
+    double targetW2_ = 0, builtMass_ = 0, scaleMassTotal_ = 0;  // the highest stiffness for its mass as built, its mass
     // Per node, the compression across the bed joints of the upright masonry there (Pa, last step), and whether
     // any band needs it.
     std::vector<double> bedStress_;
@@ -544,6 +563,12 @@ private:
     // The count is held at its highest for springHold s: a contact that comes and goes from step to step (a node
     // just touching) would change the stiffness of the others each time, and a loaded spring whose stiffness
     // changes is out of balance at once: in the 30-storey drop that kept 400 nodes on the ground from sleeping.
+    // A frame this small runs each step's loops on one thread: handing a few chunks of a few hundred nodes to the
+    // engine's task graph costs more than the work, 276 times a 1/30 s frame at the walk-up's step (its settling
+    // frame took 5.0 ms a frame in parallel, 3.3 ms on one thread; the 30-storey tower's 1700 nodes 0.37 ms in
+    // parallel, 2.5 ms on one).
+    static constexpr std::size_t kSmallFrame = 1024;
+    std::size_t grain(std::size_t n, std::size_t g) const { return x_.size() < kSmallFrame ? std::max<std::size_t>(n, 1) : g; }
     std::vector<std::uint16_t> springs_, springCount_;  // held, and as counted this step
     std::vector<float> springsHeldUntil_;
     void holdSpringCounts();

@@ -377,6 +377,29 @@ performance + 16 efficiency cores), 3 s after a ground column is cut, simulated 
 With all 24 threads busy, the OS preempts a worker for the desktop and the whole step waits for it, so the
 default leaves a third of the cores free.
 
+A frame of under 1024 nodes runs its loops on one thread (2026-12-21): handing a few chunks of a few hundred nodes
+to Unreal's task graph cost more than the work, at the walk-up's short step 276 times a 1/30 s frame. Settling
+after its long cut (headless, 20 s bench) the walk-up took 5.0 ms a frame in parallel, 3.3 ms on one thread; the
+30-storey tower's settled heap (1700 nodes) 0.37 ms in parallel and 2.5 ms on one, so it stays parallel.
+
+### Mass scaling (2026-12-21)
+
+The step is set by the node stiffest for its mass. A break can leave a light node on a stiff member: in the
+walk-up a 6-7 kg joist end left bare (its floor fell) halved the step, 0.25 to 0.12 ms, and doubled the frame's
+cost. Such a node gets extra mass, so the frame steps as it was built, at most 4 times the node's own mass
+(`massScaling`), and only if all of it together is within 0.03 % of the frame's mass as built
+(`massScalingBudget`); otherwise nothing is scaled. The extra mass has its weight, so a scaled piece falls and
+swings as before (`a_light_piece_left_by_a_break_keeps_the_step_and_falls_at_g`: a link let go falls 0.4431 m in
+0.3 s scaled and unscaled), and what it hangs on carries the extra: in the walk-up 78-155 kg in all, of 759 t, holds
+a 0.242 ms step, and the walk-up settling costs 1.27 ms a frame (2.6-2.8 ms without).
+
+It is for a few light nodes only. The 30-storey tower's step as built (2.19 ms) is set by joints carrying floors;
+once the floors fall the whole bare frame steps at 0.60 ms (column ends, below). Scaling that back changes how the
+tower falls: 3900 t scaled with its weight crushed it (5740 pieces, against 2500-2700 unscaled); 250 t within a
+1 % budget still broke it into 3700, with the weight or without (inertia that weighs nothing makes a joint fall
+late), and pieces thrown at 150 m/s. So the tower isn't scaled. Proper selective mass scaling (extra mass that
+leaves rigid motion alone, a non-diagonal mass matrix) would be the way to a longer step there.
+
 ### The 30-storey drop, step by step (2026-12-20)
 
 `core/bench/StepProbe.cpp` (`dc_stepprobe 30 6 2`): the 30-storey 6x6 steel tower, 1519 nodes and 3990 members,

@@ -751,6 +751,75 @@ TEST(a_loose_member_leaves_the_frame_whole_with_its_velocity) {
     }
 }
 
+TEST(a_light_piece_left_by_a_break_keeps_the_step_and_falls_at_g) {
+    // Two heavy steel beams from fixed ends, joined by a short light link. Let go at one end, the link's free end
+    // is a 12 kg node on a stiff 1.5 m member, about 4 times stiffer for its mass than anything in the frame as
+    // built: without mass scaling it cuts the step by 2. With it, the step stays, and the link let go at both
+    // ends falls at g (its extra mass has its weight), as it does without.
+    auto build = [](Model& m) {
+        const Material st = makeSteel();
+        const auto mat = m.addMaterial(st);
+        const auto heavy = m.addSection(makeSteelBox(st, 0.5, 0.04)), light = m.addSection(makeSteelBox(st, 0.1, 0.005));
+        const auto a = m.addNode({0, 0, 10}, kFixAll), b = m.addNode({3, 0, 10}), c = m.addNode({4.5, 0, 10});
+        const auto d = m.addNode({7.5, 0, 10}, kFixAll);
+        m.addMember(a, b, heavy, mat, MemberRole::Beam);
+        m.addMember(b, c, light, mat, MemberRole::Beam);
+        m.addMember(c, d, heavy, mat, MemberRole::Beam);
+    };
+    double built = 0, unscaled = 0, scaled = 0, zUnscaled = 0, zScaled = 0, mid = 0;
+    for (const double scaling : {0.0, 3.0}) {
+        Model m;
+        build(m);
+        DynamicSettings ds;
+        ds.massScaling = scaling;
+        ds.massScalingBudget = 0.01;  // (a frame of 3.8 t: the link is a large share of it)
+        DynamicFrame f(m, ds);
+        built = f.stableStep();
+        f.releaseEnd(1, 0);
+        f.step(f.stableStep());
+        (scaling > 0 ? scaled : unscaled) = f.stableStep();
+        if (scaling > 0) CHECK(f.scaledMassTotal() > 0 && f.scaledMassTotal() <= ds.massScalingBudget * f.totalMass());
+        // Then the other end: the link falls free for 0.3 s.
+        f.releaseEnd(1, 1);
+        const double t0 = f.time();
+        const std::uint32_t ends[2] = {f.memberNode(1, 0), f.memberNode(1, 1)};
+        const double z0 = 0.5 * (f.position(ends[0]).z() + f.position(ends[1]).z());
+        while (f.time() < t0 + 0.3) f.step(std::min(f.stableStep(), t0 + 0.3 - f.time()));
+        const double z = 0.5 * (f.position(ends[0]).z() + f.position(ends[1]).z()) - z0;
+        (scaling > 0 ? zScaled : zUnscaled) = z;
+        mid = -0.5 * 9.81 * (f.time() - t0) * (f.time() - t0);
+    }
+    std::printf("    step as built %.4f ms; after the break %.4f ms unscaled, %.4f ms scaled; fell %.4f / %.4f m (free fall %.4f)\n",
+                1e3 * built, 1e3 * unscaled, 1e3 * scaled, zUnscaled, zScaled, mid);
+    CHECK(unscaled < 0.6 * built);
+    CHECK(scaled > 0.99 * built);
+    CHECK(std::abs(zScaled - mid) < 0.01 * std::abs(mid));
+    CHECK(std::abs(zUnscaled - mid) < 0.01 * std::abs(mid));
+}
+
+TEST(mass_scaling_leaves_a_frame_alone_once_all_of_it_has_changed) {
+    // A tower's step as built is set by its floor-laden joints. With every floor beam let go at one end, the whole
+    // bare frame left is stiffer for its mass: giving the step back would take more than the budget (even a 1 %
+    // one), and would change how the frame falls, so nothing is scaled.
+    TowerSpec spec;
+    spec.baysX = spec.baysY = 2;
+    spec.floors = 3;
+    const Tower t = designSteelTower(spec);
+    double unscaled = 0, scaled = 0;
+    for (const double scaling : {0.0, 3.0}) {
+        DynamicSettings ds;
+        ds.massScaling = scaling;
+        ds.massScalingBudget = 0.01;
+        DynamicFrame f(t.model, ds);
+        for (const std::uint32_t b : t.beams) f.releaseEnd(b, 0);
+        f.step(f.stableStep());
+        (scaling > 0 ? scaled : unscaled) = f.stableStep();
+        if (scaling > 0) CHECK(f.scaledMassTotal() == 0.0);
+    }
+    std::printf("    step %.4f ms unscaled, %.4f ms scaled\n", 1e3 * unscaled, 1e3 * scaled);
+    CHECK(scaled == unscaled);
+}
+
 TEST(dynamic_results_do_not_depend_on_the_thread_count) {
     TowerSpec spec;
     spec.floors = 10;

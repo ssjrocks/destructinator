@@ -14,6 +14,10 @@ void parallelFor(std::size_t n, std::size_t grain, const std::function<void(std:
     if (n == 0) return;
     grain = std::max<std::size_t>(grain, 1);
     const std::size_t chunks = (n + grain - 1) / grain;
+    if (chunks == 1) {  // (no task to hand out)
+        fn(0, n);
+        return;
+    }
     ParallelFor(static_cast<int32>(chunks), [&](int32 c) {
         const std::size_t b = static_cast<std::size_t>(c) * grain;
         fn(b, std::min(n, b + grain));

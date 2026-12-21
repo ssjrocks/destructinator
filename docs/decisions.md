@@ -2,6 +2,16 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-21: mass scaling for a few light nodes only; small frames on one thread
+
+- **A node left light and stiff by a break gets extra mass, weight and all, so the frame keeps the step it was
+  built with**: at most 4 times its own mass, and only when all of it is within 0.03 % of the frame's mass as
+  built, else none. In the walk-up a bare 6-7 kg joist end halved the step and doubled the cost; 78-155 kg holds
+  it. When the whole frame has changed (the tower once its floors fell) it isn't used: scaling 1 % of the tower,
+  with the extra mass weighing or not, broke it into half as many pieces again. The extra weight is there so a
+  scaled piece falls and swings right; at most 0.03 % of the frame, it changes no load that matters.
+- **A frame of under 1024 nodes steps on one thread**: the task graph's cost per loop was more than the work.
+
 ## 2026-12-21: settled debris freezes; weight goes down through the pile; friction on the ground is a stop
 
 - **A debris piece still for 1 s, resting on something and not passing through structure, freezes**: it becomes

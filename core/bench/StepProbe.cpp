@@ -6,9 +6,11 @@
 // times steps of the frame standing and after all its ground columns are cut, as tools/scripts/bench_drop30.txt does.
 //
 // Usage: dc_stepprobe [floors] [bays] [seconds after the cut]
+//        dc_stepprobe walkup   (the brick walk-up's stable step and the nodes that set it, then stops)
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
+#include "Structure/WalkupDesigner.h"
 
 #include <algorithm>
 #include <chrono>
@@ -21,12 +23,14 @@
 using namespace dc::structure;
 
 int main(int argc, char** argv) {
+    const bool walkup = argc > 1 && std::strcmp(argv[1], "walkup") == 0;
     TowerSpec spec;
-    spec.floors = argc > 1 ? std::atoi(argv[1]) : 30;
+    spec.floors = argc > 1 && !walkup ? std::atoi(argv[1]) : 30;
     spec.baysX = spec.baysY = argc > 2 ? std::atoi(argv[2]) : 6;
     const double after = argc > 3 ? std::atof(argv[3]) : 3.0;
-    Tower t = designSteelTower(spec);
-    const Model& m = t.model;
+    Tower t = walkup ? Tower{} : designSteelTower(spec);
+    Walkup wk = walkup ? designWalkup(WalkupSpec{}) : Walkup{};
+    const Model& m = walkup ? wk.model : t.model;
     const SolveResult st = solveStatic(m);
     DynamicSettings ds;
     ds.groundZ = 0.0;
@@ -35,8 +39,11 @@ int main(int argc, char** argv) {
     if (const char* v = std::getenv("DC_RESTITUTION")) ds.contactRestitution = std::atof(v);
     DynamicFrame f(m, ds);
     if (st.ok) f.startFromStatic(st);
-    std::printf("%d storeys, %d x %d bays: %zu nodes, %zu members; stable step %.3f ms\n", spec.floors, spec.baysX,
-                spec.baysY, f.nodeCount(), f.memberCount(), 1e3 * f.stableStep());
+    if (walkup)
+        std::printf("walk-up: %zu nodes, %zu members; stable step %.3f ms\n", f.nodeCount(), f.memberCount(), 1e3 * f.stableStep());
+    else
+        std::printf("%d storeys, %d x %d bays: %zu nodes, %zu members; stable step %.3f ms\n", spec.floors, spec.baysX,
+                    spec.baysY, f.nodeCount(), f.memberCount(), 1e3 * f.stableStep());
 
     // Translational stiffness per node, as the solver's Gershgorin bound sums it (shear deformation left out).
     const std::size_t nN = f.nodeCount();
@@ -82,6 +89,7 @@ int main(int argc, char** argv) {
         if (dtn < 2.0 * dtNow) ++over2;
     }
     std::printf("nodes limiting the step below 1.5x it: %d, below 2x: %d (of %zu)\n", over15, over2, nN);
+    if (walkup) return 0;
 
     // Time steps standing (0.2 s) and after every ground column is cut.
     using clock = std::chrono::steady_clock;

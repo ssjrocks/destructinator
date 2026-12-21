@@ -177,6 +177,8 @@ void ADestructBuilding::Design() {
     Settings.groundZ = 0.0;
     Settings.detachLoosePieces = true;  // loose members go on as Jolt debris
     if (const char* V = std::getenv("DC_ADDED_MASS_TIME")) Settings.addedMassTime = std::atof(V);  // diagnostics
+    if (const char* V = std::getenv("DC_MASS_SCALING")) Settings.massScaling = std::atof(V);
+    if (const char* V = std::getenv("DC_MASS_SCALING_BUDGET")) Settings.massScalingBudget = std::atof(V);
     Frame = MakeShared<DynamicFrame>(*Designed, Settings);
 }
 
@@ -1009,13 +1011,22 @@ FString ADestructBuilding::DescribeMotion() const {
             LastReportPos[N] = FVector(X.x(), X.y(), X.z());
         }
     }
+    const uint32 Limit = Frame->stepLimitNode();
+    const Eigen::Vector3d LX = Limit < Frame->nodeCount() ? Frame->position(Limit) : Eigen::Vector3d::Zero();
+    const FString Step = Limit < Frame->nodeCount()
+                             ? FString::Printf(TEXT("; step %.3f ms, set by node %u (%s) at (%.2f %.2f %.2f), %.0f kg + %.0f kg scaled, %d members; "
+                                                    "%.0f kg scaled in all"),
+                                               1e3 * Frame->stableStep(), Limit, Limit < uint32(Frame->model().nodes.size()) ? TEXT("a joint") : TEXT("a copy"),
+                                               LX.x(), LX.y(), LX.z(), Frame->nodeMass(Limit), Frame->scaledMass(Limit),
+                                               Frame->nodeMemberCount(Limit), Frame->scaledMassTotal())
+                             : FString();
     // (tools/test_game.sh reads the fields up to "t of debris" by their order: add new ones at the end.)
     return FString::Printf(TEXT("%s: fastest node %.2f m/s, highest %.1f m%s, %.1f t of debris on %d nodes%s (woken by debris force %llu, "
                                 "mass %llu, blows %llu; quiet broken %llu times, last node %u at %.4f m/s); %.1f s simulated, "
-                                "%d of %d nodes asleep%s%s"),
+                                "%d of %d nodes asleep%s%s%s"),
                            *GetName(), Fastest, Highest, *Folded, DebrisMass / 1000.0, DebrisNodes.Num(),
                            Frame->atRest() ? TEXT(", at rest") : TEXT(""), WS.force, WS.mass, WS.impulse, WS.quietBroken,
-                           WS.lastNode, WS.lastSpeed, Frame->time(), int32(Frame->sleepingNodes()), Live, *Wakes, *(Awake + Often));
+                           WS.lastNode, WS.lastSpeed, Frame->time(), int32(Frame->sleepingNodes()), Live, *Wakes, *(Awake + Often), *Step);
 }
 
 FString ADestructBuilding::DescribeMember(int32 Member) const {

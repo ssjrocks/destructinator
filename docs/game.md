@@ -266,11 +266,12 @@ Same setup, packaged (Development), `--fps 0 --no-present`:
   1 % beyond 30 m from the centre). The fastest pieces are no faster than a fall could make them (`debrisawake`
   gives the fastest ever): 26.6 m/s in the walk-up, chunks of a toppling wall's top (it lands at about 22 m/s),
   and 39.5 m/s in the 30-storey drop, straight down, as fast as a fall from 80 m (2026-12-21).
-- After the walk-up's long cut the frame comes to rest 75.8 s later, and 80 of its 2172 rubble pieces are still
-  moving in Jolt (one run, 2026-12-21; in 0.4.1, 77-107 s and 1700-1860 pieces). In `walkup.txt`'s 5 s bench
-  after rest the structure solver still takes 0.98 ms (p50) of each headless frame (4.3 ms in 0.4.1): the
-  rubble's shifting weight wakes a few of the frame's light beam ends, and the walk-up's stable step is short
-  (0.12 ms, 276 steps a 1/30 s frame), so every node awake costs the whole frame's step overhead.
+- After the walk-up's long cut the frame comes to rest 70-105 s later, and 63-80 of its 2000-2200 rubble pieces
+  are still moving in Jolt (3 runs, 2026-12-21; in 0.4.1, 77-107 s and 1700-1860 pieces). The rubble still moving
+  wakes a few of the frame's light beam ends: in `walkup.txt`'s 5 s bench after rest the structure solver takes
+  1.35 ms (p50) of each headless 1/30 s frame (4.3 ms in 0.4.1), about 10 us for each of its 138 steps of
+  0.242 ms, with most of the frame's 100 nodes asleep. (Mass scaling and one thread for small frames,
+  docs/structure-solver.md, took it from 276 steps of 29 us.)
 - The structure solver slows when debris piles up on slabs (docs/structure-solver.md).
 - After the 30-storey drop the heap settles: 111 s after the cut 95 of its 2471 pieces are still moving (the rest
   frozen or asleep) and 1680 of the frame's 1707 nodes are asleep, and the settled heap costs 0.48 ms a frame
