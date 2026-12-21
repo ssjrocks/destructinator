@@ -182,6 +182,12 @@ downloaded archive matches its checksum, holds no run data or debug files, start
 "0.4.0 is the newest". The crane was seen rendered in offscreen screenshots of the editor build, not of the
 package. Reports weren't changed and weren't checked again.
 
+Checked for 0.4.1 (2026-12-21): the packaged game passes `test_game.sh` (42 checks), and so does the editor build;
+the core passes its 77 tests built with gcc and with clang (-Werror). The downloaded archive matches its checksum,
+holds no run data or full debug info (the .sym symbols stay, as before), starts, and its update check says "0.4.1
+is the newest". Not seen on a screen: the release was checked headless and through the offscreen bench only.
+Reports weren't changed and weren't checked again.
+
 Use `--no-present` for anything timed: NVIDIA's Vulkan driver can't present to Xvfb directly and copies every
 frame through the X socket, about 40 ms a frame at 1080p (measured with perf: 82 % of the RHI thread in
 `xcb_put_image`). Screenshots work either way.
