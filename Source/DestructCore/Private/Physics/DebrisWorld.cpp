@@ -182,6 +182,10 @@ struct DebrisWorld::Impl {
     // Diagnostics, per slot: seconds it moved faster than the sleep speed, fading over 5 s; times it was pinched.
     std::vector<float> fastTime;
     std::vector<std::uint32_t> pinches;
+    // Diagnostics: the fastest any piece has gone (at the end of an advance), and where and when.
+    float fastestEver = 0;
+    std::uint32_t fastestPiece = 0, fastestAdvance = 0;
+    Eigen::Vector3f fastestAt = Eigen::Vector3f::Zero(), fastestVelocity = Eigen::Vector3f::Zero();
     std::vector<std::uint32_t> moved;
 
     struct Solid {
@@ -1246,8 +1250,13 @@ int DebrisWorld::advance(double dt) {
         for (float& f : m->fastTime) f *= fade;
         for (const std::uint32_t s : m->awakeSlots) {
             const JPH::Vec3 h = nl.GetShape(m->piece[s])->GetLocalBounds().GetExtent();
-            const float sp = nl.GetLinearVelocity(m->piece[s]).Length() + nl.GetAngularVelocity(m->piece[s]).Length() * h.Length();
+            const JPH::Vec3 lv = nl.GetLinearVelocity(m->piece[s]);
+            const float sp = lv.Length() + nl.GetAngularVelocity(m->piece[s]).Length() * h.Length();
             if (sp > float(m->s.sleepSpeed)) m->fastTime[s] += span;
+            if (lv.Length() > m->fastestEver) {
+                m->fastestEver = lv.Length(), m->fastestPiece = s, m->fastestAdvance = m->advanceNo;
+                m->fastestAt = m->cur[s].p, m->fastestVelocity = Eigen::Vector3f(lv.GetX(), lv.GetY(), lv.GetZ());
+            }
         }
     }
     Clock::time_point tc = Clock::now();
@@ -1408,6 +1417,14 @@ std::string DebrisWorld::describeAwake(int n) const {
                       " by a piece touching them moving 5 mm); awake and not freezing: " + std::to_string(m->notStill) + " moving, " +
                       std::to_string(m->notSupported) + " unsupported, " + std::to_string(m->notClear) + " passing or pinched, " +
                       std::to_string(m->notYet) + " still for under " + std::to_string(m->s.freezeTime) + " s\n";
+    {
+        char fb[200];
+        std::snprintf(fb, sizeof fb, "fastest piece ever %.1f m/s: piece %u, %u advances ago, at (%.1f %.1f %.1f) v (%.1f %.1f %.1f)\n",
+                      double(m->fastestEver), m->fastestPiece, m->advanceNo - m->fastestAdvance, double(m->fastestAt.x()),
+                      double(m->fastestAt.y()), double(m->fastestAt.z()), double(m->fastestVelocity.x()), double(m->fastestVelocity.y()),
+                      double(m->fastestVelocity.z()));
+        out += fb;
+    }
     {
         std::vector<std::pair<std::uint32_t, std::uint32_t>> by;
         for (const auto& [sid, k] : m->moveThawsBySolid) by.push_back({k, sid});

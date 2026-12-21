@@ -263,17 +263,17 @@ Same setup, packaged (Development), `--fps 0 --no-present`:
 - Members draw as plain boxes and plates; the modular Nanite kit is still to do.
 - Debris doesn't break when it lands. A brick chunk thrown off the top of a toppling wall at 15-20 m/s lands
   whole and slides on: in `walkup.txt` a handful of the 2000 pieces end 20-35 m past the walls (the test allows
-  1 % beyond 30 m from the centre). A few pieces a collapse still reach 25-45 m/s for a step, wedged between
-  other pieces and structure.
-- After the walk-up's long cut the frame comes to rest 77-107 s later (4 runs, 2026-12-21; `walkup.txt` allows
-  150 s). Until then the frame and the pile keep each other going: the pile's pieces are pinched between members
-  and the ground (1700-4300 a run) and pass through them, and its shifting weight wakes the frame's light beam
-  ends (up to 12 times their own mass of debris on them). The rubble (about 2000 pieces) often goes on creeping in
-  Jolt after the frame is at rest (1700-1860 pieces awake in 3 of 4 runs), and can wake the frame again: in
-  `walkup.txt`'s 5 s bench after rest the structure solver took 0 ms in two editor runs and 4.3 ms (p50) of each
-  33 ms headless frame in the packaged 0.4.1 run.
+  1 % beyond 30 m from the centre). The fastest pieces are no faster than a fall could make them (`debrisawake`
+  gives the fastest ever): 26.6 m/s in the walk-up, chunks of a toppling wall's top (it lands at about 22 m/s),
+  and 39.5 m/s in the 30-storey drop, straight down, as fast as a fall from 80 m (2026-12-21).
+- After the walk-up's long cut the frame comes to rest 75.8 s later, and 80 of its 2172 rubble pieces are still
+  moving in Jolt (one run, 2026-12-21; in 0.4.1, 77-107 s and 1700-1860 pieces). In `walkup.txt`'s 5 s bench
+  after rest the structure solver still takes 0.98 ms (p50) of each headless frame (4.3 ms in 0.4.1): the
+  rubble's shifting weight wakes a few of the frame's light beam ends, and the walk-up's stable step is short
+  (0.12 ms, 276 steps a 1/30 s frame), so every node awake costs the whole frame's step overhead.
 - The structure solver slows when debris piles up on slabs (docs/structure-solver.md).
-- After the 30-storey drop the pile doesn't come to rest: Jolt keeps 2400 of its 2600 pieces awake and a third of
-  the tower's frame nodes stay awake under it, some beam ends cantilevered over it vibrating at 1.6-1.7 Hz (the
-  fastest node at 0.3-0.7 m/s 25-100 s after the cut) for a minute or more. Rubble damping calmed them but went with pieces thrown at 110-150 m/s in the
-  walk-up, so it was taken out (docs/decisions.md).
+- After the 30-storey drop the heap settles: 111 s after the cut 95 of its 2471 pieces are still moving (the rest
+  frozen or asleep) and 1680 of the frame's 1707 nodes are asleep, and the settled heap costs 0.48 ms a frame
+  (headless; it was 2400 pieces and a third of the frame awake for minutes in 0.4.1). The frame doesn't rest on the
+  debris: floors that pancake onto a layer of debris close on it, and pieces caught between two floors are
+  pinched and pass through them (about 18 a second, late on).

@@ -963,10 +963,12 @@ FString ADestructBuilding::DescribeMotion() const {
     uint64 D[15];
     for (int32 K = 0; K < 15; ++K) D[K] = Now[K] - LastWakes[K], LastWakes[K] = Now[K];
     const DynamicFrame::AwakeSummary AS = Frame->awakeSummary();
-    const FString Awake = FString::Printf(TEXT("; awake now: %u over 0.1 m/s, %u 0.01-0.1, %u rest speed-0.01, slower %u in balance and %u "
+    const FString Awake = FString::Printf(TEXT("; awake now: %u over 0.1 m/s, %u 0.01-0.1, %u rest speed-0.01, slower %u in balance (%u not quiet "
+                                               "long enough, %u debris coming more than 2 %% off, %u on average) and %u "
                                                "not (%u partly fixed, %u on the ground, %u on a slab, %u supported, %u none of these; %u over 1 m/s2; "
                                                "the worst node %u at %.2f m/s2: fixed %u, at (%.2f %.2f %.3f), v %.4f, %.0f kg + %.0f kg debris, %d members%s)"),
-                                          AS.fast, AS.medium, AS.slow, AS.restingBalanced, AS.restingUnbalanced, AS.unFixed, AS.unGround,
+                                          AS.fast, AS.medium, AS.slow, AS.restingBalanced, AS.balancedNotQuiet, AS.balancedTarget,
+                                          AS.balancedAverage, AS.restingUnbalanced, AS.unFixed, AS.unGround,
                                           AS.unSlab, AS.unSupported, AS.unFree, AS.unOver1, AS.worstNode, AS.worstAcceleration, uint32(Frame->model().nodes[AS.worstNode].fixed),
                                           Frame->position(AS.worstNode).x(), Frame->position(AS.worstNode).y(), Frame->position(AS.worstNode).z(),
                                           Frame->velocity(AS.worstNode).norm(), Frame->nodeMass(AS.worstNode), Frame->nodeAddedMass(AS.worstNode),

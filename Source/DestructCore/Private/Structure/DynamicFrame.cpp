@@ -1395,8 +1395,13 @@ DynamicFrame::AwakeSummary DynamicFrame::awakeSummary() const {
         if (v > 0.1) ++s.fast;
         else if (v > 0.01) ++s.medium;
         else if (v > settings_.restSpeed) ++s.slow;
-        else if (n < imbalance_.size() && imbalance_[n] < settings_.wakeAcceleration) ++s.restingBalanced;
-        else {
+        else if (n < imbalance_.size() && imbalance_[n] < settings_.wakeAcceleration) {
+            ++s.restingBalanced;
+            const double settle = std::max(1.0, 0.02 * (m_[n] + addedMass_[n]));
+            s.balancedNotQuiet += quiet_[n] < settings_.nodeRestTime;
+            s.balancedTarget += std::abs(addedTarget_[n] - addedMass_[n]) > settle;
+            s.balancedAverage += std::abs(addedAverage_[n] - addedMass_[n]) > settle;
+        } else {
             ++s.restingUnbalanced;
             const bool onGround = std::isfinite(settings_.groundZ) && x_[n].z() < settings_.groundZ + radius_[n];
             if (fixed_[n]) ++s.unFixed;
@@ -1553,10 +1558,12 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
             if (v_[n].squaredNorm() < rest2 && w_[n].squaredNorm() * r * r < rest2) {
                 quiet_[n] += float(dt);
                 // (A node creeping towards its balance slower than the rest speed, damped, isn't at rest; nor is one
-                // still taking up the debris on it, which would wake it again the next step.)
+                // still taking up the debris on it, which would wake it again the next step. That is the debris'
+                // average over 0.5 s, as a sleeping node judges it: the share now, which a heap of rubble changes
+                // by a few per cent from one step to the next, kept nodes under the walk-up's heap awake for
+                // minutes, and the whole frame stepping.)
                 const double settle = std::max(1.0, 0.02 * (m_[n] + addedMass_[n]));
-                if (quiet_[n] >= settings_.nodeRestTime && balanced && std::abs(addedTarget_[n] - addedMass_[n]) <= settle &&
-                    std::abs(addedAverage_[n] - addedMass_[n]) <= settle) {
+                if (quiet_[n] >= settings_.nodeRestTime && balanced && std::abs(addedAverage_[n] - addedMass_[n]) <= settle) {
                     ++sleeps;
                     sleptAt_[n] = float(time_);
                     asleep_[n] = 1;

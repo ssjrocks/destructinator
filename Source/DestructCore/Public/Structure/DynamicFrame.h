@@ -290,6 +290,9 @@ public:
         std::uint32_t worstNode = 0;
         // Of those not in balance: partly fixed, on the ground, on a slab, held by a support, none of these; and over 1 m/s^2.
         std::uint32_t unFixed = 0, unGround = 0, unSlab = 0, unSupported = 0, unFree = 0, unOver1 = 0;
+        // Of those in balance, what keeps them awake: not quiet for long enough yet, the debris coming to them
+        // (now, and on average) more than 2 % off what they carry.
+        std::uint32_t balancedNotQuiet = 0, balancedTarget = 0, balancedAverage = 0;
     };
     AwakeSummary awakeSummary() const;
     // Diagnostics: the nodes resting on a slab panel with this node as one of its corners.
