@@ -118,7 +118,6 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     addedMass_.assign(nN, 0.0);
     addedTarget_.assign(nN, 0.0);
     addedAverage_.assign(nN, 0.0);
-    addedRise_.assign(nN, 0.0);
     massWake_.assign(nN, 0.0);
     restPendingMark_.assign(nN, 0);
     fcontact_.assign(nN, Eigen::Vector3d::Zero());
@@ -616,7 +615,6 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     addedMass_.push_back(0.0);
     addedTarget_.push_back(0.0);
     addedAverage_.push_back(0.0);
-    addedRise_.push_back(0.0);
     massWake_.push_back(0.0);
     restPendingMark_.push_back(0);
     fcontact_.push_back(Eigen::Vector3d::Zero());
@@ -733,13 +731,13 @@ void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
     // moves nothing. (Gone, the walk-up's beam ends kept the 1.7 t that had lain on them, averaged towards none
     // only while the frame was at rest; each 2 % of it woke the frame for a second, for minutes.)
     if (!stepped(node)) {
-        addedTarget_[node] = addedAverage_[node] = addedMass_[node] = massWake_[node] = addedRise_[node] = kg;
+        addedTarget_[node] = addedAverage_[node] = addedMass_[node] = massWake_[node] = kg;
         return;
     }
     // (2 % of what it carries, debris and all: a light beam end under a pile carries ten times its own mass, and
     // the pile's share on it shifts by more than 2 % of the beam end alone every step.)
     if (asleep_[node] && debrisChange(node, addedMass_[node], kg) <= std::max(1.0, 0.02 * (m_[node] + addedMass_[node]))) {
-        addedTarget_[node] = addedAverage_[node] = addedRise_[node] = addedMass_[node];  // as for forces: held as it fell asleep with
+        addedTarget_[node] = addedAverage_[node] = addedMass_[node];  // as for forces: held as it fell asleep with
         return;
     }
     if (asleep_[node]) {
@@ -761,7 +759,7 @@ void DynamicFrame::idle(double seconds) {
     if (!atRest() || seconds <= 0) return;
     for (std::size_t i = 0; i < restPending_.size();) {
         const std::uint32_t n = restPending_[i];
-        if (!stepped(n)) addedAverage_[n] = addedMass_[n] = massWake_[n] = addedRise_[n] = addedTarget_[n];  // (gone since)
+        if (!stepped(n)) addedAverage_[n] = addedMass_[n] = massWake_[n] = addedTarget_[n];  // (gone since)
         if (settings_.addedMassAverage > 0) {
             const double gap = addedTarget_[n] - addedAverage_[n];
             addedAverage_[n] += seconds / (settings_.addedMassAverage + seconds) * gap;
@@ -1634,14 +1632,11 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
             continue;
         }
         // Debris resting on the node moves with it: its mass adds to the node's, and its weight to the loads.
-        if (addedTarget_[n] != addedMass_[n] || addedAverage_[n] != addedMass_[n] || addedRise_[n] != addedTarget_[n]) {
+        if (addedTarget_[n] != addedMass_[n] || addedAverage_[n] != addedMass_[n]) {
             const double close = std::max(0.1, 1e-3 * (m_[n] + addedTarget_[n]));
             const double gapA = addedTarget_[n] - addedAverage_[n];
             addedAverage_[n] += dt / (settings_.addedMassAverage + dt) * gapA;
             if (std::abs(gapA) <= close) addedAverage_[n] = addedTarget_[n];
-            const double gapR = addedTarget_[n] - addedRise_[n];
-            addedRise_[n] += dt / (settings_.addedMassRise + dt) * gapR;
-            if (std::abs(gapR) <= close) addedRise_[n] = addedTarget_[n];
             if (asleep_[n]) {
                 // Asleep, it wakes once the average has moved as far as setNodeAddedMass's threshold: a change of
                 // the share that comes and goes within a few steps (a piece in the heap above settling again) leaves
@@ -1654,18 +1649,12 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
                 asleep_[n] = 0, quiet_[n] = 0, ++massWakes;
                 tallyWake(n, 1);
             }
-            // Less of it leaves only a node off the ground and rubble: lying on them, what the debris weighs past
-            // what holds the node up goes into the ground, not its members. (Left to go, a beam end pushed up under
-            // a pile shed it on the ground, rose into it, took it up and came down again, for ever.)
+            // Less of it doesn't leave a node lying on the ground or rubble while something is left on it (see
+            // addedMassTime).
             const double gap = addedAverage_[n] - addedMass_[n];
-            if (gap > 0 || !lying(std::uint32_t(n))) {
+            if (gap > 0 || !keepsDebris(std::uint32_t(n), addedAverage_[n])) {
                 addedMass_[n] += dt / (settings_.addedMassTime + dt) * gap;
                 if (std::abs(gap) <= close && addedAverage_[n] == addedTarget_[n]) addedMass_[n] = addedTarget_[n];
-            }
-            if (addedRise_[n] > addedMass_[n]) {  // more of the pile on it: taken up at once, from rest
-                const double before = m_[n] + addedMass_[n] + scaleMass_[n];
-                v_[n] *= before / (before + addedRise_[n] - addedMass_[n]);
-                addedMass_[n] = addedRise_[n];
             }
         }
         const double me = m_[n] + addedMass_[n] + scaleMass_[n];
@@ -1999,15 +1988,14 @@ bool DynamicFrame::takeUpDebris() {
     restPending_.clear();
     for (std::size_t n = 0; n < addedMass_.size(); ++n) {
         if (!stepped(std::uint32_t(n))) addedAverage_[n] = addedMass_[n] = addedTarget_[n];
-        // What it has taken up so far of more coming (addedRise_), or the average of less: the share now, as near
-        // as the averages say.
-        double to = std::max(addedAverage_[n], std::min(addedMass_[n], addedRise_[n]));
-        if (lying(std::uint32_t(n))) to = std::max(to, addedMass_[n]);  // (it keeps what it has: see moveNodes)
+        // The share as averaged; more than that is kept by a node lying on the ground or rubble (see moveNodes).
+        double to = addedAverage_[n];
+        if (keepsDebris(std::uint32_t(n), addedAverage_[n])) to = std::max(to, addedMass_[n]);
         if (to != addedMass_[n]) {
             small &= std::abs(to - addedMass_[n]) <= std::max(1.0, 0.02 * (m_[n] + to));
             addedMass_[n] = to;
         }
-        addedAverage_[n] = addedRise_[n] = to;  // (woken, it starts from what it rested with)
+        addedAverage_[n] = to;  // (woken, it starts from what it rested with)
         massWake_[n] = addedMass_[n];
         if (addedTarget_[n] != addedAverage_[n]) restPendingMark_[n] = 1, restPending_.push_back(std::uint32_t(n));
     }

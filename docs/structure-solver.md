@@ -164,11 +164,10 @@ heap as the floor under it. Once it was shared among everything a pile rests on 
 away from the pieces on it lost its share at once and got it back as it sprang up into them: one frame late, the
 load pumped light beam ends up and down. In the 30-storey drop a 320 kg beam end
 went between 0.2 t and 10.6 t of debris and 0.26 m and 0.84 m every 0.8 s, for minutes. So debris joins a node
-over about 2 s (`addedMassTime`; landing blows still arrive at once). That is now for debris leaving a node, and
-none leaves a node lying on the ground or rubble (what it doesn't need goes into the ground). Debris coming onto
-a node joins it at once (averaged over 0.1 s, `addedMassRise`), the node picking it up from rest: joining over 2 s
-too, a joist end pushed up by its beam under a pile (its share 64 kg on the ground, 2.7 t 45 cm up) rose through
-the pile before the weight came and was back down before it went, 45 cm every 4.5 s for minutes. When the frame comes to rest, every node
+over about 2 s (`addedMassTime`; landing blows still arrive at once). None leaves a node lying on the ground or
+rubble while anything is left on it: what it doesn't need goes into the ground. (Let go there, a joist end pushed
+up by its beam under a pile, its share 64 kg on the ground and 2.7 t 45 cm up, rose through the pile before the
+weight came and was back down before it went, 45 cm every 4.5 s for minutes.) When the frame comes to rest, every node
 takes up the rest of its debris at once, and only one still short by more than would wake a frame at rest (2 %
 of its own mass) keeps it going: waiting for every node to finish never ended under a pile that shares its weight
 a little differently every step.
@@ -208,7 +207,7 @@ weight or mass).
 **At rest.** When every node has been slower than 5 mm/s for a second, the frame stops stepping until
 something changes it (a force, a cut, a release).
 
-Checked (`DynamicTests.cpp`, 45 tests, the masonry and Timoshenko ones above among them): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
+Checked (`DynamicTests.cpp`, 46 tests, the masonry and Timoshenko ones above among them): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
 0.3018 L vs 0.30174 L); first natural frequency of a cantilever (5.896 Hz vs 5.916 Hz Euler-Bernoulli); a
 large rigid rotation gives no force; elastic below 8 Mp/L (PL³/192EI); a three-hinge mechanism runs away
 when the beam can't develop axial tension; with ends held, the beam carries 1.5x its plastic collapse load in
@@ -223,8 +222,9 @@ its velocity, and a loose piece of two members stays; results are bit-identical 
 a collapse; a beam dropped on two boxes of rubble rests a node radius above them, and one end falls to the ground
 when its box goes; rubble lying on a node or round its centre doesn't hold it; a brick frozen 5 cm into a beam
 end's contact sphere moves it 0.005 mm; debris on a 50 kg beam tip damps it by 2.5 x 50 / 2M (1.14 /s measured,
-1.16 expected); debris on fixed or gone nodes never wakes a frame at rest; a beam end pushed up into a pile whose
-share grows 2.6 t over 5 cm, told a frame late, rises at most 72 mm and rests (joining over 2 s it flew 83 m).
+1.16 expected); debris on fixed or gone nodes never wakes a frame at rest; a beam end lying on the ground under
+2 t of a pile, pushed up with 8.6 kN, stays down and keeps the 2 t when the pile's share moves off it (64 kg left),
+and is lifted once nothing is left on it.
 
 Designed steel towers, one ground column cut suddenly, ground at z = 0 (`dc_bench`, 16 threads):
 

@@ -181,7 +181,6 @@ void ADestructBuilding::Design() {
     Settings.groundZ = 0.0;
     Settings.detachLoosePieces = true;  // loose members go on as Jolt debris
     if (const char* V = std::getenv("DC_ADDED_MASS_TIME")) Settings.addedMassTime = std::atof(V);  // diagnostics
-    if (const char* V = std::getenv("DC_ADDED_MASS_RISE")) Settings.addedMassRise = std::atof(V);
     if (const char* V = std::getenv("DC_MASS_SCALING")) Settings.massScaling = std::atof(V);
     if (const char* V = std::getenv("DC_MASS_SCALING_BUDGET")) Settings.massScalingBudget = std::atof(V);
     Frame = MakeShared<DynamicFrame>(*Designed, Settings);

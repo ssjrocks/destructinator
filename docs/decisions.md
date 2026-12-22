@@ -2,7 +2,7 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
-## 2026-12-22: a fallen frame rests on its rubble; debris joins a node at once and leaves it slowly
+## 2026-12-22: a fallen frame rests on its rubble; debris stays on a node lying on the ground
 
 The walk-up never came to rest after its long party-wall cut: for 211 s some node was always awake. Each cause
 below was found in the game's own diagnostics (`build/diag`, `DC_TRACE_AFTER`/`DC_TRACE_FOR`), fixed, and the
@@ -31,16 +31,27 @@ run repeated.
 - **A piece let through structure goes on passing until no deeper in it than a resting contact (1.5 cm)**: it
   was let go at the 3 cm it was caught at, and a plank wedged among fallen beams was caught and let go 2 175
   times, each time waking the pieces round it. After: 5 more pinches in the 100 s after the first 15.
-- **Debris coming onto a node joins it at once (0.1 s, `addedMassRise`), picked up from rest; leaving, it goes
-  over 2 s, and not at all from a node lying on the ground or rubble.** A joist end pushed up by its beam (about
-  740 kg's weight, the far side of a seesaw) under a pile whose share on it was 64 kg on the ground and 2.7 t
-  45 cm up rose and fell 45 cm every 4.5 s for minutes, thawing the heap: joining over 2 s both ways, the weight
-  came after the end had risen through the pile and went after it was back on the ground, putting energy in each
-  time. Joining slower (8 s) was worse. Taken up at once, the end rises only a little past the balance (72 mm in
-  the test); not shed on the ground, it stays down, the weight it doesn't need going into the ground, not its
-  members. The 2 s for debris leaving stays: the share going at once as a beam end moved away was the first
-  pumping (0.8 s, 2026-12-21). A frame dropped with debris already on it now hits with all of it. With this the
-  walk-up's long cut came to rest in all of 3 runs, 65-80 s into the test's 150 s (1 of 3 before).
+- **Debris doesn't leave a node lying on the ground or rubble while anything is left on it** (more than 1 kg and
+  2 % of the node's own mass); elsewhere it still goes over 2 s, and joins over 2 s. A joist end pushed up by its
+  beam (about 740 kg's weight, the far side of a seesaw) under a pile whose share on it was 64 kg on the ground and
+  2.7 t 45 cm up rose and fell 45 cm every 4.5 s for minutes, thawing the heap: the weight came after the end had
+  risen through the pile and went after it was back on the ground. Kept on the ground, the weight it doesn't need
+  goes into the ground, not its members, and the end stays down. The walk-up's long cut came to rest in 3 of 3
+  runs, 37-91 s into the test's 150 s (1 of 3 before); without the rule, 0 of 3, and once its walls fell.
+  What it costs: a node on the ground whose pile has partly gone keeps the whole of it (its friction and how a
+  blow moves it are those of the heavier node) until it is lifted or nothing at all is left on it.
+- **Tried for the same and taken out again:**
+  - Joining slower (8 s) was worse: the frame never rested in 211 s.
+  - Debris joining a node at once (averaged over 0.1 s) as if it lay still braked the 30-storey tower's falling
+    floors every time a pile's share moved on to a node: the collapse stopped 56 m up, not at 24.
+  - Joining at once with the debris' own momentum (from the debris world): a beam end that a 5 t share passed over
+    for 75 ms every few seconds took up 2.7 t each time and bobbed 16 cm, so the settled heap cost twice as much.
+    Taken up only by a node moving up into debris slower than it, debris landing on falling floors still joined
+    them at once, and parts of the tower stayed up (25-46 m). Taken up only by a node itself rising, the drop was
+    as before, but without the ground rule the walk-up still didn't rest: the join at once wasn't needed.
+- **Settled 30-storey heap, after all this** (`bench_drop30_settled.txt`, headless, uncapped): frame 0.65 ms p50,
+  1.82 ms p99; structure 0.31 / 0.72 ms; 1757 of 1768 nodes asleep, 25 of 2844 pieces moving, the heap 23.0 m
+  high.
 
 ## 2026-12-22: instance changes go to the renderer as changes; Jolt gets all but four of the CPU's threads
 

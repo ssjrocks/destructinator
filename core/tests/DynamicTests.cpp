@@ -486,54 +486,36 @@ TEST(debris_on_a_node_that_is_not_stepped_never_wakes_the_frame) {
     CHECK(f.nodeAddedMass(alone) == 0 && f.nodeAddedMass(fixedNode) == 0);
 }
 
-namespace {
-// A beam end pushed up with 8.6 kN (as by the far side of a seesaw), under a pile whose share on it grows from 64 kg
-// on the ground to 2.7 t 5 cm up (pieces lifting off the ground one by one), told it a frame late, as the game
-// does. Returns the end's highest point, its highest and lowest over the last 5 of `seconds`, and whether the
-// frame rested.
-struct PileRun {
-    double hi = -1e9, lo = 1e9, z0 = 0, peak = -1e9;
-    bool rest = false;
-};
-PileRun liftUnderAPile(const DynamicSettings& base, double seconds) {
+TEST(a_beam_end_lying_under_a_pile_keeps_its_debris_till_the_pile_goes) {
+    // A beam end on the ground pushed up with 8.6 kN (as by the far side of a seesaw), under 2 t of a pile: it stays
+    // down. The pile's share moving off it on to the ground beside it (64 kg left) doesn't let it up: lying there, it
+    // keeps what it has (the rest goes into the ground). Let go, the walk-up's joist end like this one rose into the
+    // pile, took it up again and came back down, 45 cm every 4.5 s for minutes. Once nothing is left on it, the
+    // debris goes, and the push lifts it.
     LooseBeam lb = looseBeam(0.15);
-    DynamicSettings ds = base;
+    DynamicSettings ds;
     ds.groundZ = 0;
     DynamicFrame f(lb.m, ds);
-    f.advance(0.5);
-    PileRun r;
-    r.z0 = f.position(lb.b).z();
+    f.setNodeAddedMass(lb.b, 2000);
+    f.advance(5.0);
+    const double z0 = f.position(lb.b).z();
     f.setNodeForce(lb.b, Eigen::Vector3d(0, 0, 8600));
-    const double frame = 1.0 / 60;
-    double share = 64;
-    for (double t = 0; t < seconds; t += frame) {
-        f.setNodeAddedMass(lb.b, share);
-        f.advance(frame);
-        const double z = f.position(lb.b).z();
-        share = 64 + (2700 - 64) * std::clamp((z - r.z0) / 0.05, 0.0, 1.0);
-        if (t > seconds - 5) r.hi = std::max(r.hi, z), r.lo = std::min(r.lo, z);
-        r.peak = std::max(r.peak, z);
+    f.advance(1.0);
+    f.setNodeAddedMass(lb.b, 64);
+    double hi = -1e9;
+    for (double t = 0; t < 10; t += 0.1) {
+        f.advance(0.1);
+        hi = std::max(hi, f.position(lb.b).z());
     }
-    r.rest = f.atRest();
-    return r;
-}
-}  // namespace
-
-TEST(a_beam_end_pushed_up_into_a_pile_is_held_down_by_it) {
-    // The pile's weight on the end balances its push at about 740 kg, 1.3 cm up. With debris joining over 2 s both
-    // ways, the walk-up's joist end like this one rose and fell 45 cm every 4.5 s for minutes: by the time the
-    // weight came it had risen through the pile, by the time it went it was back on the ground. Debris coming onto
-    // a node joins it at once, so the end rises only a little past the balance; leaving, it goes over 2 s, and not
-    // from a node lying on the ground, so the end, come down again, stays down under what it took up.
-    const PileRun r = liftUnderAPile(DynamicSettings{}, 30);
-    CHECK(r.peak - r.z0 < 0.1);  // (72 mm: taken up over addedMassRise, 0.1 s)
-    CHECK(r.hi - r.lo < 0.001);
-    CHECK(r.rest);
-    DynamicSettings lagged;
-    lagged.addedMassRise = 1e9;  // (as before: joining over addedMassTime)
-    const PileRun old = liftUnderAPile(lagged, 30);
-    std::printf("    end rose at most %.1f mm, ends %.1f mm up (at rest: %s); joining slowly, at most %.0f mm\n",
-                1e3 * (r.peak - r.z0), 1e3 * (r.hi - r.z0), r.rest ? "yes" : "no", 1e3 * (old.peak - old.z0));
+    std::printf("    with 64 kg of the pile left on it: rose %.2f mm in 10 s, keeps %.0f kg; at rest: %s\n", 1e3 * (hi - z0),
+                f.nodeAddedMass(lb.b), f.atRest() ? "yes" : "no");
+    CHECK(hi - z0 < 0.002);
+    CHECK_NEAR(f.nodeAddedMass(lb.b), 2000, 1.0);
+    CHECK(f.atRest());
+    f.setNodeAddedMass(lb.b, 0);
+    for (int k = 0; k < 100; ++k) f.advance(0.05);  // (at rest the frame averages the debris once an advance)
+    std::printf("    with nothing left: %.0f kg on it, risen %.2f m\n", f.nodeAddedMass(lb.b), f.position(lb.b).z() - z0);
+    CHECK(f.position(lb.b).z() - z0 > 0.1);
 }
 
 TEST(a_beam_on_the_ground_pushed_inside_friction_does_not_creep) {
@@ -581,9 +563,6 @@ TEST(heavy_beams_on_a_fallen_floor_come_to_rest) {
     DynamicSettings ds;
     ds.groundZ = 0;
     DynamicFrame f(m, ds);
-    // Landed, then loaded. (Dropped 0.33 m with 60 t of debris already on them, they punch through the slab:
-    // debris coming onto a node joins it at once.)
-    f.advance(1.0);
     for (const std::uint32_t n : on) f.setNodeAddedMass(n, 30000);
     double t = 0;
     while (!f.atRest() && t < 30) {

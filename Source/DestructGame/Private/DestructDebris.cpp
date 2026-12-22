@@ -18,6 +18,7 @@
 #include "EngineUtils.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
+#include <cstdlib>
 
 DEFINE_LOG_CATEGORY_STATIC(LogDestructDebris, Log, All);
 
@@ -375,6 +376,8 @@ void ADestructDebris::DispatchRubble() {
     // broken gets every frozen piece first.
     static std::vector<dc::physics::FrozenBox> Frozen, All;
     static std::vector<uint32> Gone;
+    static const bool bOff = std::getenv("DC_NO_RUBBLE") != nullptr;  // diagnostics: frames rest on no debris
+    if (bOff) return;
     Sim->takeFrozenChanges(Frozen, Gone);
     bool bHaveAll = false;
     for (ADestructBuilding* B : TActorRange<ADestructBuilding>(GetWorld())) {

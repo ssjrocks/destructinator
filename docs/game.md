@@ -157,7 +157,8 @@ log follows the fastest frame node at T s of simulation (or, with `DC_TRACE_MIN=
 V m/s) and its neighbours every step for 3 s, or `DC_TRACE_FOR` s (`trace` lines:
 position, velocity, debris on it, contact force, loads, ground, spring, member damping, imbalance; with
 `DC_TRACE_WHAT=unbalanced`, the node furthest out of balance and the nodes resting on its slabs instead);
-`DC_ADDED_MASS_TIME=S` overrides how long debris takes to join a node. A building's report also names the nodes
+`DC_ADDED_MASS_TIME=S` overrides how long debris takes to join a node; `DC_NO_RUBBLE=1` gives the frames no frozen
+debris to rest on. A building's report also names the nodes
 that woke most often since the last one, what woke them and how far they moved; `debrisawake` gives how many
 debris pieces are frozen, what thawed them, and the structure that thawed most. Buildings and the debris world log where the time went in any tick over 8 ms (`slow tick`). The
 frame alone is timed step by step with `core/build/dc_stepprobe STOREYS BAYS` (docs/structure-solver.md). `--packaged` runs the

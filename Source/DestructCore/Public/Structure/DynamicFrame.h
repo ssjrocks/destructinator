@@ -110,16 +110,14 @@ struct DynamicSettings {
     // So the share is first averaged over addedMassAverage (s): what is left of a fast swing is about a hundred
     // times smaller and half a turn late, and works on the beam end like a spring, not a push.
     // None leaves a node lying on the ground or rubble: what it doesn't need goes into the ground, not its members.
-    // More of it coming onto a node (as the share averaged over addedMassRise grows) joins at once, the node
-    // taking it up from rest (momentum kept), as landing blows do: a beam end rising into a pile is held down by
-    // it, not let through. Joining over 2 s too, the walk-up's joist end, pushed up by its beam with about the
-    // weight of 740 kg, had a pile's share of 64 kg on the ground and 2.7 t 45 cm up, and rose and fell 45 cm every
-    // 4.5 s for minutes, thawing the heap round it: the extra weight came after it had risen, and went after it
-    // had come down. (A shorter addedMassRise lets less through, 19 mm against 72 mm in the test, but follows
-    // the share's step-to-step swing of a few per cent, which then stays on nodes lying on the ground.)
+    // None leaves a node lying on the ground or rubble while anything is left on it: what the debris weighs past
+    // what holds the node up goes into the ground, not its members. Let go there, the walk-up's joist end, pushed
+    // up by its beam with about the weight of 740 kg, shed the pile's share on the ground (64 kg there, 2.7 t
+    // 45 cm up), rose into the pile, took it up and came down again, 45 cm every 4.5 s for minutes, thawing the
+    // heap round it. (Joining at once instead, for a node moving up into the pile, didn't stop that, and
+    // changed the 30-storey drop: debris landing on its floors joined them at once, and parts of it stayed up.)
     double addedMassTime = 2.0;
     double addedMassAverage = 0.5;
-    double addedMassRise = 0.1;
     double nodeRestTime = 0.5;
     double wakeAcceleration = 0.05;  // m/s^2: half a percent of its weight left unbalanced, at most
     // At rest: every node slower than restSpeed for restTime. A frame at rest isn't stepped until something
@@ -543,7 +541,6 @@ private:
     // Per node: mass resting on it, what the debris world last said, that averaged (addedMassAverage), and what it
     // carried as the frame came to rest.
     std::vector<double> addedMass_, addedTarget_, addedAverage_, massWake_;
-    std::vector<double> addedRise_;  // the share averaged over addedMassRise: past addedMass_, it is taken up at once
     // At rest, the nodes whose debris is still heading somewhere (idle() averages them), marked per node.
     std::vector<std::uint32_t> restPending_;
     std::vector<std::uint8_t> restPendingMark_;
@@ -659,14 +656,16 @@ private:
     std::vector<RubbleStats> rubbleStats_;
     void sizeRubbleArrays();
     bool stepped(std::uint32_t n) const { return m_[n] > 0 && fixed_[n] != kFixAll; }  // moveNodes moves it
-    // On the ground or rubble at its last step: debris doesn't leave it (moveNodes).
-    bool lying(std::uint32_t n) const {
-        return n < groundTouch_.size() && n < rubbleTouch_.size() && (groundTouch_[n] || rubbleTouch_[n]);
+    // Whether a node keeps the debris it has though the share on it is less (moveNodes): lying on the ground or
+    // rubble at its last step, with something still on it (more than 1 kg and 2 % of its own mass).
+    bool keepsDebris(std::uint32_t n, double share) const {
+        return n < groundTouch_.size() && n < rubbleTouch_.size() && (groundTouch_[n] || rubbleTouch_[n]) &&
+               share > std::max(1.0, 0.02 * m_[n]);
     }
-    // How far its debris would change from `from` to `to`, as far as it matters: less of it on a node lying on the
-    // ground or rubble doesn't (it keeps it).
+    // How far its debris would change from `from` to `to`, as far as it matters: less of it on a node that keeps
+    // it doesn't.
     double debrisChange(std::uint32_t n, double from, double to) const {
-        return to < from && lying(n) ? 0.0 : std::abs(to - from);
+        return to < from && keepsDebris(n, to) ? 0.0 : std::abs(to - from);
     }
     static std::uint64_t rubbleKey(const Eigen::Vector3d& p);
     void rubbleCells(const RubbleBox& b, std::uint32_t id, bool add);
