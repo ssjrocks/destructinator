@@ -435,13 +435,13 @@ void ADestructCharacter::LookAt(const FVector& World) {
 FString ADestructCharacter::DescribeTarget() const {
     const AActor* Hit = TargetHit.GetActor();
     const FVector Fwd = GetViewRotation().Vector();
-    return FString::Printf(TEXT("eye (%.1f, %.1f, %.1f) m looking (%.2f, %.2f, %.2f); hit %s %s at (%.1f, %.1f, %.1f) m, normal (%.2f, %.2f, %.2f); member %d, slab %d of %s, %.1f m"),
+    return FString::Printf(TEXT("eye (%.1f, %.1f, %.1f) m looking (%.2f, %.2f, %.2f); hit %s %s at (%.1f, %.1f, %.1f) m, normal (%.2f, %.2f, %.2f); member %d of %s, %.1f m, slab %d"),
                            Camera->GetComponentLocation().X / 100, Camera->GetComponentLocation().Y / 100,
                            Camera->GetComponentLocation().Z / 100, Fwd.X, Fwd.Y, Fwd.Z, Hit ? *Hit->GetName() : TEXT("nothing"),
                            TargetHit.GetComponent() ? *TargetHit.GetComponent()->GetName() : TEXT(""),
                            TargetHit.ImpactPoint.X / 100, TargetHit.ImpactPoint.Y / 100, TargetHit.ImpactPoint.Z / 100,
                            TargetHit.ImpactNormal.X, TargetHit.ImpactNormal.Y, TargetHit.ImpactNormal.Z, TargetMember,
-                           TargetSlab, TargetBuilding.IsValid() ? *TargetBuilding->GetName() : TEXT("none"), TargetDistance / 100);
+                           TargetBuilding.IsValid() ? *TargetBuilding->GetName() : TEXT("none"), TargetDistance / 100, TargetSlab);
 }
 
 void ADestructCharacter::AltStopped() {
