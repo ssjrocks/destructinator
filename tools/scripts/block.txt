@@ -1,0 +1,44 @@
+# Concrete block of flats (building 4): 12 storeys, six 6 m bays between seven cross walls (walls 0-6), 12 m deep,
+# its front (the cross walls' strip 0, and wall 7, the front wall) to +Y. First the ground storey's front wall and
+# the cross walls' front ends (1.5 m of their 12) are cut: the block stands on the rest. Then four blocks of C4 on
+# a cross wall (wall 3's strip 1, a 3 m piece of 180 mm wall) cut it through: it still stands. Then a felling notch:
+# the front wall and the cross walls' first three strips (to 7.5 m back from the front) on the three lowest
+# storeys. The block leans over toward the front and comes down that way, all of it, not just the part over the
+# cut. "spread 4 80" logs where its mass is, off its centre; "bench 8 block_fall" times its frames as it falls
+# (the script goes on when it ends), the last the rubble's at rest (settling debris still wakes what is left of
+# the frame now and then: 6-7 ms a 30 fps frame while it is awake).
+wait 1
+spread 4 80
+debrisinfo
+cutrange 4 7 7 0 5 0 0
+cutrange 4 0 6 0 0 0 0
+wait 3
+waitrest 60
+spread 4 80
+debrisinfo
+cam 61.5 93 1.0 0 180
+aim 4 3 1 0
+target
+tool 7
+use 0.1
+use 0.1
+use 0.1
+use 0.1
+cam 112 100 17 -4 180
+wait 0.5
+alt
+wait 3
+waitrest 60
+debrisinfo
+cutrange 4 7 7 0 5 1 2
+cutrange 4 0 6 0 2 0 2
+bench 8 block_fall
+spread 4 80
+debrisinfo
+waitrest 300
+spread 4 80
+debrisinfo
+debrisfar 4 50 5
+bench 5 block_rubble
+wait 6
+quit

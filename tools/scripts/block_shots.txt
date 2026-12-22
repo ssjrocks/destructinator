@@ -1,0 +1,26 @@
+# Pictures of the block of flats (building 4) felled by a notch in its front: from its east end (side on, its
+# front to the left) a picture a second as it goes, then from in front and to the east once it lies at rest.
+wait 2
+cam 112 100 17 -4 180
+wait 1
+shot block_side_0
+cam 100 140 24 -14 -129
+wait 1
+shot block_front_0
+cam 112 100 17 -4 180
+wait 1
+cutrange 4 7 7 0 5 0 2
+cutrange 4 0 6 0 2 0 2
+shot block_side_1
+shot block_side_2
+shot block_side_3
+shot block_side_4
+shot block_side_5
+shot block_side_6
+shot block_side_7
+waitrest 120
+shot block_side_8
+cam 100 140 24 -14 -129
+wait 1
+shot block_front_8
+quit

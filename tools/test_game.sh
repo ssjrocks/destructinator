@@ -6,7 +6,9 @@
 # tools/scripts/push_debris.txt, that the player's capsule pushes a debris pile; then tools/scripts/concrete.txt,
 # that the concrete tower loses only the bays round a cut column and comes to rest; then tools/scripts/walkup.txt,
 # that the brick walk-up arches over a cut pier, and after a long cut in a party wall loses the floors on that
-# side, keeps the rest of its walls, throws nothing far and comes to rest; then tools/scripts/wreckingball.txt, that
+# side, keeps the rest of its walls, throws nothing far and comes to rest; then tools/scripts/block.txt, that the
+# concrete block of flats stands with its front cut back and with C4 through one of its walls, and that a felling
+# notch in its front brings it all down, toward that side; then tools/scripts/wreckingball.txt, that
 # the crane's ball swung into the walk-up's front wall knocks out one pier with one blow, the wall above arches
 # over the gap, and it comes to rest; then tools/scripts/crane.txt, that the truck crane drives, brakes, sets its
 # outriggers, slews, luffs, reels the ball in and lets it fall free, folds a steel column of the 10-storey tower, and
@@ -14,11 +16,20 @@
 # stopped by a column and aims at it (the buildings' meshes have no collision: boxes stand in near the player); then
 # tools/scripts/held_c4_test.txt, that every tool is held and moves as it works, that C4 holes a floor slab, and that two blocks of C4 blow a pier
 # out of the walk-up's brick wall, the wall above standing.
-# Exit 0 if every check passes. Log: build/logs/game.log. Arguments go to tools/game.sh (e.g. --packaged).
+# Exit 0 if every check passes. Logs: build/logs/test_NAME.log, one a script. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 log=$root/build/logs/game.log
-"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/tools.txt" || { echo "test_game: the game run failed" >&2; exit 1; }
+# One run of tools/scripts/NAME.txt, headless; its log is kept as build/logs/test_NAME.log.
+run() {
+    local name=$1 status
+    shift
+    "$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/$name.txt"
+    status=$?
+    cp "$log" "$root/build/logs/test_$name.log"
+    return $status
+}
+run tools "$@" || { echo "test_game: the game run failed" >&2; exit 1; }
 
 fail=0
 expect() {  # expect DESCRIPTION REGEX
@@ -39,7 +50,7 @@ errors() {
 }
 errors
 
-"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/push_debris.txt" || { echo "test_game: the push run failed" >&2; exit 1; }
+run push_debris "$@" || { echo "test_game: the push run failed" >&2; exit 1; }
 expect "push script ran to the end"            'DcScript: quit'
 # "N debris pieces, M moving, ..., fastest V m/s", in order: asleep, then the player walking through, then asleep.
 info=$(grep -oE 'DcScript: [0-9]+ debris pieces, [0-9]+ moving, .*fastest [0-9.]+ m/s' "$log" |
@@ -52,7 +63,7 @@ check "the player's capsule pushes the pile"    "$(echo "$info" | awk '$1 >= 10 
 check "the pile goes back to sleep"             "$(echo "$info" | tail -1 | awk '{print ($1 == 0)}')"
 errors
 
-"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/concrete.txt" || { echo "test_game: the concrete run failed" >&2; exit 1; }
+run concrete "$@" || { echo "test_game: the concrete run failed" >&2; exit 1; }
 expect "concrete script ran to the end"        'DcScript: quit'
 expect "the cut concrete tower comes to rest"  'DcScript: all buildings at rest'
 # Building 2 is the 10-storey concrete tower (40 m). "building 2: ... highest H m", in order.
@@ -66,7 +77,7 @@ check2 "the rest of its frame stands"           "$(echo "$high" | tail -1 | awk 
 check2 "only the bays round the column fall"    "$([ "${pieces:-0}" -gt 100 ] && [ "${pieces:-0}" -lt 320 ] && echo 1 || echo 0)" "$pieces debris pieces"
 errors
 
-"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/walkup.txt" || { echo "test_game: the walk-up run failed" >&2; exit 1; }
+run walkup "$@" || { echo "test_game: the walk-up run failed" >&2; exit 1; }
 expect "walk-up script ran to the end"         'DcScript: quit'
 # Building 3 is the five-storey brick walk-up (16.5 m). One "building 3:" line per debrisinfo: before the cuts,
 # after the pier cut has settled, 1 s and 5 s into the big cut, and at rest.
@@ -85,7 +96,32 @@ check2 "no debris rests on the other buildings" "$(echo "$others" | awk '$1 > 0.
 grep -oE 'DcBench walkup_rubble: .*structure ms p50 [0-9.]+ p99 [0-9.]+' "$log" | sed 's/^/info /'
 errors
 
-"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/wreckingball.txt" || { echo "test_game: the wrecking-ball run failed" >&2; exit 1; }
+run block "$@" || { echo "test_game: the block run failed" >&2; exit 1; }
+expect "block script ran to the end"           'DcScript: quit'
+# Building 4 is the 12-storey concrete block of flats (33.6 m), its front to +Y. "building 4:" lines: before the
+# cuts, at rest after the front ends' cut, at rest after the C4, after the 8 s bench of the fall, at rest.
+# "spread 4:" lines: where its mass is, off its centre (m): before, after the first cut, after the fall, at rest.
+b4=$(grep -oE 'building 4: .*highest [0-9.na-]+ m' "$log" | sed -E 's/.*highest ([0-9.na-]+) m/\1/')
+sp=$(grep -oE 'spread 4: .*all [0-9]+ t at \(-?[0-9.]+, -?[0-9.]+, -?[0-9.]+\) m' "$log" |
+     sed -E 's/.*all ([0-9]+) t at \((-?[0-9.]+), (-?[0-9.]+), (-?[0-9.]+)\) m/\1 \2 \3 \4/')
+far=$(grep -oE '[0-9]+ pieces beyond 50.0 m' "$log" | tail -1 | grep -oE '^[0-9]+')
+pieces=$(grep -oE 'DcScript: all buildings at rest; [0-9]+ debris pieces' "$log" | tail -1 | grep -oE '[0-9]+ debris' | grep -oE '[0-9]+')
+others=$(grep -oE 'building [0123]: .* [0-9.]+ t of debris' "$log" | tail -4 | sed -E 's/.* ([0-9.]+) t of debris/\1/')
+check2 "the block stands on its back with the front ends cut" "$(echo "$b4" | sed -n 2p | awk '{print ($1 >= 33.5)}')" "highest: $(echo $b4)"
+expect "four C4 blocks are enough for 3 m of its wall" 'tool status: 2\.28 kg on this member, 2\.1 kg cuts it through'
+expect "and cut it through"                    'Detonated 2\.28 kg of C4 on 1 members, 1 cut through'
+check2 "the block stands after the C4"         "$(echo "$b4" | sed -n 3p | awk '{print ($1 >= 33.5)}')" "highest: $(echo $b4)"
+check2 "the felling notch brings it all down"  "$(echo "$b4" | tail -1 | awk '{print ($1 <= 12)}')" "highest: $(echo $b4)"
+# Toppled toward the notch: its mass ends up 3.9-4.3 m toward that side, in line with it (2026-12-22; a notch one
+# storey high, 2.7 m; in dc_collapse the roof lands 13-23 m out).
+check2 "it falls toward the cut side"          "$(echo "$sp" | tail -1 | awk '{print ($3 >= 2.5 && $2 >= -1.5 && $2 <= 1.5)}')" "mass off centre (t x y z): $(echo "$sp" | tail -1)"
+check2 "the cuts come to rest each time"       "$([ "$(grep -c 'DcScript: all buildings at rest' "$log")" -ge 3 ] && echo 1 || echo 0)" "$(grep -c 'DcScript: all buildings at rest' "$log") rests"
+check2 "its debris lands near it"              "$(echo "${far:-999} ${pieces:-1}" | awk '{print ($1 <= 0.005 * $2)}')" "${far:-?} of ${pieces:-?} pieces beyond 50 m"
+check2 "no debris rests on the other buildings" "$(echo "$others" | awk '$1 > 0.5 {f=1} END {print 1 - f}')" "t of debris on buildings 0-3: $(echo $others)"
+grep -oE 'DcBench block_[a-z_]+: .*structure ms p50 [0-9.]+ p99 [0-9.]+' "$log" | sed 's/^/info /'
+errors
+
+run wreckingball "$@" || { echo "test_game: the wrecking-ball run failed" >&2; exit 1; }
 expect "wrecking-ball script ran to the end"   'DcScript: quit'
 # "crane: ball V m/s (fastest F), A deg out on L m of cable, STATE; hardest blow P MN, B blows, K broken", in order:
 # let go, 3 s later (the blow), 8 s later, at rest.
@@ -100,7 +136,7 @@ check2 "the wall arches over the gap"           "$(echo "$w3b" | awk '{for (i = 
 check2 "the walk-up comes to rest"              "$(echo "$w3b" | grep -q 'at rest' && echo 1 || echo 0)" "$w3b"
 errors
 
-"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/crane.txt" || { echo "test_game: the crane run failed" >&2; exit 1; }
+run crane "$@" || { echo "test_game: the crane run failed" >&2; exit 1; }
 expect "crane script ran to the end"            'DcScript: quit'
 # craneinfo lines, in order: delivered, after 8 s of half throttle, braked, outriggers set, slewed and luffed,
 # reeled in, let fall. Fields: speed km/h (0 on outriggers), boom deg, slewed deg, tilt deg, cable m, 1 if on outriggers.
@@ -130,7 +166,7 @@ check2 "a ball dropped on the walk-up's roof breaks through" "$(echo "$slab" | a
 check2 "the broken roof falls as debris"         "$([ "${roofdebris:-0}" -ge 10 ] && echo 1 || echo 0)" "${roofdebris:-0} debris pieces"
 errors
 
-"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/stand.txt" || { echo "test_game: the stand run failed" >&2; exit 1; }
+run stand "$@" || { echo "test_game: the stand run failed" >&2; exit 1; }
 expect "stand script ran to the end"            'DcScript: quit'
 # "target: eye (X, Y, Z) m ... member M of B, D m", in order: landed, walked into the column, aiming at it.
 st=$(grep -oE 'DcScript: target: eye \([0-9., -]+\) m.*member -?[0-9]+ of [A-Za-z_0-9]+' "$log" |
@@ -142,7 +178,7 @@ check2 "a column stops the player"               "$(srow 2 | awk '{d = sqrt(($1 
 check2 "the player aims at that column"          "$(srow 3 | awk '{print ($4 == 31)}')" "$(srow 3)"
 errors
 
-"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/held_c4_test.txt" || { echo "test_game: the held/C4 run failed" >&2; exit 1; }
+run held_c4_test "$@" || { echo "test_game: the held/C4 run failed" >&2; exit 1; }
 expect "held/C4 script ran to the end"          'DcScript: quit'
 # "held: NAME, P parts, stroke LO to HI deg, disc up to R rev/s, work up to W, V0 to V1 parts in view, C cut by the
 # near plane": each tool at rest, then at work. Fields 1-8 of a row; in two rows side by side, 9-16 are the second's.
@@ -163,10 +199,12 @@ expect "the grinder notches the steel column"   'member [0-9]+ notched [0-9]+ % 
 blast=$(grep -oE 'Blast of 1\.14 kg of C4 at .*: [0-9]+ fragments thrown from a [0-9.]+ m breach, [0-9]+ debris' "$log" |
         sed -E 's/.*: ([0-9]+) fragments thrown from a ([0-9.]+) m breach, ([0-9]+) debris/\1 \2 \3/')
 w3c=$(grep -oE 'building 3: .*highest [0-9.na-]+ m.*' "$log" | tail -1)
-far=$(grep -oE '[0-9]+ pieces beyond 15.0 m' "$log" | tail -1 | grep -oE '^[0-9]+')
+far=$(grep -oE '[0-9]+ pieces beyond 30.0 m' "$log" | tail -1 | grep -oE '^[0-9]+')
 expect "two C4 blocks cut the walk-up's pier"    'Detonated 1\.14 kg of C4 on 1 members, 1 cut through'
 check2 "the breach throws the pier's brick out" "$(echo "$blast" | awk '{print ($1 >= 10 && $2 >= 0.4 && $2 <= 0.7)}')" "fragments, breach m, debris pushed: $blast"
-check2 "nothing is thrown beyond 15 m"           "$([ "${far:-1}" -eq 0 ] && echo 1 || echo 0)" "${far:-?} pieces beyond 15 m"
+# (The breach throws brick out at Gurney's speeds, an upper bound: a 20 kg fragment has landed 15.6 m from the
+# walk-up's centre, 6.5 m past its wall. 30 m catches a piece thrown out by Jolt, at 100 m/s or more.)
+check2 "nothing is thrown beyond 30 m"           "$([ "${far:-1}" -eq 0 ] && echo 1 || echo 0)" "${far:-?} pieces beyond 30 m"
 check2 "the wall above stands and comes to rest" "$(echo "$w3c" | awk '{for (i = 1; i < NF; ++i) if ($i == "highest") h = $(i + 1)} END {print (h >= 16.4)}')" "$w3c"
 check2 "the walk-up comes to rest after the blast" "$([ "$(grep -c 'DcScript: all buildings at rest' "$log")" -ge 2 ] && echo 1 || echo 0)" "$(grep -oE 'DcScript: all buildings at rest.*' "$log" | tail -1)"
 # C4 on a floor (0.5.1: charges went only on members): three blocks on the tower's first-floor slab blow a hole

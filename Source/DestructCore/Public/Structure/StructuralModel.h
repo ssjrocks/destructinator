@@ -59,6 +59,9 @@ struct Section {
     // thickness for I and box sections.
     SectionShape shape = SectionShape::Rectangle;
     double depth = 0, width = 0, web = 0, flange = 0;
+    // The outline's centre off the member's line, along local y (m): the end piece of a wall, whose line is at the
+    // wall's end and whose outline is the wall from there in.
+    double offset = 0;
     // Stiffness properties.
     double A = 0;   // m^2
     double Iy = 0;  // m^4, bending deflecting along local z
@@ -124,6 +127,12 @@ DC_API Section makeSteelBox(const Material& steel, double b, double t);
 // rho = As / Ag split equally between the four faces, cover to the bar centres. Bending stiffness is the
 // gross section's times `cracked` (ACI 318-19 6.6.3.1.1: 0.7 for columns, 0.35 for beams).
 DC_API Section makeConcreteRect(const Material& concrete, double b, double h, double rho, double cover,
+                                double cracked = 0.7);
+// A piece of reinforced concrete wall, thickness t along local z and length l along local y (in the wall's plane),
+// bars rho both ways: makeConcreteRect's section with the wall's own in-plane shear strength, ACI 318-19 11.5.4.3,
+// Acv (0.17 sqrt(f'c) + rho fy), at most 0.66 sqrt(f'c) Acv (11.5.4.4): the bars spread through it carry shear
+// across every crack, where a beam has only its stirrups. Its shear deformation counts (shear areas 5/6 of it).
+DC_API Section makeConcreteWall(const Material& concrete, double t, double l, double rho, double cover,
                                 double cracked = 0.7);
 // Unreinforced masonry rectangle: length d along local y (along the wall), thickness t along local z.
 // `horizontal` for a band or spandrel spanning between piers (its bending tension runs along the bed joints,

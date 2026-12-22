@@ -175,6 +175,16 @@ Section makeConcreteRect(const Material& c, double b, double h, double rho, doub
     return s;
 }
 
+Section makeConcreteWall(const Material& c, double t, double l, double rho, double cover, double cracked) {
+    Section s = makeConcreteRect(c, t, l, rho, cover, cracked);
+    const double root = std::sqrt(c.fc / 1e6) * 1e6, Acv = t * l;
+    s.Vcy = 0.17 * root * Acv;
+    s.Vy = std::min((0.17 * root + rho * c.fy) * Acv, 0.66 * root * Acv);
+    // A wall's pieces are deep for their length: they deflect in shear as much as in bending.
+    s.Asy = s.Asz = 5.0 / 6.0 * Acv;
+    return s;
+}
+
 Section makeMasonryRect(const Material& mat, double d, double t, bool horizontal, double massPerLength) {
     Section s;
     s.A = d * t;

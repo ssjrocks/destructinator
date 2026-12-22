@@ -1,0 +1,14 @@
+# Frame-time benchmark of the block of flats (building 4) felled by a notch in its front (run uncapped:
+# tools/game.sh --fps 0 --no-present), seen from its east end: 8 s from the cut, then 8 s of its rubble settling.
+waitshaders 600
+cam 112 100 17 -4 180
+wait 4
+exec csvprofile start
+wait 0.5
+cutrange 4 7 7 0 5 0 2
+cutrange 4 0 6 0 2 0 2
+bench 8 block_fall
+bench 8 block_settling
+exec csvprofile stop
+wait 2
+quit

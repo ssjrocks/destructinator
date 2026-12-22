@@ -1539,6 +1539,23 @@ std::string DebrisWorld::describeFar(double x, double y, double radius, int n) c
     return out;
 }
 
+std::size_t DebrisWorld::massNear(double x, double y, double radius, double& kg, Eigen::Vector3d& centre) const {
+    const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();
+    std::size_t count = 0;
+    kg = 0;
+    centre.setZero();
+    for (std::uint32_t s = 0; s < m->piece.size(); ++s) {
+        if (m->piece[s].IsInvalid()) continue;
+        const JPH::RVec3 c = nl.GetCenterOfMassPosition(m->piece[s]);
+        if (std::hypot(double(c.GetX()) - x, double(c.GetY()) - y) > radius) continue;
+        ++count;
+        kg += m->mass[s];
+        centre += m->mass[s] * Eigen::Vector3d(double(c.GetX()), double(c.GetY()), double(c.GetZ()));
+    }
+    if (kg > 0) centre /= kg;
+    return count;
+}
+
 std::string DebrisWorld::describeSolid(std::uint32_t id) const {
     if (id >= m->solid.size() || m->solid[id].body.IsInvalid()) return "no such solid\n";
     const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();

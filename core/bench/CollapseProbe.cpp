@@ -24,6 +24,7 @@
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
+#include "Structure/BlockDesigner.h"
 #include "Structure/WalkupDesigner.h"
 
 #include <algorithm>
@@ -47,7 +48,8 @@ double mass(const Model& m) {
 int main(int argc, char** argv) {
     const double seconds = argc > 1 ? std::atof(argv[1]) : 20.0;
     const int ci = argc > 2 ? std::atoi(argv[2]) : 2, cj = argc > 3 ? std::atoi(argv[3]) : 2;
-    bool concrete = false, walkup = false, nocut = false, core = false;
+    bool concrete = false, walkup = false, nocut = false, core = false, block = false, floorsSet = false, baysSet = false;
+    int cutStoreys = 1;  // block: how many storeys cuty= cuts, from the ground
     double cutY = -1, coreRho = 0, coreWall = 0;
     double under = 1.0;
     int width = 1, floors = 10, bays = 4, rows = 0, wedge = 0, bracing = 0;
@@ -57,6 +59,10 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[a], "walkup") == 0) walkup = true;
         if (std::strcmp(argv[a], "nocut") == 0) nocut = true;
         if (std::strcmp(argv[a], "core") == 0) core = true;
+        if (std::strcmp(argv[a], "block") == 0) block = true;
+        if (std::strncmp(argv[a], "storeys=", 8) == 0) cutStoreys = std::atoi(argv[a] + 8);
+        if (std::strncmp(argv[a], "floors=", 7) == 0) floorsSet = true;
+        if (std::strncmp(argv[a], "bays=", 5) == 0) baysSet = true;
         if (std::strncmp(argv[a], "cuty=", 5) == 0) cutY = std::atof(argv[a] + 5);
         if (std::strncmp(argv[a], "corerho=", 8) == 0) coreRho = std::atof(argv[a] + 8);
         if (std::strncmp(argv[a], "corewall=", 9) == 0) coreWall = std::atof(argv[a] + 9);
@@ -85,6 +91,35 @@ int main(int argc, char** argv) {
                     w.thickness[0] / 0.0254, w.thickness.back() / 0.0254, w.joistWidth / 0.0254, w.joistDepth / 0.0254,
                     w.model.members.size(), mass(w.model) / 1e3);
         model = std::move(w.model);
+    } else if (block) {
+        BlockSpec bs;
+        if (floorsSet) bs.floors = floors;
+        if (baysSet) bs.bays = bays;
+        Block b = designBlock(bs);
+        std::printf("block: %d storeys, %.0f x %.0f m, cross walls %.0f mm (%.0f %% of their design strength), %zu nodes, %zu "
+                    "members, %.0f t\n",
+                    b.spec.floors, b.spec.bays * b.spec.bay, b.spec.depth, 1e3 * b.thickness[0], 100 * b.wallUse,
+                    b.model.nodes.size(), b.model.members.size(), mass(b.model) / 1e3);
+        if (cutY >= 0) {
+            for (int st = 0; st < cutStoreys; ++st)
+                for (int w = 0; w < b.wallsPerStorey(); ++w)
+                    for (int k = 0; k < b.wallCount(w); ++k) {
+                        const std::uint32_t mi = b.wall(w, k, st);
+                        if (mi != Block::kNone && b.model.nodes[b.model.members[mi].n0].pos.y() < cutY) cut.push_back(mi);
+                    }
+        } else if (b.wall(ci, cj, 0) != Block::kNone) {
+            cut.push_back(b.wall(ci, cj, 0));
+        }
+        // Roof rows front to back: the cross walls' strip lines (the first and last on the front and back walls).
+        const double roof = b.spec.floors * b.spec.storeyHeight, s = b.spec.depth / (b.strips - 1);
+        roofRows.resize(static_cast<std::size_t>(b.strips));
+        for (std::uint32_t nd = 0; nd < b.model.nodes.size(); ++nd) {
+            const Eigen::Vector3d p = b.model.nodes[nd].pos;
+            const double w = p.x() / b.spec.bay;
+            if (std::abs(p.z() - roof) > 1e-6 || std::abs(w - std::round(w)) > 1e-6) continue;
+            roofRows[static_cast<std::size_t>(std::lround(p.y() / s))].push_back(nd);
+        }
+        model = std::move(b.model);
     } else {
         TowerSpec spec = concrete ? concreteTowerSpec() : TowerSpec{};
         spec.baysX = spec.baysY = bays;
@@ -173,6 +208,7 @@ int main(int argc, char** argv) {
     if (std::getenv("DC_NOCONTACT")) ds.contact = false;  // diagnostics: is contact behind a fault?
     // As in the game: loose members leave the frame (there they go on as Jolt debris). DC_KEEPLOOSE keeps them.
     ds.detachLoosePieces = std::getenv("DC_KEEPLOOSE") == nullptr;
+    if (const char* pf = std::getenv("DC_PARALLEL_FROM")) ds.parallelFrom = std::size_t(std::atol(pf));  // threads
     DynamicFrame f(model, ds);
     if (st.ok) f.startFromStatic(st);
     std::printf("  %zu nodes, %zu members; stable step %.3f ms\n", f.nodeCount(), f.memberCount(), 1e3 * f.stableStep());
@@ -298,6 +334,26 @@ int main(int argc, char** argv) {
         }
         // DC_GROUND: the ground storey's columns by row line every 0.1 s for the first 3 s: their summed axial
         // force (MN, + tension) and the highest utilisation among them.
+        if (const char* bandAt = std::getenv("DC_ACROSS"); bandAt && k % 6 == 0 && k * frame <= 2.0 + 1e-9) {
+            // DC_ACROSS=x,y: the members of the wall line x that cross y (a tear line), floor by floor.
+            double bx = 0, by = 0;
+            std::sscanf(bandAt, "%lf,%lf", &bx, &by);
+            std::printf("  %.2f s across y %.1f at x %.1f:", k * frame, by, bx);
+            for (std::uint32_t mi = 0; mi < f.memberCount(); ++mi) {
+                const auto& p0 = model.nodes[model.members[mi].n0].pos;
+                const auto& p1 = model.nodes[model.members[mi].n1].pos;
+                if (std::abs(p0.x() - bx) > 1e-3 || std::abs(p1.x() - bx) > 1e-3) continue;
+                if ((p0.y() - by) * (p1.y() - by) >= 0) continue;
+                const DynamicMemberState& ms = f.member(mi);
+                if (ms.failed) {
+                    std::printf("  z%.0f gone", p0.z());
+                    continue;
+                }
+                std::printf("  z%.0f N%.0f M%.0f/%.0f h%.3f/%.3f", p0.z(), ms.axial / 1e3, ms.mz[0] / 1e3, ms.mz[1] / 1e3,
+                            std::hypot(ms.hinge[0].y, ms.hinge[0].z), std::hypot(ms.hinge[1].y, ms.hinge[1].z));
+            }
+            std::printf("\n");
+        }
         if (std::getenv("DC_GROUND") && k % 6 == 0 && k * frame <= 3.0 + 1e-9) {
             double sum[16] = {}, worst[16] = {};
             for (std::uint32_t mi = 0; mi < f.memberCount(); ++mi) {

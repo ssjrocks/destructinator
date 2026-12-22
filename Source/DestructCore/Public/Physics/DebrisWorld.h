@@ -183,6 +183,9 @@ public:
     // Pieces whose centre lies further than radius (m) across the ground from (x, y): how many, their mass,
     // and up to n of the furthest (diagnostics).
     std::string describeFar(double x, double y, double radius, int n) const;
+    // The pieces whose centre lies within radius (m) across the ground from (x, y): how many, their mass (kg) and
+    // its centre (diagnostics: where a building's rubble went).
+    std::size_t massNear(double x, double y, double radius, double& kg, Eigen::Vector3d& centre) const;
 
 private:
     friend struct JoltAccess;

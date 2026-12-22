@@ -225,6 +225,21 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         const int32 M = Bs[BI]->Column(FCString::Atoi(*A[2]), FCString::Atoi(*A[3]), FCString::Atoi(*A[4]));
         if (M == INDEX_NONE) return false;
         Bs[BI]->SetMemberRemaining(M, 0.0);
+    } else if (Cmd == TEXT("cutrange") && A.Num() == 8) {
+        // cutrange B I0 I1 J0 J1 S0 S1: cut every member Column(I, J, S) finds, I0 <= I <= I1 and so on.
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        const int32 BI = FCString::Atoi(*A[1]);
+        if (!Bs.IsValidIndex(BI)) return false;
+        int32 Cut = 0;
+        for (int32 S = FCString::Atoi(*A[6]); S <= FCString::Atoi(*A[7]); ++S)
+            for (int32 I = FCString::Atoi(*A[2]); I <= FCString::Atoi(*A[3]); ++I)
+                for (int32 J = FCString::Atoi(*A[4]); J <= FCString::Atoi(*A[5]); ++J)
+                    if (const int32 M = Bs[BI]->Column(I, J, S); M != INDEX_NONE) {
+                        Bs[BI]->SetMemberRemaining(M, 0.0);
+                        ++Cut;
+                    }
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: cut %d members"), Cut);
+        if (Cut == 0) return false;
     } else if (Cmd == TEXT("aim") && A.Num() == 5 && Player) {
         const TArray<ADestructBuilding*> Bs = Buildings();
         const int32 BI = FCString::Atoi(*A[1]);
@@ -364,6 +379,25 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
             D->DescribeFar(Bs[I]->GetActorLocation(), F(2), FMath::Max(0, FCString::Atoi(*A[3]))).ParseIntoArrayLines(Lines);
             for (const FString& L : Lines) UE_LOG(LogDestructScript, Log, TEXT("DcScript:   %s"), *L);
         }
+    } else if (Cmd == TEXT("spread") && A.Num() == 3) {
+        // spread B R: where building B's mass is, off its centre (m, world axes): the frame's, the debris pieces'
+        // within R m across the ground of it, and both together.
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        const int32 I = FCString::Atoi(*A[1]);
+        if (!Bs.IsValidIndex(I)) return false;
+        const FVector O = Bs[I]->GetActorLocation();
+        FVector FC, DC = O;
+        const double FKg = Bs[I]->FrameMassCentre(FC);
+        double DKg = 0;
+        int32 Pieces = 0;
+        if (const ADestructDebris* D = ADestructDebris::Get(GetWorld())) Pieces = D->MassNear(O, F(2), DKg, DC);
+        const double All = FMath::Max(FKg + DKg, 1e-9);
+        const FVector C = ((FC - O) * FKg + (DC - O) * DKg) / All / 100.0;
+        const FVector FO = (FC - O) / 100.0, DO = (DC - O) / 100.0;
+        UE_LOG(LogDestructScript, Log,
+               TEXT("DcScript: spread %d: frame %.0f t at (%.1f, %.1f, %.1f) m; %d debris pieces, %.0f t at (%.1f, %.1f, %.1f) m; "
+                    "all %.0f t at (%.1f, %.1f, %.1f) m"),
+               I, FKg / 1e3, FO.X, FO.Y, FO.Z, Pieces, DKg / 1e3, DO.X, DO.Y, DO.Z, All / 1e3, C.X, C.Y, C.Z);
     } else if (Cmd == TEXT("debrisinfo")) {
         const ADestructDebris* D = ADestructDebris::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), D ? *D->Describe() : TEXT("no debris"));

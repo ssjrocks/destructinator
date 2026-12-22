@@ -101,6 +101,14 @@ struct DynamicSettings {
     // a neighbour pushing, a blow), or a member on it changes. In a pile some node is always creeping, so the
     // frame as a whole doesn't come to rest; this way only what moves costs anything.
     bool nodeSleep = true;
+    // A step's loops run on one thread while fewer nodes than this moved in the last step: handing a few chunks to
+    // the engine's task graph costs more than the work (the walk-up's settling frame took 5.0 ms a 1/30 s frame in
+    // parallel, 3.3 ms on one thread; the 30-storey tower's 1700 nodes 0.37 ms in parallel, 2.5 ms on one).
+    // Counted by nodes moving, not by nodes: a frame's nodes only grow as members break off them, so the block of
+    // flats (611 nodes, 1188 members) ran on one thread until its fall had split enough of them. 12 s of its fall
+    // took 3.5 s that way, 2.7 s like this (4.8 s on one thread); the 10-storey tower's cut 1.66 s, now 0.95 s; the
+    // 30-storey tower, the walk-up and the concrete tower as before (dc_collapse, 2026-12-22).
+    std::size_t parallelFrom = 256;
     // Debris leaving a node goes gradually, over about this long (s). The debris world shares a pile's
     // weight among what it rests on by contact, so a beam end moving away from the pieces on it loses its share at
     // once and gets it back as it springs up into them: in the 30-storey drop a 320 kg beam end under 0.2-10 t of
@@ -457,6 +465,9 @@ private:
         // Masonry, by how it lies in the wall: 1 upright (a pier: its bed joints cross its axis and carry its
         // load), 2 lying (a band: the shear it carries runs along the bed joints of the wall around it).
         std::uint8_t bed = 0;
+        // A reinforced concrete wall (bars both ways through it): past its shear strength it slides on at about that
+        // shear, the bars clamping the crack (shear friction), instead of letting go.
+        bool shearYields = false;
         double phiY = 0, phiZ = 0;                                   // shear deformation (Timoshenko) per plane
         Eigen::Vector3d wDist = Eigen::Vector3d::Zero();  // distributed gravity load, global N/m
         double prevDef[7] = {0, 0, 0, 0, 0, 0, 0};       // deformations last step (for damping)
@@ -497,7 +508,7 @@ private:
     // Returns how many nodes woke (by the forces on them) and fell asleep.
     // Every node's debris to its target at once; false when one of them changed by more than wakes a frame at rest.
     bool takeUpDebris();
-    std::array<long, 10> moveNodes(std::size_t begin, std::size_t end, double dt);
+    std::array<long, 11> moveNodes(std::size_t begin, std::size_t end, double dt);
     void rebuildTopology();
     void updateStability();
     void detachLoosePieces();
@@ -626,12 +637,11 @@ private:
     // The count is held at its highest for springHold s: a contact that comes and goes from step to step (a node
     // just touching) would change the stiffness of the others each time, and a loaded spring whose stiffness
     // changes is out of balance at once: in the 30-storey drop that kept 400 nodes on the ground from sleeping.
-    // A frame this small runs each step's loops on one thread: handing a few chunks of a few hundred nodes to the
-    // engine's task graph costs more than the work, 276 times a 1/30 s frame at the walk-up's step (its settling
-    // frame took 5.0 ms a frame in parallel, 3.3 ms on one thread; the 30-storey tower's 1700 nodes 0.37 ms in
-    // parallel, 2.5 ms on one).
-    static constexpr std::size_t kSmallFrame = 1024;
-    std::size_t grain(std::size_t n, std::size_t g) const { return x_.size() < kSmallFrame ? std::max<std::size_t>(n, 1) : g; }
+    // One thread for a frame with few nodes moving (DynamicSettings::parallelFrom).
+    std::size_t moving_ = std::numeric_limits<std::size_t>::max();  // nodes moved in the last step
+    std::size_t grain(std::size_t n, std::size_t g) const {
+        return moving_ < settings_.parallelFrom ? std::max<std::size_t>(n, 1) : g;
+    }
     std::vector<std::uint16_t> springs_, springCount_;  // held, and as counted this step
     std::vector<float> springsHeldUntil_;
     void holdSpringCounts();

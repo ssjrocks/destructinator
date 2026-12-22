@@ -7,6 +7,8 @@
 //
 // Usage: dc_stepprobe [floors] [bays] [seconds after the cut]
 //        dc_stepprobe walkup   (the brick walk-up's stable step and the nodes that set it, then stops)
+//        dc_stepprobe block    (the same for the concrete apartment block)
+#include "Structure/BlockDesigner.h"
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
@@ -23,14 +25,16 @@
 using namespace dc::structure;
 
 int main(int argc, char** argv) {
-    const bool walkup = argc > 1 && std::strcmp(argv[1], "walkup") == 0;
+    const bool block = argc > 1 && std::strcmp(argv[1], "block") == 0;
+    const bool walkup = block || (argc > 1 && std::strcmp(argv[1], "walkup") == 0);
     TowerSpec spec;
     spec.floors = argc > 1 && !walkup ? std::atoi(argv[1]) : 30;
     spec.baysX = spec.baysY = argc > 2 ? std::atoi(argv[2]) : 6;
     const double after = argc > 3 ? std::atof(argv[3]) : 3.0;
     Tower t = walkup ? Tower{} : designSteelTower(spec);
-    Walkup wk = walkup ? designWalkup(WalkupSpec{}) : Walkup{};
-    const Model& m = walkup ? wk.model : t.model;
+    Walkup wk = walkup && !block ? designWalkup(WalkupSpec{}) : Walkup{};
+    Block bk = block ? designBlock(BlockSpec{}) : Block{};
+    const Model& m = block ? bk.model : walkup ? wk.model : t.model;
     const SolveResult st = solveStatic(m);
     DynamicSettings ds;
     ds.groundZ = 0.0;
@@ -39,13 +43,16 @@ int main(int argc, char** argv) {
     if (const char* v = std::getenv("DC_RESTITUTION")) ds.contactRestitution = std::atof(v);
     DynamicFrame f(m, ds);
     if (st.ok) f.startFromStatic(st);
-    if (walkup)
+    if (block)
+        std::printf("block: %zu nodes, %zu members; stable step %.3f ms\n", f.nodeCount(), f.memberCount(), 1e3 * f.stableStep());
+    else if (walkup)
         std::printf("walk-up: %zu nodes, %zu members; stable step %.3f ms\n", f.nodeCount(), f.memberCount(), 1e3 * f.stableStep());
     else
         std::printf("%d storeys, %d x %d bays: %zu nodes, %zu members; stable step %.3f ms\n", spec.floors, spec.baysX,
                     spec.baysY, f.nodeCount(), f.memberCount(), 1e3 * f.stableStep());
 
-    // Translational stiffness per node, as the solver's Gershgorin bound sums it (shear deformation left out).
+    // Translational stiffness per node, as the solver's Gershgorin bound sums it (with shear deformation, as the
+    // solver has it where the section has shear areas; cracked factors left out).
     const std::size_t nN = f.nodeCount();
     std::vector<double> kt(nN, 0.0);
     std::vector<std::vector<std::pair<double, std::uint32_t>>> by(nN);
@@ -54,7 +61,9 @@ int main(int argc, char** argv) {
         const Section& s = m.sections[mem.section];
         const Material& mat = m.materials[mem.material];
         const double L = (m.nodes[mem.n1].pos - m.nodes[mem.n0].pos).norm();
-        const double k = 2.0 * mat.E * s.A / L + 24.0 * mat.E * std::max(s.Iy, s.Iz) / (L * L * L);
+        const double phiZ = s.Asy > 0 ? 12 * mat.E * s.Iz / (mat.G * s.Asy * L * L) : 0.0;
+        const double phiY = s.Asz > 0 ? 12 * mat.E * s.Iy / (mat.G * s.Asz * L * L) : 0.0;
+        const double k = 2.0 * mat.E * s.A / L + 24.0 * mat.E * std::max(s.Iy / (1 + phiY), s.Iz / (1 + phiZ)) / (L * L * L);
         for (const std::uint32_t n : {mem.n0, mem.n1}) {
             kt[n] += k;
             by[n].push_back({k, i});

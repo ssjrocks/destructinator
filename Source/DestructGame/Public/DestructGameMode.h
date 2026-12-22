@@ -11,7 +11,10 @@
 //   waitrest S            wait until every building is at rest, at most S seconds
 //   waitshaders S         wait until shader compiling is done, at most S seconds
 //   shot NAME             screenshot to Saved/Screenshots/NAME.png (with the HUD)
-//   cut B I J S           cut column (I, J) of storey S of building B (buildings sorted by name)
+//   cut B I J S           cut column (I, J) of storey S of building B (buildings sorted by name; a walk-up's or a
+//                         block of flats' wall I, piece J)
+//   cutrange B I0 I1 J0 J1 S0 S1   cut what cut finds for every I, J, S in those ranges (inclusive)
+//   spread B R            log where building B's mass is off its centre: its frame's, its debris within R m, both
 //   tool N / inspect 0|1 / slomo X
 //   aim B I J S           turn the camera to the middle of that column
 //   use S                 hold the tool on what the crosshair is on for S seconds (C4: place a charge; wrecking

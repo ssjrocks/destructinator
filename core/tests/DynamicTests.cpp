@@ -3,6 +3,7 @@
 // Dynamic corotational frame against textbook results.
 #include "TestHarness.h"
 
+#include "Structure/BlockDesigner.h"
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
@@ -1596,4 +1597,58 @@ TEST(a_concrete_core_stands_and_its_slabs_rest_on_its_walls) {
     f.breakMember(left);
     f.advance(0.01);
     CHECK(!f.panelActive(inside));
+}
+
+TEST(a_block_of_flats_stands_and_a_felling_notch_tips_all_of_it) {
+    // The 12-storey concrete cross-wall block. Standing, it is at rest on its walls with every slab up. A cut through
+    // the ground storey's front wall and the cross walls' front ends leaves it standing on the rest. A felling notch
+    // (the front wall and the cross walls' front 7.5 m of their 12, three storeys high) tips the whole block toward the
+    // front: its back wall's roof moves forward with the front's, held to it by the cross walls, instead of the part
+    // over the notch dropping away from the rest as a frame's bays do.
+    const Block b = designBlock(BlockSpec{});
+    CHECK(b.strips == 5 && b.piers == 6 && b.wallsPerStorey() == 9);
+    CHECK(b.thickness.front() >= 0.18 - 1e-9 && b.wallUse < 0.5);
+    CHECK(b.wall(0, 0, 0) != Block::kNone && b.wall(7, 5, 11) != Block::kNone && b.wall(7, 6, 0) == Block::kNone);
+    CHECK(b.facade.size() == b.model.members.size() && b.facade[b.wall(7, 0, 0)] && !b.facade[b.wall(3, 0, 0)]);
+    const SolveResult st = solveStatic(b.model);
+    CHECK(st.ok);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    ds.detachLoosePieces = true;
+    auto roofLean = [&](const DynamicFrame& f, double y) {  // the cross walls' roof nodes on line y: mean move along y
+        double sum = 0;
+        int n = 0;
+        for (std::uint32_t k = 0; k < b.model.nodes.size(); ++k) {
+            const Vector3d p = b.model.nodes[k].pos;
+            if (std::abs(p.z() - 33.6) > 1e-6 || std::abs(p.y() - y) > 1e-6 || f.nodeMass(k) <= 0) continue;
+            if (std::abs(p.x() / 6.0 - std::round(p.x() / 6.0)) > 1e-6) continue;
+            sum += f.position(k).y() - p.y();
+            ++n;
+        }
+        return n ? sum / n : 0.0;
+    };
+    {
+        DynamicFrame f(b.model, ds);
+        f.startFromStatic(st);
+        for (int w = 0; w <= 6; ++w) f.breakMember(b.wall(w, 0, 0));
+        for (int k = 0; k < 6; ++k) f.breakMember(b.wall(7, k, 0));
+        f.advance(2.0);
+        double fastest = 0;
+        for (std::uint32_t n = 0; n < f.nodeCount(); ++n) fastest = std::max(fastest, f.velocity(n).norm());
+        std::printf("    front ends cut: fastest node %.4f m/s, back roof moved %.3f m\n", fastest, roofLean(f, 12.0));
+        CHECK(fastest < 0.05);
+        CHECK(std::abs(roofLean(f, 12.0)) < 0.05);
+    }
+    DynamicFrame f(b.model, ds);
+    f.startFromStatic(st);
+    for (int s = 0; s < 3; ++s) {
+        for (int w = 0; w <= 6; ++w)
+            for (int k = 0; k <= 2; ++k) f.breakMember(b.wall(w, k, s));
+        for (int k = 0; k < 6; ++k) f.breakMember(b.wall(7, k, s));
+    }
+    f.advance(3.0);
+    const double front = roofLean(f, 0.0), back = roofLean(f, 12.0);
+    std::printf("    notch: after 3 s the roof's front line moved %.2f m, its back %.2f m (toward the front: negative)\n", front, back);
+    CHECK(back < -3.0);                 // the back leans over too
+    CHECK(std::abs(front - back) < 2.0);  // with the front: one piece
 }

@@ -643,7 +643,7 @@ void ADestructCharacter::PlaceCharge() {
     }
     Charges.Add({B, TargetMember, INDEX_NONE, Mesh});
     const double Need = C4ToCut(B->MemberMaterial(TargetMember), B->MemberArea(TargetMember), B->MemberDepth(TargetMember),
-                                B->MemberWidth(TargetMember));
+                                B->MemberWidth(TargetMember), B->MemberIsWall(TargetMember));
     double OnThis = 0;
     for (const FCharge& Ch : Charges)
         if (Ch.Building == TargetBuilding && Ch.Member == TargetMember) OnThis += kC4BlockKg;
@@ -698,7 +698,7 @@ void ADestructCharacter::Detonate() {
             if (B->IsMemberGone(M)) continue;
             ++Members;
             const EDestructMaterial Mat = B->MemberMaterial(M);
-            const double Need = C4ToCut(Mat, B->MemberArea(M), B->MemberDepth(M), B->MemberWidth(M));
+            const double Need = C4ToCut(Mat, B->MemberArea(M), B->MemberDepth(M), B->MemberWidth(M), B->MemberIsWall(M));
             const double Left = B->MemberRemaining(M) - Kg / Need;
             B->SetMemberRemaining(M, Left);
             if (Left <= 0) ++Cut;
@@ -722,7 +722,8 @@ void ADestructCharacter::Detonate() {
                 if (G.OnMember.Contains({BreachB, M}) || BreachB->IsMemberGone(M) ||
                     (Mat != EDestructMaterial::Masonry && Mat != EDestructMaterial::Concrete))
                     continue;
-                const double Need = C4ToCut(Mat, BreachB->MemberArea(M), BreachB->MemberDepth(M), BreachB->MemberWidth(M));
+                const double Need = C4ToCut(Mat, BreachB->MemberArea(M), BreachB->MemberDepth(M), BreachB->MemberWidth(M),
+                                            BreachB->MemberIsWall(M));
                 const double Share = G.Kg / Need * FMath::Pow(1.0 - Dist / Breach, 3.0);
                 BreachB->SetMemberRemaining(M, BreachB->MemberRemaining(M) - Share);
                 // Broken in from the side the charge was on, as wide as the breach is there.

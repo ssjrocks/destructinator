@@ -63,7 +63,7 @@ use 0.1
 alt
 wait 4
 debrisinfo
-debrisfar 3 15 10
+debrisfar 3 30 10
 waitrest 60
 debrisinfo
 cam -4.5 4.5 5.4 -90 0

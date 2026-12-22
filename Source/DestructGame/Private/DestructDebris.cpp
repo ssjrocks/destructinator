@@ -163,6 +163,17 @@ FString ADestructDebris::DescribeFar(const FVector& Centre, double RadiusM, int3
     return Sim ? FString(UTF8_TO_TCHAR(Sim->describeFar(Centre.X / 100.0, Centre.Y / 100.0, RadiusM, N).c_str())) : FString();
 }
 
+int32 ADestructDebris::MassNear(const FVector& Centre, double RadiusM, double& Kg, FVector& MassCentre) const {
+    Join();
+    Kg = 0;
+    MassCentre = Centre;
+    if (!Sim) return 0;
+    Eigen::Vector3d C;
+    const std::size_t N = Sim->massNear(Centre.X / 100.0, Centre.Y / 100.0, RadiusM, Kg, C);
+    if (Kg > 0) MassCentre = FVector(C.x(), C.y(), C.z()) * 100.0;
+    return static_cast<int32>(N);
+}
+
 FString ADestructDebris::DescribeAwake(int32 N) const {
     Join();
     return Sim ? FString(UTF8_TO_TCHAR(Sim->describeAwake(N).c_str())) : FString();

@@ -28,8 +28,8 @@ const FDestructToolSpec& DestructToolSpec(EDestructTool Tool);
 constexpr double kC4BlockKg = 0.57;
 
 // C4 (kg) that cuts a member of this material, section area (m^2), depth and width (m) right through when
-// placed against it.
-double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM, double WidthM = 0.0);
+// placed against it. A concrete wall (bWall) is breached through its thickness, as a brick one is.
+double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM, double WidthM = 0.0, bool bWall = false);
 // How far (m) a contact charge of Kg of C4 breaks out brickwork or concrete round it: the breaching formula
 // C4ToCut uses (P = R^3 K C) solved for R. 0 for steel and timber, which charges cut but don't breach.
 double C4BreachRadius(EDestructMaterial Material, double Kg);

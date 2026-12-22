@@ -299,6 +299,7 @@ void DynamicFrame::setElementProperties(std::size_t i) {
     if (mat.kind == MaterialKind::Steel) e.mechanism = 4.0 - ((e.pinned & 1) ? 1.0 : 0.0) - ((e.pinned & 2) ? 1.0 : 0.0);
     e.softRot = mat.softeningRotation > 0 ? mat.softeningRotation : std::numeric_limits<double>::infinity();
     e.softMoment = mat.residualMoment;
+    e.shearYields = mat.kind == MaterialKind::ReinforcedConcrete && mem.role == MemberRole::Wall;
 }
 
 void DynamicFrame::rebuildTopology() {
@@ -1134,7 +1135,16 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     }
     // A fold takes up length: the member is that much shorter between its ends.
     const double foldShort = st.folded ? L - foldedLength(e, st, st.foldDepth) : 0.0;
-    double N = e.EA / L * (def[0] + foldShort - st.plasticStretch);
+    // A concrete wall racked past its strength slides along its cracks: its ends move across it, which lengthens the
+    // line between them (by L (sqrt(1 + t^2) - 1) at a racking angle t, the mean of its hinges' turns the same way),
+    // but nothing in the wall stretches. Its bars would otherwise be pulled into tension like a beam's sagging into a
+    // catenary, and lose it the moment, and so the shear, that it still carries.
+    double slide = 0;
+    if (e.shearYields) {
+        const double ty = 0.5 * (h[0].y + h[1].y), tz = 0.5 * (h[0].z + h[1].z);
+        slide = L * (std::sqrt(1.0 + ty * ty + tz * tz) - 1.0);
+    }
+    double N = e.EA / L * (def[0] + foldShort - st.plasticStretch - slide);
     if (settings_.plasticHinges) {
         if (N > e.Nt) {
             st.plasticStretch += (N - e.Nt) * L / e.EA;
@@ -1184,12 +1194,24 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
         // A hinge past its softening rotation keeps only its residual moment.
         const double soft[2] = {std::hypot(h[0].y, h[0].z) > e.softRot ? e.softMoment : 1.0,
                                 std::hypot(h[1].y, h[1].z) > e.softRot ? e.softMoment : 1.0};
+        // A concrete wall's piece short and deep enough that its shear strength limits it before its bending does (a
+        // band between strips, a squat pier) yields in shear: once cracked across, the bars through the crack clamp
+        // it, and it slides on at about that shear (ACI 318-19 22.9, shear friction) until they break. Its end moments
+        // are held to what brings its shear to that strength, (V - w l / 2) l / 2 each, and its hinges take the slide
+        // (no softening: that is the concrete crushing in a bending hinge).
+        double shearCapY = std::numeric_limits<double>::infinity(), shearCapZ = shearCapY;
+        if (e.shearYields) {
+            shearCapZ = std::max(0.0, shearCapacity(e.Vy, e.Vcy, e.A, N, e.friction) - std::abs(wl.y()) * l / 2) * l / 2;
+            shearCapY = std::max(0.0, shearCapacity(e.Vz, e.Vcz, e.A, N, e.friction) - std::abs(wl.z()) * l / 2) * l / 2;
+        }
+        auto capOf = [](double mp, double shear, double sf) { return shear < mp ? shear : mp * sf; };
         h[0].yielding = h[1].yielding = false;
         for (int iter = 0; iter < 4; ++iter) {
             bool changed = false;
             // Member end moments = deformation moments minus the fixed-end moments of the load.
             const double act[4] = {m1y - meq1y, m1z - meq1z, m2y - meq2y, m2z - meq2z};
-            const double cap[4] = {mpy * soft[0], mpz * soft[0], mpy * soft[1], mpz * soft[1]};
+            const double cap[4] = {capOf(mpy, shearCapY, soft[0]), capOf(mpz, shearCapZ, soft[0]),
+                                   capOf(mpy, shearCapY, soft[1]), capOf(mpz, shearCapZ, soft[1])};
             double Ay, By, Az, Bz;
             coeff(e.phiY, Ay, By);
             coeff(e.phiZ, Az, Bz);
@@ -1279,8 +1301,8 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
             } else if (settings_.plasticHinges ? st.plasticStretch > e.ductility * L
                                                : N > e.Nt) {
                 release(worseEnd(), FailureMode::Tension);
-            } else if (vy > shearCapacity(e.Vy, e.Vcy, e.A, Nv, e.friction) ||
-                       vz > shearCapacity(e.Vz, e.Vcz, e.A, Nv, e.friction)) {
+            } else if (!e.shearYields && (vy > shearCapacity(e.Vy, e.Vcy, e.A, Nv, e.friction) ||
+                                          vz > shearCapacity(e.Vz, e.Vcz, e.A, Nv, e.friction))) {
                 release(worseEnd(), FailureMode::Shear);
             } else if (settings_.plasticHinges) {
                 if (!free0 && rot0 > e.rotCap) release(0, FailureMode::Bending);
@@ -1763,8 +1785,8 @@ Eigen::Vector3d DynamicFrame::loadsOn(std::uint32_t n) const {
     return f;
 }
 
-std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end, double dt) {
-    long wakes = 0, sleeps = 0, soon = 0, massWakes = 0;
+std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end, double dt) {
+    long wakes = 0, sleeps = 0, soon = 0, massWakes = 0, moved = 0;
     long bins[6] = {};
     const double c = settings_.massDamping;
     const bool ground = settings_.contact && std::isfinite(settings_.groundZ);
@@ -1970,8 +1992,9 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
         }
         x_[n] += dt * v_[n];
         q_[n] = (fromRotationVector(dt * w_[n]) * q_[n]).normalized();
+        ++moved;
     }
-    return {wakes, sleeps, soon, bins[0], bins[1], bins[2], bins[3], bins[4], bins[5], massWakes};
+    return {wakes, sleeps, soon, bins[0], bins[1], bins[2], bins[3], bins[4], bins[5], massWakes, moved};
 }
 
 void DynamicFrame::step(double dt) {
@@ -2055,16 +2078,18 @@ void DynamicFrame::step(double dt) {
         mstrike_.resize(nN, Eigen::Vector3d::Zero());
     }
     lap(times.rest, t);
-    std::atomic<long> wakes{0}, sleeps{0}, soon{0}, bins[6] = {}, massWakes{0};
+    std::atomic<long> wakes{0}, sleeps{0}, soon{0}, bins[6] = {}, massWakes{0}, moved{0};
     parallelFor(nN, grain(nN, std::max<std::size_t>(256, nN / (4 * threads) + 1)), [&](std::size_t b, std::size_t e) {
         const auto r = moveNodes(b, e, dt);
         massWakes.fetch_add(r[9], std::memory_order_relaxed);
+        moved.fetch_add(r[10], std::memory_order_relaxed);
         wakes.fetch_add(r[0], std::memory_order_relaxed);
         sleeps.fetch_add(r[1], std::memory_order_relaxed);
         soon.fetch_add(r[2], std::memory_order_relaxed);
         for (int k = 0; k < 6; ++k) bins[k].fetch_add(r[3 + std::size_t(k)], std::memory_order_relaxed);
     });
     for (int k = 0; k < 6; ++k) times.wakeAccel[k] += bins[k].load();
+    moving_ = std::size_t(moved.load());
     times.wakes += wakes.load();
     times.sleeps += sleeps.load();
     times.wakesSoon += soon.load();
@@ -2277,6 +2302,7 @@ bool DynamicFrame::strikeGeometry(const Striker& s, std::uint32_t i, double& pen
     // The member as a box between its end nodes, its section's outline across.
     const double R = s.radius;
     Eigen::Vector3d loc = E.transpose() * (s.x - a);
+    loc.y() -= sec.offset;
     // A folded member's kink stands out of line: its box is shifted sideways by the fold, most at the kink.
     Eigen::Vector3d shift = Eigen::Vector3d::Zero();
     const DynamicMemberState& st = state_[i];

@@ -43,8 +43,15 @@ constexpr double kC4PerTnt = 1.0 / 1.34;  // relative effectiveness of C4
 
 const FDestructToolSpec& DestructToolSpec(EDestructTool Tool) { return kTools[static_cast<int>(Tool)]; }
 
-double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM, double WidthM) {
+double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM, double WidthM, bool bWall) {
     double TntLb = 0;
+    if (bWall && Material == EDestructMaterial::Concrete) {
+        // Through its thickness (K 0.7 for reinforced concrete), one charge for every breach width along it.
+        const double T = WidthM > 0 ? FMath::Min(DepthM, WidthM) : DepthM;
+        const double R = FMath::Max(T * 3.28084, 1.0);
+        const double Charges = FMath::Max(1.0, FMath::CeilToDouble(FMath::Max(DepthM, WidthM) / (2.0 * R / 3.28084)));
+        return R * R * R * 0.7 * 1.8 * Charges / kLbPerKg * kC4PerTnt;
+    }
     switch (Material) {
         case EDestructMaterial::Steel:
             // US Army steel-cutting charge (FM 3-34.214): P = 3/8 A, P in lb of TNT, A in in^2.

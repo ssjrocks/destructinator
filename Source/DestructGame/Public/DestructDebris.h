@@ -52,6 +52,8 @@ public:
     FString DescribeAwake(int32 N) const;  // up to N awake pieces, one per line (diagnostics)
     FString DescribeSolid(int32 Id) const;  // the pieces touching a solid (diagnostics)
     FString DescribeFar(const FVector& Centre, double RadiusM, int32 N) const;  // pieces far from Centre (cm)
+    // Pieces within RadiusM across the ground from Centre (cm): how many, their mass and its centre (cm).
+    int32 MassNear(const FVector& Centre, double RadiusM, double& Kg, FVector& MassCentre) const;
     void Clear();  // removes every piece
 
     // Boxes the debris lands on and is pushed by: World as for AddPiece. INDEX_NONE when full. An owner gets

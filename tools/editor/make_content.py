@@ -241,13 +241,15 @@ def test_block():
     smc.set_material(0, unreal.load_asset("/Game/Destruct/M_Ground"))
 
     # The test block: a 10-storey 4x4-bay and a 30-storey 6x6-bay steel tower, 100 m apart, a 10-storey
-    # 4x4-bay concrete tower 80 m from the first, and a five-storey brick walk-up (25 x 60 ft) between the
-    # first tower and the player's start. (Scripts number buildings in this order.)
+    # 4x4-bay concrete tower 80 m from the first, a five-storey brick walk-up (25 x 60 ft) between the
+    # first tower and the player's start, and a 12-storey concrete block of flats (36 x 12 m) past the concrete
+    # tower, its front to +Y, where it falls if its front is cut away. (Scripts number buildings in this order.)
     for x, y, floors, bays, system, label in (
             (0, 0, 10, 4, unreal.DestructSystem.STEEL_FRAME, "Tower10"),
             (10000, 0, 30, 6, unreal.DestructSystem.STEEL_FRAME, "Tower30"),
             (0, 8000, 10, 4, unreal.DestructSystem.CONCRETE_FRAME, "Concrete10"),
-            (-4000, -1500, 5, 4, unreal.DestructSystem.BRICK_WALKUP, "Walkup5")):
+            (-4000, -1500, 5, 4, unreal.DestructSystem.BRICK_WALKUP, "Walkup5"),
+            (6000, 9000, 12, 6, unreal.DestructSystem.CONCRETE_BLOCK, "Block12")):
         b = spawn(unreal.DestructBuilding, x=x, y=y, label=label)
         b.set_editor_property("system", system)
         b.set_editor_property("floors", floors)

@@ -330,6 +330,43 @@ Nothing goes above the 16.5 m roof in any of them, and free fall from the roof i
 the wall above a cut pier or a few strips carries itself across the gap. Longer cuts bring down the floors
 on that side, and the walls left standing stand.
 
+### Concrete block of flats: cross walls (2026-12-22)
+
+`designBlock` (`BlockDesigner.h`) designs a slab block of flats of the 1960s-80s: BaysX bays of 6 m between
+concrete cross walls running front to back, 12 m deep, Floors storeys of 2.8 m, 180 mm flat slabs spanning one way
+from cross wall to cross wall, and front and back walls of 200 mm concrete with two 2.4 x 1.5 m windows a bay
+(a 1.0 m pier between them, the cross walls' ends at their other sides). Loads: the slab, 1.5 kPa of finishes and
+half of ASCE 7's 1.92 kPa residential live load (0.96 kPa roof); f'c 30 MPa, 420 MPa bars at 0.4 % both ways. The
+cross walls are sized storey by storey from the top so that gravity is at most half a tied column's design
+strength (0.65 x 0.80 x 0.85 f'c), at least 180 mm: 180 mm all the way up in the 12-storey block, at 36 %.
+611 nodes, 1188 members, 5 404 t (`a_block_of_flats_stands_and_a_felling_notch_tips_all_of_it`).
+
+The walls are a grillage, as the walk-up's party walls: each cross wall is five upright strips on lines 3 m apart
+from the front wall to the back (the end ones half as wide, on the front and back walls' lines and drawn inward
+from there: `Section::offset`), tied at every floor by a band a full storey deep (drawn 0.5 m deep, the rest of the
+wall's height drawn as the strips). The front and back walls are piers between the windows and spandrels across
+the floors. Concrete walls (`makeConcreteWall`) have the wall's in-plane shear strength, ACI 318-19 11.5.4.3,
+Acv (0.17 sqrt(f'c) + rho fy), at most 0.66 sqrt(f'c) Acv, and deflect in shear (shear areas 5/6 of the section).
+
+- **Shear yielding.** A reinforced concrete wall (`MemberRole::Wall`, concrete) past its shear strength doesn't let
+  go: its end moments are held to what brings its shear to that strength, (V - w l / 2) l / 2 each, and its hinges
+  take the slide until their rotation limit (0.1 rad), when it lets go as a member does in bending. Real walls slide
+  on their cracks at about that shear, the bars through the crack clamping it (shear friction, ACI 318-19 22.9).
+- **A slide doesn't stretch.** A racked wall's ends move across it, which lengthens the line between them by
+  L (sqrt(1 + t^2) - 1) at a racking angle t (the mean of its hinges' turns the same way); that is taken off its
+  axial strain. Counted as stretch it pulled the bands to their bars' tension strength within 3 cm of slide.
+- **Bands bend up to their shear strength.** In the solid wall a band stands for, the wall can't hinge along an
+  upright line between two strips; a cross wall's band is given the bending strength that makes its shear
+  strength the limit (`BlockDesigner.cpp`, 3.4 times its own at 2.8 m deep).
+- **Time step.** 0.58 ms, set by the walls' own stiffness over their mass nearly everywhere (596 of 611 nodes
+  within 2x of it): no node along a band is without a strip's mass, and no band is shorter than the strips are
+  wide. `dc_stepprobe block`. A 10 s fall takes 2.5 s on one thread (`dc_collapse 10 0 0 block cuty=7`).
+- **Probed** (`dc_collapse SECONDS 0 0 block cuty=F [storeys=N]`: cuts every ground-storey wall piece whose line is
+  at y < F, on the N lowest storeys; the roof report by strip line, negative lean toward the front): cutting the
+  front wall and the cross walls' front ends (12.5 % of the depth), or any one strip, it stands at rest; cutting
+  37.5 % or 62.5 %, the whole block leans toward the front and comes down, the roof 10-14 m out; 87.5 %, it sits
+  down with 4 m of lean (what it would turn on crushes); a notch of 62.5 % three storeys high, the roof 13-23 m out.
+
 ### Wrecking ball
 
 A wrecking ball is a `Striker`: a heavy ball (2.7 t, radius 0.45 m in the game) on a cable that doesn't stretch.
@@ -429,6 +466,14 @@ A frame of under 1024 nodes runs its loops on one thread (2026-12-21): handing a
 to Unreal's task graph cost more than the work, at the walk-up's short step 276 times a 1/30 s frame. Settling
 after its long cut (headless, 20 s bench) the walk-up took 5.0 ms a frame in parallel, 3.3 ms on one thread; the
 30-storey tower's settled heap (1700 nodes) 0.37 ms in parallel and 2.5 ms on one, so it stays parallel.
+
+Since 2026-12-22 the rule counts the nodes that moved in the last step (`DynamicSettings::parallelFrom`, 256), not
+the frame's nodes: those only grow, as members break off them, so the block of flats (611 nodes, 1188 members) ran
+on one thread until its fall had split enough of them, and a frame mostly in pieces ran in parallel however little
+of it moved. `dc_collapse`, wall time for 12 s of simulated time: the block's fall 3.5 s before, 2.7 s now (4.8 s on
+one thread; 2.46 s from 128 nodes, 3.25 s from 512); the 10-storey tower's cut 1.66 s, now 0.95 s; the 30-storey
+tower (2.4 s for 10 s with two rows cut), the walk-up and the concrete tower unchanged. In the game (headless,
+1/30 s frames) the block's fall went from 11.7 / 25 ms of solver a frame (p50 / p99) to 9.1 / 16.5 ms.
 
 ### Mass scaling (2026-12-21)
 

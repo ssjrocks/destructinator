@@ -2,6 +2,41 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-22: a concrete block of flats, which falls over the way it is cut
+
+From the 0.5.1 playtest: blowing every support on one side of a tower dropped a slice and left the rest standing;
+the player expected the building to fall over that way. Frame towers do drop a slice, as real ones do (the entry
+below). Real buildings that fall over as one piece have concrete walls across them on every line, so the test block
+gets one: a 12-storey block of flats of the 1960s-80s (`designBlock`, `BlockDesigner.h`; docs/structure-solver.md).
+
+- **Seven concrete cross walls 6 m apart, 12 m deep, flat 180 mm slabs spanning between them**, front and back walls
+  with two windows a bay; 2.8 m storeys, 36 x 12 x 33.6 m, 5 404 t with its floor loads. Walls 180 mm (gravity at
+  36 % of ACI 318's design strength), 0.4 % steel both ways, f'c 30 MPa. Modelled as the walk-up's walls are: upright
+  strips 3 m wide tied by a band at every floor (a grillage of the wall), the front and back walls as piers and
+  spandrels.
+- **What the probes and the game show.** Cut the ground storey's front wall and the cross walls' front 1.5 m, or one
+  piece of one cross wall: it stands. Cut 37.5-62.5 % of its depth: the whole block leans toward the cut and comes
+  down that way, its back with its front, the roof 10-14 m out. A notch three storeys high leans it further, the
+  roof 13-23 m out (`dc_collapse ... block cuty=7 storeys=3`). With a notch one storey high the front lands after
+  2.8 m, about 20 degrees of turn, and the block crumbles onto it, which is what the geometry says; a felling notch
+  is several storeys tall for that reason. In the game its mass ends 3.9-4.3 m toward the cut (`spread 4 80`).
+- **A concrete wall racked past its shear strength slides on at that strength** (the bars across the crack clamp
+  it: shear friction), until its hinges' rotation limit, instead of letting go at once. Letting go tore the part
+  over the cut off the rest in a few tenths of a second, as no real wall does: across the tear a cross wall holds
+  about 10-16 MN (ACI 318-19 22.9 shear friction, 11.5.4.3 wall shear) against 4-7 MN of the part's weight.
+- **A sliding wall doesn't stretch.** The line between a racked piece's ends is longer, by L (sqrt(1 + t^2) - 1),
+  but nothing in the wall is: counted as stretch, it pulled the bands into tension at their bars' full strength
+  within 3 cm of slide, which took away their bending and so their shear, and the front hung on the bars alone.
+- **A band can't hinge along an upright line of the wall it stands for**: the wall gives way there by shearing, so
+  a cross wall's bands bend up to what brings them to their shear strength (3.4 times a 2.8 m band's own bending
+  strength). Without it each floor passed 0.39 MN instead of 1.3 MN across the wall, a Vierendeel frame's
+  mechanism that a solid wall doesn't have.
+- **Walls get the wall's own shear strength and shear deformation** (`makeConcreteWall`: ACI 318-19 11.5.4.3, the
+  bars spread through it carry shear across every crack; shear areas 5/6 of the section). The deformation
+  doubled the stable step of deep, short pieces; with the strip lines on the front and back walls (no 1.5 m band
+  ends) the block steps at 0.58 ms (0.31 ms before both), and its 10 s fall takes 2.5 s on one thread.
+- **The frame towers are unchanged**: they still drop the part over a cut, as steel and concrete frames do.
+
 ## 2026-12-22: a buckled steel column crushes gradually; C4 holes floors; why frame towers sit down
 
 - **A buckled steel member loses its load as it crushes, not at once.** It is a mechanism of three plastic hinges

@@ -25,6 +25,7 @@ class DynamicFrame;
 struct DynamicEvent;
 struct Tower;
 struct Walkup;
+struct Block;
 }  // namespace dc::structure
 
 UENUM(BlueprintType)
@@ -36,6 +37,7 @@ enum class EDestructSystem : uint8 {
     SteelFrame,     // box columns and I-beams, composite slabs (1930s-1980s office towers)
     ConcreteFrame,  // reinforced-concrete columns and beams cast with the slabs (modern mid-rise)
     BrickWalkup,    // load-bearing brick walls and timber joist floors (New York walk-ups of about 1900)
+    ConcreteBlock,  // concrete cross walls and flat slabs: a long block of flats (Europe, 1960s-80s)
 };
 
 UCLASS()
@@ -45,8 +47,9 @@ class DESTRUCTGAME_API ADestructBuilding : public AActor {
 public:
     ADestructBuilding();
 
-    // The building to design (DestructCore's designers). A walk-up is a 25 x 60 ft lot of Floors storeys: the
-    // bays, span and storey height are for the towers.
+    // The building to design (DestructCore's designers). A walk-up is a 25 x 60 ft lot of Floors storeys; a block
+    // of flats is BaysX bays of 6 m between its cross walls, 12 m deep, of Floors 2.8 m storeys: the span, BaysY and
+    // storey height are for the towers.
     UPROPERTY(EditAnywhere, Category = "Building")
     EDestructSystem System = EDestructSystem::SteelFrame;
     UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 1, ClampMax = 20))
@@ -97,6 +100,7 @@ public:
     double MemberArea(int32 Member) const;
     double MemberDepth(int32 Member) const;  // m
     double MemberWidth(int32 Member) const;  // m
+    bool MemberIsWall(int32 Member) const;
     EDestructMaterial MemberMaterial(int32 Member) const;
     // Take section away (tools); at zero the member is gone.
     void SetMemberRemaining(int32 Member, double Remaining);
@@ -129,6 +133,8 @@ public:
     void SetShowUtilisation(bool bShow);
     bool IsAtRest() const;
     double TotalMassTonnes() const;
+    // The frame's mass still standing or lying in it (kg) and its centre (world, cm).
+    double FrameMassCentre(FVector& WorldCentre) const;
 
     double LastSimMs = 0;
     // Diagnostics (DC_TRACE_AFTER=T: the fastest node T s into the frame's simulation, logged every step for 3 s).
@@ -194,8 +200,9 @@ private:
     int32 LevelOf(double Z) const;  // floor level at height Z (m): 0 the ground
 
     // Shared pointers: they destroy the solver with its full type known, wherever the last one goes.
-    TSharedPtr<dc::structure::Tower> Tower;          // one of these two
+    TSharedPtr<dc::structure::Tower> Tower;          // one of these three
     TSharedPtr<dc::structure::Walkup> WalkupDesign;
+    TSharedPtr<dc::structure::Block> BlockDesign;
     TSharedPtr<dc::structure::DynamicFrame> Frame;
     FVector Centre = FVector::ZeroVector;  // core coordinates of the building's centre, m
 
@@ -216,7 +223,7 @@ private:
     // belongs to the column, and a slab breaks at the column's faces: debris is cut to the clear size.
     TArray<float> JointWidth;
     // Per model node: the deepest band of wall lying across it, m. Upright wall is drawn between the bands.
-    TArray<float> BandDepth;
+    TArray<FVector2f> BandDepth;  // per node: the deepest band there running along X, and along Y (m)
     TArray<FVector3f> SlabSynced;  // slab centre at the last instance update
     // When the debris world steps on a worker (ADestructDebris::StepsAlongside), the debris drawn in a frame is
     // where the last frame's step left it: members and slabs are drawn a frame late too, with it. Their solids in

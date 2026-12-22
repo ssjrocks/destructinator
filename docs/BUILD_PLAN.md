@@ -60,10 +60,12 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 
 - [ ] Map builder: OSM + NYC building footprints + MapPLUTO + USGS 3DEP for a bounding box, to our map format.
 - [ ] Archetype structures for every building (DESIGN.md section 3.3), sized by load.
-- [ ] Cores and bracing, so a tower cut on one side leans and falls that way as one piece (directed felling).
-  Braced frames and a concrete core don't do it for these towers (docs/decisions.md, 2026-12-22): the part over
-  the cut tears off, or the whole tower sits down. Buildings with walls on every line (concrete cross-wall blocks)
-  would; a core would also need the solver to step stiff walls faster (5-7 times the steps now).
+- [x] A building that falls over the way it is cut, as one piece (directed felling).
+  *0.6.0: a 12-storey concrete cross-wall block of flats in the test block (docs/decisions.md, 2026-12-22). Cut
+  away the front of its ground storey and the whole block leans over and comes down that way; a notch three
+  storeys high puts its roof 13-23 m out. Braced frames and a concrete core don't do it for the towers: the part
+  over the cut tears off, or the whole tower sits down, as real frames do; a core would also need the solver to
+  step stiff walls faster (5-7 times the steps now).*
 - [ ] The skyline scene (DESIGN.md section 1): several towers brought down at once, benchmarked.
 - [ ] Roads, sidewalks, street furniture, trees, parked cars as props.
 - [ ] Map streaming and simulation sleep at city scale; benchmark the whole map.
