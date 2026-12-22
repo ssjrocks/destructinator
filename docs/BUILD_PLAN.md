@@ -60,6 +60,8 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 
 - [ ] Map builder: OSM + NYC building footprints + MapPLUTO + USGS 3DEP for a bounding box, to our map format.
 - [ ] Archetype structures for every building (DESIGN.md section 3.3), sized by load.
+- [ ] Cores and bracing, so a tower cut on one side leans and falls that way as one piece (directed felling).
+- [ ] The skyline scene (DESIGN.md section 1): several towers brought down at once, benchmarked.
 - [ ] Roads, sidewalks, street furniture, trees, parked cars as props.
 - [ ] Map streaming and simulation sleep at city scale; benchmark the whole map.
 - [ ] Map picker, credits screen.
@@ -100,6 +102,8 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 
 - [ ] Pick any place: the game builds a map from open data for the area you choose.
 - [ ] Small towns, Chicago, Sydney and others as ready-made maps.
+- [ ] Lava city (DESIGN.md section 1): a lava flow down the streets that sets fires and heats members; fell a
+      tower across a street to turn it.
 
 ## Later
 

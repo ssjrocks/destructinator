@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "DestructBuilding.h"
+#include "Physics/Blast.h"
 
 #include "DcConvert.h"
 #include "DestructCrane.h"
@@ -49,6 +50,10 @@ constexpr FLook kConcrete{0.33f, 0.32f, 0.30f, 0.f, 0.9f};
 // Common red brick (sRGB about 160, 82, 62) and weathered yellow-pine boards and joists (about 170, 130, 80).
 constexpr FLook kBrick{0.35f, 0.085f, 0.048f, 0.f, 0.9f};
 constexpr FLook kTimber{0.40f, 0.22f, 0.08f, 0.f, 0.75f};
+// Inside a cut or a break: bare steel; concrete's paler broken face and aggregate; brick's paler body; clean wood.
+constexpr FLook kFreshConcrete{0.45f, 0.44f, 0.41f, 0.f, 0.95f};
+constexpr FLook kFreshBrick{0.42f, 0.14f, 0.08f, 0.f, 0.95f};
+constexpr FLook kFreshTimber{0.55f, 0.36f, 0.16f, 0.f, 0.8f};
 
 EDestructMaterial ToMaterial(MaterialKind K) {
     switch (K) {
@@ -131,6 +136,7 @@ ADestructBuilding::ADestructBuilding() {
     };
     Members = Make(TEXT("Members"));
     Slabs = Make(TEXT("Slabs"));
+    NotchParts = Make(TEXT("NotchParts"));
 }
 
 void ADestructBuilding::OnConstruction(const FTransform& Transform) {
@@ -318,10 +324,15 @@ void ADestructBuilding::CreateInstances() {
         if (UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, kStructureMaterialPath)) StructureMaterial = M;
     Members->SetMaterial(0, StructureMaterial);
     Slabs->SetMaterial(0, StructureMaterial);
+    NotchParts->SetMaterial(0, StructureMaterial);
     Members->ClearInstances();
     Slabs->ClearInstances();
+    NotchParts->ClearInstances();
+    Notches.Reset();
+    NotchFull.Reset();
     Members->SetNumCustomDataFloats(kCustomFloats);
     Slabs->SetNumCustomDataFloats(kCustomFloats);
+    NotchParts->SetNumCustomDataFloats(kCustomFloats);
     const Model& M = Frame->model();
     const int32 NM = static_cast<int32>(M.members.size());
     MemberFirst.SetNum(NM);
@@ -402,11 +413,18 @@ void ADestructBuilding::DrawSlab(int32 Panel, const FTransform& T) {
     else Slabs->UpdateInstanceTransform(Panel, T, false, false, true);
 }
 
+void ADestructBuilding::DrawNotchPart(int32 Instance, const FTransform& T) {
+    if (bDrawLate) LateNotchParts.Emplace(Instance, T);
+    else NotchParts->UpdateInstanceTransform(Instance, T, false, false, true);
+}
+
 void ADestructBuilding::DrawLate() {
     for (const auto& [In, T] : LateMembers) Members->UpdateInstanceTransform(In, T, false, false, true);
     for (const auto& [P, T] : LateSlabs) Slabs->UpdateInstanceTransform(P, T, false, false, true);
+    for (const auto& [In, T] : LateNotchParts) NotchParts->UpdateInstanceTransform(In, T, false, false, true);
     LateMembers.Reset();
     LateSlabs.Reset();
+    LateNotchParts.Reset();
 }
 
 void ADestructBuilding::SyncInstances(bool bAll) {
@@ -422,8 +440,11 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         if (MemberHidden[I]) continue;
         const DynamicMemberState& St = Frame->member(static_cast<uint32>(I));
         if (St.failed) {
+            if (const FNotch* N = Notches.Find(I); N && N->First != INDEX_NONE)
+                for (int32 K = 0; K < 2 * MemberCount[I]; ++K) DrawNotchPart(N->First + K, kHidden);
             for (int32 K = 0; K < DrawnCount(I); ++K) {
                 const int32 In = InstanceOf(I, K);
+                NotchFull.Remove(In);
                 DrawMember(In, kHidden);
                 if (D) {
                     D->RemoveSolid(InstanceSolid[In]);
@@ -434,7 +455,8 @@ void ADestructBuilding::SyncInstances(bool bAll) {
             continue;
         }
         const FVector3f A(NodeLocal(Frame->memberNode(I, 0))), B(NodeLocal(Frame->memberNode(I, 1)));
-        if (!bAll && (A - SyncedEnds[2 * I]).SizeSquared() < MinMove2 && (B - SyncedEnds[2 * I + 1]).SizeSquared() < MinMove2)
+        if (!bAll && (A - SyncedEnds[2 * I]).SizeSquared() < MinMove2 && (B - SyncedEnds[2 * I + 1]).SizeSquared() < MinMove2 &&
+            !(bNotchesDirty && Notches.Contains(I)))
             continue;
         MemberTransforms(I, X);
         if (X.Num() > MemberCount[I] && FoldFirst[I] == INDEX_NONE) {
@@ -447,8 +469,9 @@ void ADestructBuilding::SyncInstances(bool bAll) {
             }
             bColoursDirty = true;
         }
+        const bool bNotched = Notches.Contains(I) && DrawNotched(I, X);
         for (int32 K = 0; K < FMath::Min(X.Num(), DrawnCount(I)); ++K) {
-            DrawMember(InstanceOf(I, K), X[K]);
+            if (!bNotched) DrawMember(InstanceOf(I, K), X[K]);
             if (D) D->MoveSolid(InstanceSolid[InstanceOf(I, K)], X[K] * MW);
         }
         SyncedEnds[2 * I] = A;
@@ -472,6 +495,7 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         SlabSynced[P] = L;
     }
     bDrawLate = false;
+    bNotchesDirty = false;
     // (No MarkRenderStateDirty: the instance updates go to the renderer as they are, at the end of the frame. Making
     // the render state again re-adds the whole mesh to Lumen's scene, and Lumen captures every card of every instance
     // again: in the 30-storey drop that was its whole budget, 20 ms of GPU a frame, for as long as anything moved.)
@@ -509,6 +533,113 @@ void ADestructBuilding::BreakSlab(int32 Panel) {
             const FTransform Piece(Q, T.GetLocation() + Off, FVector(PX, PY, S.Z));
             SpawnDebris(Piece * ToWorld, Mass, Vel, ToMaterial(M.panelMaterial));
         }
+}
+
+int32 ADestructBuilding::HandleEvents() {
+    int32 Pieces = 0;
+    for (const DynamicEvent& Ev : Frame->takeEvents()) {
+        ++EventCount;
+        if (Ev.kind == DynamicEvent::Kind::Removed || Ev.kind == DynamicEvent::Kind::Detached) {
+            SpawnMemberDebris(static_cast<int32>(Ev.member), Ev);
+            ++Pieces;
+        } else if (Ev.kind == DynamicEvent::Kind::Folded) {
+            UE_LOG(LogDestructBuilding, Log, TEXT("%s: member %u folded by the wrecking ball, %.0f mm deep so far, %.0f %% along it"),
+                   *GetName(), Ev.member, 1e3 * Frame->member(Ev.member).foldDepth, 100.0 * Frame->member(Ev.member).foldAt);
+        }
+    }
+    return Pieces;
+}
+
+void ADestructBuilding::FlushCuts(const FVector& BreachAt, double BreachM, double ChargeKg, TArray<uint32>* Fragments) {
+    if (!Frame) return;
+    Breach = FBreach();
+    if (BreachM > 0 && ChargeKg > 0) {
+        Breach.At = Members->GetComponentTransform().InverseTransformPosition(BreachAt);
+        Breach.RadiusCm = BreachM * 100.0;
+        Breach.ChargeKg = ChargeKg;
+        Breach.Fragments = Fragments;
+    }
+    HandleEvents();
+    Breach = FBreach();
+    bColoursDirty = true;
+}
+
+FLinearColor ADestructBuilding::MaterialColour(EDestructMaterial Material) {
+    const FLook& L = LookOf(Material);
+    return FLinearColor(L.R, L.G, L.B, 1.0f);
+}
+
+double ADestructBuilding::MemberDensity(int32 Member) const {
+    const Model& M = Frame->model();
+    const Section& S = M.sections[M.members[Member].section];
+    return S.A > 0 ? S.massPerLength / S.A : 0.0;
+}
+
+double ADestructBuilding::MemberLength(int32 Member) const {
+    const Model& M = Frame->model();
+    const dc::structure::Member& Mem = M.members[Member];
+    return (M.nodes[Mem.n1].pos - M.nodes[Mem.n0].pos).norm();
+}
+
+double ADestructBuilding::ApplyBlast(const FVector& WorldLocation, double KgTnt) {
+    if (!Frame) return 0;
+    const FTransform& ToWorld = Members->GetComponentTransform();
+    const Eigen::Vector3d P =
+        dc::ue::ToCore(ToWorld.InverseTransformPosition(WorldLocation)) + Eigen::Vector3d(Centre.X, Centre.Y, Centre.Z);
+    return Frame->applyBlast(P, KgTnt);
+}
+
+void ADestructBuilding::MembersNear(const FVector& WorldLocation, double RadiusM, TArray<TPair<int32, double>>& Out) const {
+    Out.Reset();
+    if (!Frame) return;
+    const FTransform& ToWorld = Members->GetComponentTransform();
+    const Eigen::Vector3d P =
+        dc::ue::ToCore(ToWorld.InverseTransformPosition(WorldLocation)) + Eigen::Vector3d(Centre.X, Centre.Y, Centre.Z);
+    std::vector<std::pair<uint32, double>> Near;
+    Frame->membersNear(P, RadiusM, Near);
+    for (const auto& [M, D] : Near) Out.Add({static_cast<int32>(M), D});
+}
+
+bool ADestructBuilding::SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat) {
+    // The piece (component space, its scale its size in m) in cells of about 25 cm; those whose centre lies within
+    // the breach fly out from the charge, the rest lie loose where they were (for the blast to push).
+    if (Breach.RadiusCm <= 0) return false;
+    const FVector Size = Piece.GetScale3D().GetAbs();
+    const FVector Half = Size * 50.0;  // cm
+    const FQuat Q = Piece.GetRotation();
+    const FVector Local = Q.UnrotateVector(Breach.At - Piece.GetLocation());
+    const FVector Nearest(FMath::Clamp(Local.X, -Half.X, Half.X), FMath::Clamp(Local.Y, -Half.Y, Half.Y),
+                          FMath::Clamp(Local.Z, -Half.Z, Half.Z));
+    if (FVector::Dist(Nearest, Local) > Breach.RadiusCm) return false;
+    const int32 NX = FMath::Max(1, FMath::RoundToInt(Size.X / 0.25)), NY = FMath::Max(1, FMath::RoundToInt(Size.Y / 0.25)),
+                NZ = FMath::Max(1, FMath::RoundToInt(Size.Z / 0.25));
+    const FVector Cell(Size.X / NX, Size.Y / NY, Size.Z / NZ);
+    const double CellKg = Kg / (NX * NY * NZ);
+    const FTransform& ToWorld = Members->GetComponentTransform();
+    for (int32 I = 0; I < NX; ++I)
+        for (int32 J = 0; J < NY; ++J)
+            for (int32 K = 0; K < NZ; ++K) {
+                const FVector C = FVector((I + 0.5) * Cell.X, (J + 0.5) * Cell.Y, (K + 0.5) * Cell.Z) * 100.0 - Half;
+                const FVector Off = C - Local;
+                const bool bOut = Off.Size() <= Breach.RadiusCm;
+                FVector V = Vel, Spin = FVector::ZeroVector;
+                if (bOut) {
+                    // Out along the line from the charge, as fast as its share of the charge's push makes it, tumbling
+                    // (a hash of the cell, so a run repeats).
+                    const uint32 H = HashCombine(GetTypeHash(I * 7919 + J * 104729 + K), GetTypeHash(Piece.GetLocation()));
+                    const Eigen::Vector3d HalfCell(0.5 * Cell.X, 0.5 * Cell.Y, 0.5 * Cell.Z);
+                    const Eigen::Vector3d Toward(Off.X / 100.0, Off.Y / 100.0, Off.Z / 100.0);
+                    const double Area = dc::physics::boxFacingArea(HalfCell, Eigen::Quaterniond::Identity(), Toward);
+                    const double Speed = dc::physics::breachFragmentSpeed(Breach.ChargeKg, Toward.norm(), Area, CellKg);
+                    const FVector Dir = ToWorld.TransformVectorNoScale(Q.RotateVector(Off.GetSafeNormal(1e-3, FVector::UpVector)));
+                    V = Vel + Dir.GetSafeNormal() * Speed * 100.0;
+                    Spin = FVector(double(H % 13) - 6.0, double((H / 13) % 13) - 6.0, double((H / 169) % 13) - 6.0);
+                }
+                const FTransform Frag(Q, Piece.GetLocation() + Q.RotateVector(C), Cell);
+                const int32 Slot = SpawnDebris(Frag * ToWorld, CellKg, V, Mat, Spin);
+                if (bOut && Slot != INDEX_NONE && Breach.Fragments) Breach.Fragments->Add(static_cast<uint32>(Slot));
+            }
+    return true;
 }
 
 void ADestructBuilding::SpawnMemberDebris(int32 Member, const DynamicEvent& Ev) {
@@ -554,8 +685,20 @@ void ADestructBuilding::SpawnMemberDebris(int32 Member, const DynamicEvent& Ev) 
             const FVector V = ToWorld.TransformVectorNoScale(FMath::Lerp(VA, VB, T));
             for (int32 J = 0; J < ND; ++J) {
                 const FVector Off = Q.RotateVector(FVector((T - 0.5) * L * 100.0, ((J + 0.5) / ND - 0.5) * S.depth * 100.0, 0));
-                SpawnDebris(FTransform(Q, Mid + Off, FVector(PL, PD, S.width)) * ToWorld, Kg / (NL * ND), V, Mat);
+                const FTransform Piece(Q, Mid + Off, FVector(PL, PD, S.width));
+                if (!SpawnBreached(Piece, Kg / (NL * ND), V, Mat)) SpawnDebris(Piece * ToWorld, Kg / (NL * ND), V, Mat);
             }
+        }
+        return;
+    }
+    if (Mat == EDestructMaterial::Concrete && !bWhole && Breach.RadiusCm > 0) {
+        // Blown: in lengths of about 0.8 m, those the breach reaches broken up and thrown.
+        const int32 NL = FMath::Max(1, FMath::RoundToInt(L / 0.8));
+        const double PieceKg = S.massPerLength * L / NL;
+        for (int32 I = 0; I < NL; ++I) {
+            const FTransform Piece(Q, Mid + Q.RotateVector(FVector(((I + 0.5) / NL - 0.5) * L * 100.0, 0, 0)),
+                                   FVector(L / NL, S.depth, S.width));
+            if (!SpawnBreached(Piece, PieceKg, Vel, Mat)) SpawnDebris(Piece * ToWorld, PieceKg, Vel, Mat);
         }
         return;
     }
@@ -579,13 +722,13 @@ void ADestructBuilding::SpawnMemberDebris(int32 Member, const DynamicEvent& Ev) 
     }
 }
 
-void ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity,
-                                    EDestructMaterial Material, const FVector& Spin) {
+int32 ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity,
+                                     EDestructMaterial Material, const FVector& Spin) {
     ADestructDebris* D = Debris();
-    if (!D) return;
+    if (!D) return INDEX_NONE;
     const FLook& L = LookOf(Material);
     const float Look[kCustomFloats] = {L.R, L.G, L.B, L.Metallic, L.Roughness};
-    D->AddPiece(World, MassKg, Velocity, MakeArrayView(Look, kCustomFloats), Spin);
+    return D->AddPiece(World, MassKg, Velocity, MakeArrayView(Look, kCustomFloats), Spin);
 }
 
 void ADestructBuilding::SetDebrisLoads(TArrayView<const FDebrisLoad> Loads, double Seconds) {
@@ -713,21 +856,136 @@ void ADestructBuilding::UpdateColours() {
     if (!Frame) return;
     bColoursDirty = false;
     ColourTimer = 0;
-    const Model& M = Frame->model();
     for (int32 I = 0; I < MemberFirst.Num(); ++I) {
-        const DynamicMemberState& St = Frame->member(static_cast<uint32>(I));
-        FLook L;
-        if (bShowUtilisation) {
-            L = UtilisationLook(St);
-        } else {
-            const EDestructMaterial Mat = ToMaterial(M.materials[M.members[I].material].kind);
-            L = Mat == EDestructMaterial::Steel ? Lerp(kSteel, kCutSteel, static_cast<float>(1.0 - St.remaining)) : LookOf(Mat);
-        }
-        const float Data[kCustomFloats] = {L.R, L.G, L.B, L.Metallic, L.Roughness};
+        float Data[kCustomFloats];
+        MemberLook(I, false, Data);
         for (int32 K = 0; K < DrawnCount(I); ++K)
             Members->SetCustomData(InstanceOf(I, K), MakeArrayView(Data, kCustomFloats), false);
     }
+    bNotchesDirty |= Notches.Num() > 0;  // (their parts take the same colours)
     // (Sent as instance changes, without making the render state again: see SyncInstances.)
+}
+
+void ADestructBuilding::MemberLook(int32 I, bool bFresh, float* Out) const {
+    const Model& M = Frame->model();
+    const DynamicMemberState& St = Frame->member(static_cast<uint32>(I));
+    const EDestructMaterial Mat = ToMaterial(M.materials[M.members[I].material].kind);
+    FLook L;
+    if (bShowUtilisation) L = UtilisationLook(St);
+    else if (bFresh) L = Mat == EDestructMaterial::Steel ? kCutSteel : Mat == EDestructMaterial::Concrete ? kFreshConcrete
+                         : Mat == EDestructMaterial::Masonry ? kFreshBrick : kFreshTimber;
+    else L = Mat == EDestructMaterial::Steel ? Lerp(kSteel, kCutSteel, static_cast<float>(1.0 - St.remaining)) : LookOf(Mat);
+    Out[0] = L.R, Out[1] = L.G, Out[2] = L.B, Out[3] = L.Metallic, Out[4] = L.Roughness;
+}
+
+void ADestructBuilding::MarkDamage(int32 Member, const FVector& WorldPoint, const FVector& WorldNormal, float WidthCm) {
+    if (!Frame || Member < 0 || Member >= NumMembers() || Frame->member(static_cast<uint32>(Member)).failed) return;
+    if (FNotch* Has = Notches.Find(Member)) {
+        Has->WidthCm = FMath::Max(Has->WidthCm, WidthCm);
+        bNotchesDirty = true;
+        return;
+    }
+    TArray<FTransform, TInlineAllocator<4>> X;
+    MemberTransforms(Member, X);
+    if (X.Num() != MemberCount[Member]) return;  // folded: drawn whole
+    // Where along the member's drawn length the point is, and the worked face's direction in the member's axes.
+    const FTransform& ToWorld = Members->GetComponentTransform();
+    const FVector P = ToWorld.InverseTransformPosition(WorldPoint);
+    const FVector Nrm = ToWorld.InverseTransformVectorNoScale(WorldNormal).GetSafeNormal();
+    FVector Mid = FVector::ZeroVector;
+    for (const FTransform& T : X) Mid += T.GetLocation() / X.Num();
+    const FQuat Q = X[0].GetRotation();
+    const double L = 100.0 * X[0].GetScale3D().X;
+    FNotch N;
+    N.T = static_cast<float>(FMath::Clamp(FVector::DotProduct(P - Mid, Q.GetAxisX()) / FMath::Max(L, 1.0) + 0.5, 0.0, 1.0));
+    const FVector Side = Q.UnrotateVector(Nrm);
+    N.Side = FVector3f(0.f, static_cast<float>(Side.Y), static_cast<float>(Side.Z)).GetSafeNormal(1e-4f, FVector3f(0, 1, 0));
+    N.WidthCm = WidthCm;
+    Notches.Add(Member, N);
+    bNotchesDirty = true;
+    UE_LOG(LogDestructBuilding, Log, TEXT("%s: member %d notched %.0f %% along it, worked from (%.2f %.2f) across it, %.1f cm wide"),
+           *GetName(), Member, 100.0 * N.T, N.Side.Y, N.Side.Z, WidthCm);
+}
+
+bool ADestructBuilding::DrawNotched(int32 I, const TArray<FTransform, TInlineAllocator<4>>& X) {
+    FNotch& N = Notches[I];
+    const int32 NP = MemberCount[I];
+    if (N.First == INDEX_NONE) {
+        N.First = NotchParts->GetInstanceCount();
+        TArray<FTransform> Init;
+        Init.Init(kHidden, 2 * NP);
+        NotchParts->AddInstances(Init, false, false, false);
+    }
+    const DynamicMemberState& St = Frame->member(static_cast<uint32>(I));
+    const double Cut = FMath::Clamp(1.0 - St.remaining, 0.0, 1.0);
+    if (St.failed || X.Num() != NP || Cut <= 1e-4) {
+        // Gone, folded (drawn whole, in two pieces), or nothing taken yet: no notch to show.
+        for (int32 K = 0; K < 2 * NP; ++K) DrawNotchPart(N.First + K, kHidden);
+        for (int32 K = 0; K < NP; ++K) NotchFull.Remove(InstanceOf(I, K));
+        return false;
+    }
+    // The section's middle, the axis across it the cut goes along (the one the worked face looks along), and the
+    // plane the cut has reached: the whole section's depth that way, taken in from the worked face by the share
+    // of the section gone.
+    FVector Mid = FVector::ZeroVector;
+    for (const FTransform& T : X) Mid += T.GetLocation() / NP;
+    const FQuat Q = X[0].GetRotation();
+    const int32 Axis = FMath::Abs(N.Side.Y) >= FMath::Abs(N.Side.Z) ? 1 : 2;
+    const double Sign = (Axis == 1 ? N.Side.Y : N.Side.Z) >= 0.f ? 1.0 : -1.0;
+    const FVector AxisDir = Axis == 1 ? Q.GetAxisY() : Q.GetAxisZ();
+    double Half = 0;
+    for (const FTransform& T : X)
+        Half = FMath::Max(Half, FMath::Abs(FVector::DotProduct(T.GetLocation() - Mid, AxisDir)) + 50.0 * T.GetScale3D()[Axis]);
+    const double Plane = Sign * (Half - Cut * 2.0 * Half);
+    float Look[kCustomFloats], Fresh[kCustomFloats];
+    MemberLook(I, false, Look);
+    MemberLook(I, true, Fresh);
+    for (int32 K = 0; K < NP; ++K) {
+        const FTransform& T = X[K];
+        const FVector S = T.GetScale3D();
+        const FQuat R = T.GetRotation();
+        const double L = 100.0 * S.X;
+        const double At = (N.T - 0.5) * L, H = FMath::Min(0.5 * N.WidthCm, 0.45 * L);
+        const double N0 = FMath::Max(At - H, -0.5 * L), N1 = FMath::Min(At + H, 0.5 * L);  // the notch, within the piece
+        // A length of the piece from X0 to X1 (cm along it from its middle), its section scaled as given.
+        auto Length = [&](double X0, double X1, const FVector& Shift, const FVector& Section) {
+            if (X1 - X0 < 0.1) return kHidden;
+            return FTransform(R, T.GetLocation() + R.RotateVector(FVector(0.5 * (X0 + X1), 0, 0)) + Shift,
+                              FVector((X1 - X0) / 100.0, Section.Y, Section.Z));
+        };
+        const FTransform Before = Length(-0.5 * L, N0, FVector::ZeroVector, S);
+        const FTransform After = Length(N1, 0.5 * L, FVector::ZeroVector, S);
+        // In the notch, what of this plate lies on the far side of the cut's plane.
+        const double Off = FVector::DotProduct(T.GetLocation() - Mid, AxisDir), E = 100.0 * S[Axis];
+        double Lo = Off - 0.5 * E, Hi = Off + 0.5 * E;
+        if (Sign > 0) Hi = FMath::Min(Hi, Plane);
+        else Lo = FMath::Max(Lo, Plane);
+        FTransform Neck = kHidden;
+        if (Hi - Lo > 0.1) {
+            FVector Section = S;
+            Section[Axis] = (Hi - Lo) / 100.0;
+            Neck = Length(N0, N1, AxisDir * (0.5 * (Lo + Hi) - Off), Section);
+        }
+        const int32 In = InstanceOf(I, K);
+        DrawMember(In, Before);
+        NotchFull.Add(In, T);
+        DrawNotchPart(N.First + 2 * K, After);
+        DrawNotchPart(N.First + 2 * K + 1, Neck);
+        NotchParts->SetCustomData(N.First + 2 * K, MakeArrayView(Look, kCustomFloats), false);
+        NotchParts->SetCustomData(N.First + 2 * K + 1, MakeArrayView(Fresh, kCustomFloats), false);
+    }
+    return true;
+}
+
+void ADestructBuilding::RedrawNotches() {
+    TArray<FTransform, TInlineAllocator<4>> X;
+    for (const auto& [I, N] : Notches) {
+        if (MemberHidden[I]) continue;
+        MemberTransforms(I, X);
+        if (!DrawNotched(I, X))
+            for (int32 K = 0; K < FMath::Min(X.Num(), DrawnCount(I)); ++K) DrawMember(InstanceOf(I, K), X[K]);
+    }
+    bNotchesDirty = false;
 }
 
 void ADestructBuilding::TraceStep() {
@@ -812,6 +1070,7 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     ColourTimer += DeltaSeconds;
     const double TC = FPlatformTime::Seconds();
     if (bColoursDirty || (bShowUtilisation && ColourTimer > 0.1)) UpdateColours();
+    if (bNotchesDirty) RedrawNotches();  // (moving ones are drawn again in SyncInstances too)
     const double ColoursMs = (FPlatformTime::Seconds() - TC) * 1e3;
     // A wrecking ball no other building has stepped this frame: the frame steps it whenever it may touch it.
     ADestructCrane* Crane = bSimulate ? ADestructCrane::Get(GetWorld()) : nullptr;
@@ -885,17 +1144,7 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     }
     const double T1 = FPlatformTime::Seconds();
     LastSimMs = (T1 - T0) * 1e3;
-    int32 Pieces = 0;
-    for (const DynamicEvent& Ev : Frame->takeEvents()) {
-        ++EventCount;
-        if (Ev.kind == DynamicEvent::Kind::Removed || Ev.kind == DynamicEvent::Kind::Detached) {
-            SpawnMemberDebris(static_cast<int32>(Ev.member), Ev);
-            ++Pieces;
-        } else if (Ev.kind == DynamicEvent::Kind::Folded) {
-            UE_LOG(LogDestructBuilding, Log, TEXT("%s: member %u folded by the wrecking ball, %.0f mm deep so far, %.0f %% along it"),
-                   *GetName(), Ev.member, 1e3 * Frame->member(Ev.member).foldDepth, 100.0 * Frame->member(Ev.member).foldAt);
-        }
-    }
+    const int32 Pieces = HandleEvents();
     const double T2 = FPlatformTime::Seconds();
     TraceStep();
     SyncInstances(false);
@@ -955,6 +1204,7 @@ void ADestructBuilding::UpdatePlayerCollision() {
         auto Consider = [&](int32 Tag) {
             FTransform T;
             const bool bOk = Tag >= 0 ? Members->GetInstanceTransform(Tag, T, true) : Slabs->GetInstanceTransform(-1 - Tag, T, true);
+            if (const FTransform* Whole = Tag >= 0 ? NotchFull.Find(Tag) : nullptr) T = *Whole * Members->GetComponentTransform();
             if (!bOk || T.GetScale3D().GetMin() < 0.01) return;  // (hidden)
             // The nearest point of its box (the engine's 1 m cube, scaled), in its own axes.
             const FVector L = T.InverseTransformPosition(World);
@@ -989,6 +1239,7 @@ void ADestructBuilding::UpdatePlayerCollision() {
     for (const int32 Tag : Want) {
         FTransform T;
         const bool bOk = Tag >= 0 ? Members->GetInstanceTransform(Tag, T, true) : Slabs->GetInstanceTransform(-1 - Tag, T, true);
+        if (const FTransform* Whole = Tag >= 0 ? NotchFull.Find(Tag) : nullptr) T = *Whole * Members->GetComponentTransform();
         if (!bOk || T.GetScale3D().GetMin() < 0.01) continue;  // (hidden)
         int32* Has = NearBoxOf.Find(Tag);
         int32 B = Has ? *Has : NearBoxTag.Find(Free);
@@ -1054,6 +1305,7 @@ void ADestructBuilding::SetMemberRemaining(int32 Member, double Remaining) {
     if (!Frame || Member < 0 || Member >= NumMembers()) return;
     Frame->setMemberRemaining(static_cast<uint32>(Member), Remaining);
     bColoursDirty = true;
+    bNotchesDirty |= Notches.Contains(Member);
 }
 
 void ADestructBuilding::ApplyImpulse(const FVector& WorldLocation, const FVector& Impulse) {

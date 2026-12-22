@@ -43,8 +43,12 @@ public:
     // A falling box: World's scale is its size in metres along its own axes (the engine's 1 m cube, scaled).
     // Look: base colour RGB, metallic, roughness, as M_Structure reads from instance data.
     // SpinRadS: angular velocity, rad/s, in world axes.
-    void AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
-                  const FVector& SpinRadS = FVector::ZeroVector);
+    // Returns its slot, or INDEX_NONE.
+    int32 AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
+                   const FVector& SpinRadS = FVector::ZeroVector);
+    // An explosion of KgTnt of TNT at a world location (cm): pieces in reach are thrown (DestructCore's
+    // DebrisWorld::applyBlast), except the slots in Skip. Returns how many moved.
+    int32 ApplyBlast(const FVector& WorldLocation, double KgTnt, TArray<uint32> Skip = {});
     FString DescribeAwake(int32 N) const;  // up to N awake pieces, one per line (diagnostics)
     FString DescribeSolid(int32 Id) const;  // the pieces touching a solid (diagnostics)
     FString DescribeFar(const FVector& Centre, double RadiusM, int32 N) const;  // pieces far from Centre (cm)

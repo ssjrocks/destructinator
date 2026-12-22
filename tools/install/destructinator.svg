@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception -->
+<!-- Launcher icon: a steel-frame tower with its top bays coming down. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <rect x="8" y="8" width="240" height="240" rx="40" fill="#1d2329"/>
+  <rect x="24" y="206" width="208" height="18" rx="4" fill="#4a3b2c"/>
+  <!-- the standing part of the frame -->
+  <g fill="none" stroke="#c9d1d9" stroke-width="9" stroke-linecap="square">
+    <path d="M70 206 V120 M128 206 V120 M186 206 V136"/>
+    <path d="M70 120 H128 M70 163 H186 M128 136 H186"/>
+  </g>
+  <!-- bays breaking off and falling -->
+  <g fill="#e8742a">
+    <rect x="66" y="78" width="66" height="12" rx="2" transform="rotate(-14 99 84)"/>
+    <rect x="136" y="96" width="54" height="11" rx="2" transform="rotate(22 163 101)"/>
+    <rect x="150" y="52" width="14" height="40" rx="2" transform="rotate(35 157 72)"/>
+    <rect x="88" y="40" width="12" height="30" rx="2" transform="rotate(-28 94 55)"/>
+  </g>
+  <g fill="#f2b33d">
+    <rect x="196" y="176" width="16" height="16" rx="2" transform="rotate(18 204 184)"/>
+    <rect x="40" y="186" width="14" height="14" rx="2" transform="rotate(-20 47 193)"/>
+    <rect x="206" y="120" width="10" height="10" rx="1" transform="rotate(40 211 125)"/>
+    <rect x="118" y="30" width="10" height="10" rx="1" transform="rotate(12 123 35)"/>
+  </g>
+</svg>

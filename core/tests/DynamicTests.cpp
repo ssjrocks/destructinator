@@ -512,6 +512,12 @@ TEST(a_beam_end_lying_under_a_pile_keeps_its_debris_till_the_pile_goes) {
     CHECK(hi - z0 < 0.002);
     CHECK_NEAR(f.nodeAddedMass(lb.b), 2000, 1.0);
     CHECK(f.atRest());
+    // More of the pile shifting on to it only presses it into the ground: asleep, it doesn't wake for that either.
+    for (int k = 0; k < 20; ++k) {
+        f.setNodeAddedMass(lb.b, 2000 + 50 * (k % 5));
+        f.advance(0.1);
+    }
+    CHECK(f.atRest());
     f.setNodeAddedMass(lb.b, 0);
     for (int k = 0; k < 100; ++k) f.advance(0.05);  // (at rest the frame averages the debris once an advance)
     std::printf("    with nothing left: %.0f kg on it, risen %.2f m\n", f.nodeAddedMass(lb.b), f.position(lb.b).z() - z0);
@@ -611,11 +617,24 @@ TEST(a_sleeping_node_wakes_for_a_blow_a_load_and_a_lost_member) {
     CHECK(f.position(a).x() > x0 + 0.01);
     f.setNodeForce(a, {0, 0, 0});
     f.advance(4.0);
-    // Debris piling up on it does (its weight goes into the node's balance with the rest).
+    // Debris piling up on it while it lies on the ground only presses it down: it sleeps on.
     f.setNodeAddedMass(c, 200);
     f.advance(0.2);
-    CHECK(!f.nodeAsleep(c));
-    f.advance(4.0);
+    CHECK(f.nodeAsleep(c));
+    // Up in the air it does wake (its weight goes into the node's balance with the rest): a cantilever's tip.
+    {
+        Rod r = cantilever();
+        r.m.selfWeight = true;
+        DynamicSettings cs;
+        cs.restTime = 1e9;
+        cs.massDamping = 50;
+        DynamicFrame g(r.m, cs);
+        g.advance(6.0);
+        CHECK(g.nodeAsleep(r.ids.back()));
+        g.setNodeAddedMass(r.ids.back(), 5.0);
+        g.advance(0.2);
+        CHECK(!g.nodeAsleep(r.ids.back()));
+    }
     // Losing a member wakes both its ends, and what's left of the beam doesn't hang on the stale forces.
     f.breakMember(bc, FailureMode::None);
     CHECK(!f.nodeAsleep(b) && !f.nodeAsleep(c));

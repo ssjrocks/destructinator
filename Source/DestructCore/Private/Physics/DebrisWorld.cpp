@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "Physics/DebrisWorld.h"
+#include "Physics/Blast.h"
 #include "Physics/JoltAccess.h"
 
 #if defined(DC_UNREAL) && DC_UNREAL
@@ -1091,6 +1092,61 @@ std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::
     m->moved.push_back(slot);
     ++m->pieces;
     return slot;
+}
+
+Eigen::Vector3d DebrisWorld::velocity(std::uint32_t slot) const {
+    if (!hasPiece(slot)) return Eigen::Vector3d::Zero();
+    const JPH::Vec3 v = m->sys.GetBodyInterface().GetLinearVelocity(m->piece[slot]);
+    return Eigen::Vector3d(double(v.GetX()), double(v.GetY()), double(v.GetZ()));
+}
+
+int DebrisWorld::applyBlast(const Eigen::Vector3d& at, double kgTnt, const std::vector<std::uint32_t>& skip) {
+    if (kgTnt <= 0) return 0;
+    const double reach = blastReach(kgTnt);
+    const float rf = float(reach);
+    JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
+    m->sys.GetBroadPhaseQuery().CollideAABox(JPH::AABox(toJ(at) - JPH::Vec3::sReplicate(rf), toJ(at) + JPH::Vec3::sReplicate(rf)),
+                                             hits, JPH::SpecifiedBroadPhaseLayerFilter(kBpMoving),
+                                             JPH::SpecifiedObjectLayerFilter(kMoving));
+    JPH::BodyInterface& bi = m->sys.GetBodyInterface();
+    int moved = 0;
+    for (const JPH::BodyID id : hits.mHits) {
+        const std::uint64_t ud = bi.GetUserData(id);
+        if (ud & (kSolidBit | kVehicleBit)) continue;
+        const std::uint32_t sl = std::uint32_t(ud);
+        if (sl >= m->piece.size() || m->piece[sl] != id || std::binary_search(skip.begin(), skip.end(), sl)) continue;
+        JPH::RVec3 jp;
+        JPH::Quat jq;
+        bi.GetPositionAndRotation(id, jp, jq);
+        const Eigen::Vector3d c(double(jp.GetX()), double(jp.GetY()), double(jp.GetZ()));
+        const Eigen::Quaterniond q(double(jq.GetW()), double(jq.GetX()), double(jq.GetY()), double(jq.GetZ()));
+        const JPH::RefConst<JPH::Shape> shape = bi.GetShape(id);
+        if (shape->GetSubType() != JPH::EShapeSubType::Box) continue;
+        const JPH::Vec3 he = static_cast<const JPH::BoxShape*>(shape.GetPtr())->GetHalfExtent();
+        const Eigen::Vector3d half(double(he.GetX()), double(he.GetY()), double(he.GetZ()));
+        // Its point nearest the charge: the blast's distance, and where it pushes.
+        const Eigen::Vector3d local = q.conjugate() * (at - c);
+        const Eigen::Vector3d nearest = c + q * local.cwiseMax(-half).cwiseMin(half);
+        const double r = (nearest - at).norm();
+        if (r > reach) continue;
+        const Eigen::Vector3d off = c - at;
+        if (off.norm() < 1e-6) continue;
+        const Eigen::Vector3d dir = off.normalized();
+        const Eigen::Vector3d J = blastFaceImpulse(r, kgTnt) * boxFacingArea(half, q, dir) * dir;
+        const double dv = J.norm() / std::max(0.01f, m->mass[sl]);
+        if (dv < 0.05) continue;
+        if (m->frozen[sl]) {
+            if (dv < m->s.thawSpeed) continue;
+            m->thawCause = 1;
+            m->thaw(sl);
+            m->thawCause = 0;
+        }
+        bi.AddImpulse(id, toJ(J), toR(nearest));
+        m->vel[sl] += J.cast<float>() / std::max(0.01f, m->mass[sl]);
+        m->stillTime[sl] = 0;
+        ++moved;
+    }
+    return moved;
 }
 
 void DebrisWorld::removePiece(std::uint32_t slot) {

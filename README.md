@@ -5,11 +5,14 @@ jackhammer its columns, cut a fuel tanker open, hole a cargo ship at the waterli
 and watch what physics says happens next: loads finding new paths through the structure, fuel draining and
 burning for as long as it really would, water flooding a hull until it capsizes.
 
-**Status: early, not playable by hand yet.** A test block with two steel-frame towers runs in Unreal, their
-structure simulated live: cut a column and the frame finds new load paths, or the floors above it come down.
-A first-person player has seven tools (hammer to C4), an inspect mode and time controls, all checked in
-scripted offscreen runs. The packaged game holds 120 fps through a collapse (99th percentile, 1080p, Lumen with
-hardware ray tracing, RTX 5080).
+**Status: early: a test block, not a game yet.** Two steel-frame towers (10 and 30 storeys), a concrete tower and
+a brick walk-up stand in Unreal, their structure simulated live: cut a column and the frame finds new load paths,
+or the floors above it come down onto their own rubble. A first-person player has eight tools, held and worked in
+view: hammer, sledge, jackhammer, angle grinder, cutting torch, thermal lance, C4 that breaches brick and concrete
+and blasts what is near, and a wrecking ball on a truck crane; with an inspect mode and time controls, all
+checked in scripted offscreen runs. In the packaged game (1080p, Lumen with hardware ray tracing, RTX 5080) the
+10-storey tower's collapse runs at 6.0 ms a frame at the median and 7.9 ms at the 99th percentile, so 120 fps; the
+30-storey drop at about 11 ms at the median, with 26-37 ms frames at the 99th percentile still to bring down.
 
 ![Steel-frame tower after an interior column was cut](docs/images/test-block-collapse.jpg)
 
@@ -21,6 +24,16 @@ hardware ray tracing, RTX 5080).
 
 Targets: 120 fps on an RTX 5080-class PC, Linux first, Windows later. The first map is Midtown Manhattan,
 built from OpenStreetMap and NYC open data.
+
+## Installing a release
+
+Download `Destructinator-<version>-linux-x86_64.tar.gz` from the releases page and either unpack it and run
+`Destructinator.sh`, or, from a checkout, install it for your user with a launcher in the app menu and on the
+desktop (`~/.local/opt/destructinator`; installing a newer one keeps your settings and logs):
+
+```bash
+tools/install/install.sh Destructinator-<version>-linux-x86_64.tar.gz
+```
 
 ## Building the simulation core
 

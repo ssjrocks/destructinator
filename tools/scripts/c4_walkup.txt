@@ -1,0 +1,29 @@
+# C4 on the brick walk-up's front wall (building 3, facing +y): two blocks (1.14 kg, enough to breach the pier) on
+# its second ground-storey pier, set off and watched from the side. The pier's brick is blown out of the wall by
+# the breach and the blast, not left standing where it was; the wall above arches over the gap.
+waitshaders 600
+wait 1
+cam -40 -4.5 1.5 0 -90
+aim 3 0 1 0
+target
+tool 7
+use 0.1
+use 0.1
+shot c4_walkup_placed
+cam -46.5 2.5 3 -12 -52
+wait 0.5
+alt
+wait 0.03
+shot c4_walkup_blast_a
+wait 0.2
+shot c4_walkup_blast_b
+wait 1
+shot c4_walkup_blast_c
+debrisinfo
+wait 4
+shot c4_walkup_blast_d
+debrisfar 3 15 10
+waitrest 60
+debrisinfo
+shot c4_walkup_rest
+quit

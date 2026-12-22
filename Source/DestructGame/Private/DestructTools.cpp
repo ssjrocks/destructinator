@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "DestructTools.h"
 
+#include <cmath>
+
 namespace {
 
 // Rates are section area removed per second (m^2/s) for steel, concrete, masonry, timber. A tool that
@@ -72,4 +74,11 @@ double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM, double 
         }
     }
     return TntLb / kLbPerKg * kC4PerTnt;
+}
+
+double C4BreachRadius(EDestructMaterial Material, double Kg) {
+    const double K = Material == EDestructMaterial::Masonry ? 0.35 : Material == EDestructMaterial::Concrete ? 0.7 : 0.0;
+    if (K <= 0 || Kg <= 0) return 0.0;
+    const double TntLb = Kg / kC4PerTnt * kLbPerKg;
+    return std::cbrt(TntLb / (K * 1.8)) * 0.3048;
 }

@@ -1,0 +1,15 @@
+# The C4 breach of the walk-up's pier (as c4_walkup.txt) recorded from the detonation at 60 frames a game second for
+# 2.5 s (video.sh plays it at 30 frames a second: half speed):
+#   tools/video.sh tools/scripts/c4_walkup_video.txt build/video/c4_walkup.mp4
+waitshaders 600
+wait 1
+cam -40 -4.5 1.5 0 -90
+aim 3 0 1 0
+tool 7
+use 0.1
+use 0.1
+cam -46.5 2.5 3 -12 -52
+wait 1
+alt
+record 2.5 60
+quit

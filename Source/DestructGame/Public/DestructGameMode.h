@@ -16,6 +16,8 @@
 //   aim B I J S           turn the camera to the middle of that column
 //   use S                 hold the tool on what the crosshair is on for S seconds (C4: place a charge; wrecking
 //                         ball: bring the crane in there and haul the ball back for S seconds, then let go)
+//   hold 1|0              start / stop using the tool and go on at once (screenshots of a tool at work)
+//   held                  log the tool in the hands, its parts and how it has moved since the last `held`
 //   alt                   the tool's second action (C4: detonate; wrecking ball: send the crane away)
 //   target                log what the crosshair is on (building, member, distance, the hit)
 //   craneinfo             log the wrecking ball's state, its hardest blow and what it has broken

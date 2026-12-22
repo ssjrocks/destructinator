@@ -26,7 +26,7 @@ target_link_libraries(DestructCore PUBLIC Eigen3::Eigen)
 target_compile_options(DestructCore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_compile_definitions(DestructCore PUBLIC EIGEN_MPL2_ONLY)
 
-add_executable(dc_tests tests/TestMain.cpp tests/StructureTests.cpp tests/DynamicTests.cpp tests/DebrisTests.cpp tests/CraneTests.cpp)
+add_executable(dc_tests tests/TestMain.cpp tests/StructureTests.cpp tests/DynamicTests.cpp tests/DebrisTests.cpp tests/CraneTests.cpp tests/BlastTests.cpp)
 target_link_libraries(dc_tests PRIVATE DestructCore)
 
 add_executable(dc_bench bench/BenchMain.cpp)

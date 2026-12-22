@@ -71,6 +71,8 @@ public:
     TObjectPtr<UInstancedStaticMeshComponent> Members;
     UPROPERTY(VisibleAnywhere, Category = "Building")
     TObjectPtr<UInstancedStaticMeshComponent> Slabs;
+    UPROPERTY(VisibleAnywhere, Category = "Building")
+    TObjectPtr<UInstancedStaticMeshComponent> NotchParts;  // what is beyond and in each notch (MarkDamage)
 
     // --- Used by tools, the HUD and test scripts -------------------------------------------------
     // The member a hit on this building landed on, or INDEX_NONE.
@@ -88,8 +90,26 @@ public:
     EDestructMaterial MemberMaterial(int32 Member) const;
     // Take section away (tools); at zero the member is gone.
     void SetMemberRemaining(int32 Member, double Remaining);
+    // Where a tool or charge takes the section away (a world point and the face it works from, Unreal axes): the
+    // member is drawn with a notch there, cut in from that face as deep as the share of the section gone, WidthCm
+    // along the member. The first call places it; later ones only widen it.
+    void MarkDamage(int32 Member, const FVector& WorldPoint, const FVector& WorldNormal, float WidthCm);
     // A blow at a world location (N s, Unreal axes) on the nearest node.
     void ApplyImpulse(const FVector& WorldLocation, const FVector& Impulse);
+    // An explosion of KgTnt of TNT at a world location (cm): every member and slab in reach takes the blast's impulse
+    // on the area it shows to it (DestructCore's Physics/Blast.h). Returns the impulse given, N s.
+    double ApplyBlast(const FVector& WorldLocation, double KgTnt);
+    // Members whose surface is within RadiusM of a world location, with that distance (m).
+    void MembersNear(const FVector& WorldLocation, double RadiusM, TArray<TPair<int32, double>>& Out) const;
+    // Members cut through since the last tick become debris now, not at the next tick. Brickwork and concrete
+    // within BreachM of BreachAt (cm), where ChargeKg of C4 went off against it, come away as fragments of about
+    // 25 cm, thrown out from the charge (DestructCore's Physics/Blast.h, breachFragmentSpeed); their debris slots go
+    // to Fragments.
+    void FlushCuts(const FVector& BreachAt = FVector::ZeroVector, double BreachM = 0, double ChargeKg = 0,
+                   TArray<uint32>* Fragments = nullptr);
+    double MemberDensity(int32 Member) const;  // kg/m^3 of its material
+    static FLinearColor MaterialColour(EDestructMaterial Material);  // as drawn
+    double MemberLength(int32 Member) const;   // m
     // Column (i, j) of storey s (0 = ground storey), or INDEX_NONE. In a walk-up: wall i (0 front, 1 right, 2 rear,
     // 3 left), pier or strip j.
     int32 Column(int32 I, int32 J, int32 Storey) const;
@@ -150,8 +170,17 @@ private:
     FVector NodeVelocity(uint32 Node) const;  // component space, cm/s
     void UpdateColours();
     void SpawnMemberDebris(int32 Member, const dc::structure::DynamicEvent& Ev);
-    void SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, EDestructMaterial Material,
-                     const FVector& Spin = FVector::ZeroVector);
+    int32 SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, EDestructMaterial Material,
+                      const FVector& Spin = FVector::ZeroVector);
+    int32 HandleEvents();  // spawns debris for the members gone; returns how many
+    // Splits a piece of a member (component space, its own scale in m) that the breach reaches into fragments, those
+    // within the breach thrown out; false if the breach doesn't reach it.
+    bool SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat);
+    struct FBreach {
+        FVector At = FVector::ZeroVector;  // component space, cm
+        double RadiusCm = 0, ChargeKg = 0;
+        TArray<uint32>* Fragments = nullptr;
+    } Breach;
     int32 LevelOf(double Z) const;  // floor level at height Z (m): 0 the ground
 
     // Shared pointers: they destroy the solver with its full type known, wherever the last one goes.
@@ -184,13 +213,14 @@ private:
     // the debris world move at once (the step at the end of this frame takes them there).
     void DrawMember(int32 Instance, const FTransform& T);
     void DrawSlab(int32 Panel, const FTransform& T);
+    void DrawNotchPart(int32 Instance, const FTransform& T);
     void DrawLate();  // last frame's moves
     bool bDrawLate = false;
     // Rubble (SetRubble): taken since the first call, from within this region of the frame's space (as built,
     // grown by its height: what falls lands within it).
     bool bRubble = false;
     FVector RubbleLo = FVector::ZeroVector, RubbleHi = FVector::ZeroVector;
-    TArray<TPair<int32, FTransform>> LateMembers, LateSlabs;
+    TArray<TPair<int32, FTransform>> LateMembers, LateSlabs, LateNotchParts;
     // Collision for the player. The meshes have none: an instance's collision body moves with it, and in the
     // 30-storey drop moving 10 000 of them took 13-21 ms a frame. Boxes stand in for the members and slabs near
     // the player instead (what the player walks on and bumps into); what the player aims at is traced in the
@@ -201,6 +231,24 @@ private:
     TArray<int32> NearBoxTag;          // the instance a box stands for (slab P: -1 - P), MIN_int32 when free
     TArray<FTransform> NearBoxPlaced;  // where it was last put
     TMap<int32, int32> NearBoxOf;      // tag to box
+    // Notches (MarkDamage), by member: where along it (0-1 of its drawn length), the worked face's direction in its
+    // own axes, how wide; its pieces beyond the notch and in it are NotchParts' instances from First, two for each of
+    // its drawn pieces (plates, joists). The member's own instances show the part before the notch.
+    struct FNotch {
+        float T = 0.5f;
+        FVector3f Side = FVector3f(0, 1, 0);
+        float WidthCm = 1.f;
+        int32 First = INDEX_NONE;
+    };
+    TMap<int32, FNotch> Notches;
+    TMap<int32, FTransform> NotchFull;  // a notched member's instance -> its whole box (for the player's collision)
+    bool bNotchesDirty = false;
+    // Draws member I's pieces X (component space) with its notch; false (nothing drawn) if it has none to show.
+    bool DrawNotched(int32 I, const TArray<FTransform, TInlineAllocator<4>>& X);
+    void RedrawNotches();
+    // Member I's colour, metallic and roughness as its instances' custom data (5 floats); bFresh: of the material
+    // freshly cut or broken open (the inside of a notch).
+    void MemberLook(int32 I, bool bFresh, float* Out) const;
     bool bShowUtilisation = false;
     bool bColoursDirty = true;
     double ColourTimer = 0;

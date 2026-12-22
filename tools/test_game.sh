@@ -11,7 +11,9 @@
 # over the gap, and it comes to rest; then tools/scripts/crane.txt, that the truck crane drives, brakes, sets its
 # outriggers, slews, luffs, reels the ball in and lets it fall free, folds a steel column of the 10-storey tower, and
 # drops the ball through the walk-up's roof; then tools/scripts/stand.txt, that the player lands on a floor, is
-# stopped by a column and aims at it (the buildings' meshes have no collision: boxes stand in near the player).
+# stopped by a column and aims at it (the buildings' meshes have no collision: boxes stand in near the player); then
+# tools/scripts/held_c4_test.txt, that every tool is held and moves as it works, and that two blocks of C4 blow a pier
+# out of the walk-up's brick wall, the wall above standing.
 # Exit 0 if every check passes. Log: build/logs/game.log. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -138,5 +140,34 @@ srow() { echo "$st" | sed -n "$1p"; }
 check2 "the player lands on the first floor"     "$(srow 1 | awk '{print ($3 >= 5.7 && $3 <= 6.3)}')" "$(srow 1)"
 check2 "a column stops the player"               "$(srow 2 | awk '{d = sqrt(($1 + 9) ^ 2 + ($2 - 9) ^ 2); print ($3 >= 5.7 && d >= 0.4 && d <= 0.8)}')" "$(srow 2)"
 check2 "the player aims at that column"          "$(srow 3 | awk '{print ($4 == 31)}')" "$(srow 3)"
+errors
+
+"$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/held_c4_test.txt" || { echo "test_game: the held/C4 run failed" >&2; exit 1; }
+expect "held/C4 script ran to the end"          'DcScript: quit'
+# "held: NAME, P parts, stroke LO to HI deg, disc up to R rev/s, work up to W, V0 to V1 parts in view, C cut by the
+# near plane": each tool at rest, then at work. Fields 1-8 of a row; in two rows side by side, 9-16 are the second's.
+hd=$(grep -oE 'DcScript: held: .*' "$log" | sed -E 's/.*held: [^,]+, ([0-9]+) parts, stroke (-?[0-9]+) to (-?[0-9]+) deg, disc up to ([0-9.]+) rev\/s, work up to ([0-9.]+), ([0-9]+) to ([0-9]+) parts in view, ([0-9]+) cut by the near plane/\1 \2 \3 \4 \5 \6 \7 \8/')
+hrow() { echo "$hd" | sed -n "$1p"; }
+check2 "every tool is in the hands"             "$(echo "$hd" | awk 'NF == 8 && $1 >= 2 {n++} END {print (n == 13)}')" "$(echo "$hd" | awk '{print $1}' | tr '\n' ' ')parts"
+check2 "the hammer rests, then swings through its stroke" "$(echo "$(hrow 1) $(hrow 2)" | awk '{print ($2 == $3 && $10 <= -15 && $11 >= 45)}')" "$(hrow 1) / $(hrow 2)"
+check2 "the sledge swings through its stroke"   "$(hrow 4 | awk '{print ($2 <= 10 && $3 >= 75)}')" "$(hrow 4)"
+check2 "the jackhammer leans in and shakes"     "$(echo "$(hrow 5) $(hrow 6)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 5) / $(hrow 6)"
+check2 "the grinder's disc spins up"            "$(echo "$(hrow 7) $(hrow 8)" | awk '{print ($4 == 0 && $12 >= 30)}')" "$(hrow 7) / $(hrow 8)"
+check2 "the torch's jet burns"                  "$(echo "$(hrow 9) $(hrow 10)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 9) / $(hrow 10)"
+check2 "the lance burns"                        "$(echo "$(hrow 11) $(hrow 12)" | awk '{print ($5 == 0 && $13 >= 0.9)}')"
+# On screen as the camera draws it (DestructHeldTool::Measure): at least half of each tool's parts in view all through
+# its motion, and none cut away by the near clip plane (which hid the remote and the torch's handle before 0.5.0).
+check2 "every tool stays in view, none cut away" "$(echo "$hd" | awk '$8 == 0 && 2 * $6 >= $1 {n++} END {print (n == 13)}')" "$(echo "$hd" | awk '{printf "%s/%s in view, %s cut; ", $6, $1, $8}')" "$(hrow 11) / $(hrow 12)"
+# The grinder is the first tool to bite the steel column (the hammers and the breaker don't): its kerf is the notch.
+expect "the grinder notches the steel column"   'member [0-9]+ notched [0-9]+ % along it, worked from \(-?[0-9.]+ -?[0-9.]+\) across it, 1\.0 cm wide'
+blast=$(grep -oE 'Blast of 1\.14 kg of C4 at .*: [0-9]+ fragments thrown from a [0-9.]+ m breach, [0-9]+ debris' "$log" |
+        sed -E 's/.*: ([0-9]+) fragments thrown from a ([0-9.]+) m breach, ([0-9]+) debris/\1 \2 \3/')
+w3c=$(grep -oE 'building 3: .*highest [0-9.na-]+ m.*' "$log" | tail -1)
+far=$(grep -oE '[0-9]+ pieces beyond 15.0 m' "$log" | tail -1 | grep -oE '^[0-9]+')
+expect "two C4 blocks cut the walk-up's pier"    'Detonated 1\.14 kg of C4 on 1 members, 1 cut through'
+check2 "the breach throws the pier's brick out" "$(echo "$blast" | awk '{print ($1 >= 10 && $2 >= 0.4 && $2 <= 0.7)}')" "fragments, breach m, debris pushed: $blast"
+check2 "nothing is thrown beyond 15 m"           "$([ "${far:-1}" -eq 0 ] && echo 1 || echo 0)" "${far:-?} pieces beyond 15 m"
+check2 "the wall above stands and comes to rest" "$(echo "$w3c" | awk '{for (i = 1; i < NF; ++i) if ($i == "highest") h = $(i + 1)} END {print (h >= 16.4)}')" "$w3c"
+check2 "the walk-up comes to rest after the blast" "$([ "$(grep -c 'DcScript: all buildings at rest' "$log")" -ge 2 ] && echo 1 || echo 0)" "$(grep -oE 'DcScript: all buildings at rest.*' "$log" | tail -1)"
 errors
 exit $fail

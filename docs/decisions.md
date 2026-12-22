@@ -2,6 +2,44 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-22: C4 explodes; tools are held, worked and leave notches
+
+From the 0.5.0 playtest: C4 only cut what it was on, as if by a thin wire, and nothing happened until the player
+walked through the cut; the hammer and grinder showed nothing in the hands, no blows and no marks.
+
+- **C4 breaches and blasts** (docs/blast.md). Brick and concrete within the charge's breach radius (US Army
+  P = R³KC) break out as fragments thrown by their share of the charge (Gurney), and an air blast after Kinney &
+  Graham, reflected on faces, pushes every frame node, slab, debris piece and the player in reach. The cut and the
+  breach do the damage; the blast's push is spread over the frame's nodes (in `tools.txt`, 2.85 kg of C4 cutting a
+  steel column gave 133 000 N s over the whole 10-storey tower, and it stood). So a block on a steel column of the
+  big tower cuts a share of its section and leaves it standing, and two on a brick pier blow the pier out.
+- **Members cut through drop as debris in the same tick**, not the next one. The cut used to wait for the next
+  frame step, which a frame at rest doesn't take until something wakes it: the player walking into it.
+- **Effects are physical in brightness, not tuned by eye.** The exposure follows a 75 000 lux sun, so a fireball
+  drawn at a few hundred cd/m² was invisible against a sunlit wall. They are instanced spheres with soft edges, not
+  particle systems: one draw for each kind, nothing to compile, and no plugin.
+- **The tools in the hands are built from the engine's basic shapes at run time**, in the first-person view
+  (Unreal 5.9's first-person rendering: its own field of view and scale, so they don't sink into walls). No
+  meshes to license; the project's art rules (own or CC0) hold.
+- **The near clip plane is 2 cm, not the engine's 10 cm.** The first-person scale (0.3) pulls the tools toward the
+  eye, and at 10 cm the plane cut away everything held within 33 cm: the first screenshots showed the crane's
+  remote missing, the torch as a bare nozzle, the lance without its holder and the grinder sliced. At 2 cm parts
+  stay whole beyond 6.7 cm. Depth is reversed-Z float, whose precision relative to distance doesn't depend on the
+  near plane, so the city's far distances lose nothing. The hammers' strokes turn in a plane aimed in at the
+  crosshair and no longer swing back past the eye. `held` reports how many parts are in view and how many are cut,
+  from the parts' real transforms; the test asks for half of every tool's parts in view through its whole motion
+  and none cut.
+- **A member being worked is drawn with a notch** cut in from the face the tool works on, as deep as the share of
+  its section gone: the solver has no geometry for the cut (a member is a beam element with a section), so the
+  notch shows the section the solver uses, not a shape it knows. Its collision box near the player stays whole.
+- **A bare tower frame doesn't tip as one block, and that is kept.** Removing the front rows of the big tower's
+  columns dropped the front bays straight down. Felling cuts (`dc_collapse ... wedge=N`, columns cut in a wedge
+  from one corner) on the 10- and 30-storey towers, steel and concrete, give the same: the bays over the cut tear
+  off their beams and fall straight; only a lone slender row of columns tips (30 storeys, wedge 6: 37 m of lean).
+  A beam-and-slab frame's connections can't carry a block's weight in bending across a whole bay, which is how
+  bare frames come down (the standing part of Champlain Towers stood after the rest fell). Real towers tip because
+  of their cores and bracing; those come with them, later.
+
 ## 2026-12-22: a fallen frame rests on its rubble; debris stays on a node lying on the ground
 
 The walk-up never came to rest after its long party-wall cut: for 211 s some node was always awake. Each cause
@@ -38,6 +76,11 @@ run repeated.
   risen through the pile and went after it was back on the ground. Kept on the ground, the weight it doesn't need
   goes into the ground, not its members, and the end stays down. The walk-up's long cut came to rest in 3 of 3
   runs, 37-91 s into the test's 150 s (1 of 3 before); without the rule, 0 of 3, and once its walls fell.
+- **More debris on a node lying on the ground or rubble doesn't wake it either**: it only presses the node harder
+  on what holds it. The packaged game's walk-up came to rest in only 2 of 4 runs: the rubble creeps for minutes
+  after the collapse, shifting 2-5 % of the weight on the beam ends under it on and off thousands of times a
+  minute, and each shift on woke an end and its neighbours. After: 6 of 6 headless runs at rest 27-85 s after the
+  long cut.
   What it costs: a node on the ground whose pile has partly gone keeps the whole of it (its friction and how a
   blow moves it are those of the heavier node) until it is lifted or nothing at all is left on it.
 - **Tried for the same and taken out again:**

@@ -165,7 +165,8 @@ away from the pieces on it lost its share at once and got it back as it sprang u
 load pumped light beam ends up and down. In the 30-storey drop a 320 kg beam end
 went between 0.2 t and 10.6 t of debris and 0.26 m and 0.84 m every 0.8 s, for minutes. So debris joins a node
 over about 2 s (`addedMassTime`; landing blows still arrive at once). None leaves a node lying on the ground or
-rubble while anything is left on it: what it doesn't need goes into the ground. (Let go there, a joist end pushed
+rubble while anything is left on it: what it doesn't need goes into the ground; and more of it arriving on such a
+node doesn't wake it at rest (it only presses it harder on what holds it up). (Let go there, a joist end pushed
 up by its beam under a pile, its share 64 kg on the ground and 2.7 t 45 cm up, rose through the pile before the
 weight came and was back down before it went, 45 cm every 4.5 s for minutes.) When the frame comes to rest, every node
 takes up the rest of its debris at once, and only one still short by more than would wake a frame at rest (2 %
@@ -224,7 +225,8 @@ when its box goes; rubble lying on a node or round its centre doesn't hold it; a
 end's contact sphere moves it 0.005 mm; debris on a 50 kg beam tip damps it by 2.5 x 50 / 2M (1.14 /s measured,
 1.16 expected); debris on fixed or gone nodes never wakes a frame at rest; a beam end lying on the ground under
 2 t of a pile, pushed up with 8.6 kN, stays down and keeps the 2 t when the pile's share moves off it (64 kg left),
-and is lifted once nothing is left on it.
+stays at rest while 0-200 kg more shifts on and off it, and is lifted once nothing is left on it; a node at rest
+on the ground sleeps on under 200 kg of new debris, and a cantilever's tip in the air wakes for 5 kg.
 
 Designed steel towers, one ground column cut suddenly, ground at z = 0 (`dc_bench`, 16 threads):
 
@@ -386,6 +388,21 @@ Checked (`core/tests/DynamicTests.cpp`):
 
 Not modelled: cracking beyond the crater (the section loses only what is crushed); a slab cracking partly (it holds
 or breaks whole); folding of concrete or timber members (they break out whole, which is what they do).
+
+### Blast (`applyBlast`, 2026-12-22)
+
+An explosion gives the frame one impulse at each node (docs/blast.md): each member is sampled about every 25 cm
+along its length, each piece showing its section's outline to the charge, with the net impulse per area of the
+air blast on a face (Kinney & Graham's incident impulse, reflected) shared between the member's two nodes by where
+along it the piece is; each slab is sampled at 4 x 4 points, pushed along its normal. A frame at rest wakes for it.
+What the charge cuts and breaches is taken off the members' sections first (the game's `Detonate`), so the push
+lands on the frame as cut. Checked (`BlastTests.cpp`, 6 tests): Kinney & Graham's overpressure (1 MPa at 1 m and
+10 kPa at 10 m from 1 kg, within 20 %) and impulse (117 Pa s at 1 m, within 5 %) and their cube-root scaling; the
+net push on a face, the incident impulse far off and 5-7 times it at 0.3 m; Gurney's open-faced sandwich (0.5477
+sqrt(2E) at a mass ratio of 1, sqrt(3)/400 at 200); the area a box shows; a beam beside a charge pushed away with
+the integral of the impulse on its face (within 3 %, sampled every 25 cm) and not along it, and nothing beyond
+the reach; debris thrown and thawed only within reach; and the breach fragments' total push (sqrt(3)/2 sqrt(2E)
+per kg of charge, within 1 %).
 
 ### Threads
 

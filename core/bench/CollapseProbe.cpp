@@ -5,7 +5,11 @@
 // so a collapse that throws parts of the frame about shows without the game.
 //
 // Usage: dc_collapse [seconds] [column i] [column j] [trace | follow N T] [concrete] [under=F] [walkup] [width=N]
-// concrete: the concrete tower. under=F: designed for F times its loads, then loaded fully (under-designed).
+//                    [floors=N] [bays=N] [rows=N] [wedge=N]
+// concrete: the concrete tower. floors=N, bays=N: the tower's size (10 and 4 by default; the game's tallest is 30
+// and 6). rows=N: cut every ground column in the first N rows (j < N) instead of one, and print each row line's
+// roof every second (how far it has dropped and leans), to tell a block toppling from one coming straight down.
+// wedge=N: a felling cut (row j's columns on storeys below N-j), with the same report. under=F: designed for F times its loads, then loaded fully (under-designed).
 // walkup: the brick walk-up instead; i is the wall (0 front, 1 right, 2 rear, 3 left), j the pier or strip, and
 // width=N takes out N of them side by side from there.
 // With trace, the first node to pass 30 m/s gets its last second printed frame by frame. With follow N T, node N
@@ -38,13 +42,19 @@ int main(int argc, char** argv) {
     const int ci = argc > 2 ? std::atoi(argv[2]) : 2, cj = argc > 3 ? std::atoi(argv[3]) : 2;
     bool concrete = false, walkup = false;
     double under = 1.0;
-    int width = 1;
+    int width = 1, floors = 10, bays = 4, rows = 0, wedge = 0;
     for (int a = 4; a < argc; ++a) {
         if (std::strcmp(argv[a], "concrete") == 0) concrete = true;
         if (std::strcmp(argv[a], "walkup") == 0) walkup = true;
         if (std::strncmp(argv[a], "under=", 6) == 0) under = std::atof(argv[a] + 6);
         if (std::strncmp(argv[a], "width=", 6) == 0) width = std::atoi(argv[a] + 6);
+        if (std::strncmp(argv[a], "floors=", 7) == 0) floors = std::atoi(argv[a] + 7);
+        if (std::strncmp(argv[a], "bays=", 5) == 0) bays = std::atoi(argv[a] + 5);
+        if (std::strncmp(argv[a], "rows=", 5) == 0) rows = std::atoi(argv[a] + 5);
+        if (std::strncmp(argv[a], "wedge=", 6) == 0) wedge = std::atoi(argv[a] + 6);
     }
+    // Roof nodes by row line (rows=N): their indices, for the lean report.
+    std::vector<std::vector<std::uint32_t>> roofRows;
     Model model;
     std::vector<std::uint32_t> cut;
     if (walkup) {
@@ -57,8 +67,8 @@ int main(int argc, char** argv) {
         model = std::move(w.model);
     } else {
         TowerSpec spec = concrete ? concreteTowerSpec() : TowerSpec{};
-        spec.baysX = spec.baysY = 4;
-        spec.floors = 10;
+        spec.baysX = spec.baysY = bays;
+        spec.floors = floors;
         spec.span = 9.0;
         spec.storeyHeight = 4.0;
         TowerSpec designed = spec;
@@ -73,7 +83,20 @@ int main(int argc, char** argv) {
             mass += t.model.sections[mem.section].massPerLength * (t.model.nodes[mem.n1].pos - t.model.nodes[mem.n0].pos).norm();
         std::printf("%s tower: ground column %.2f x %.2f m, beam %.2f deep x %.2f m, frame %.0f t\n",
                     concrete ? "concrete" : "steel", col.depth, col.width, beam.depth, beam.width, mass / 1e3);
-        cut.push_back(t.column(ci, cj, 0));
+        if (rows > 0 || wedge > 0) {
+            for (int j = 0; j < rows; ++j)
+                for (int i = 0; i <= bays; ++i) cut.push_back(t.column(i, j, 0));
+            // A felling cut, as demolition crews make to tip a frame over: the front row's columns out on the first
+            // N storeys, the next row's on N-1, and so on, so the front comes down first and the frame leans out.
+            for (int j = 0; j < wedge; ++j)
+                for (int s = 0; s < wedge - j; ++s)
+                    for (int i = 0; i <= bays; ++i) cut.push_back(t.column(i, j, s));
+            roofRows.resize(bays + 1);
+            for (int j = 0; j <= bays; ++j)
+                for (int i = 0; i <= bays; ++i) roofRows[j].push_back(t.node(i, j, floors));
+        } else {
+            cut.push_back(t.column(ci, cj, 0));
+        }
         model = std::move(t.model);
     }
     const SolveResult st = solveStatic(model);
@@ -239,6 +262,24 @@ int main(int argc, char** argv) {
                                     hist[h][n].z, hist[h][n].vz, hist[h][n].v, hist[h][n].m);
                 return 0;
             }
+        }
+        if (!roofRows.empty() && k % 60 == 0) {
+            // Each row line's roof: how far down it has come and how far it leans out (y, away from the cut rows
+            // is +), and how many of its nodes are still joined to the frame.
+            std::printf("  roof at %.0f s:", k * frame);
+            for (std::size_t j = 0; j < roofRows.size(); ++j) {
+                double dz = 0, dy = 0;
+                int n = 0;
+                for (const std::uint32_t r : roofRows[j]) {
+                    if (f.nodeMass(r) <= 0) continue;
+                    dz += f.position(r).z() - model.nodes[r].pos.z();
+                    dy += f.position(r).y() - model.nodes[r].pos.y();
+                    ++n;
+                }
+                if (n) std::printf("  row %zu: down %.1f lean %.1f m", j, -dz / n, dy / n);
+                else std::printf("  row %zu: gone", j);
+            }
+            std::printf("\n");
         }
         if (k % 30) continue;
         double fastest = 0, top = -1e300;

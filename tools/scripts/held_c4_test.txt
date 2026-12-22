@@ -1,0 +1,67 @@
+# Headless checks (tools/test_game.sh) of the tools in the hands and of C4 on brick.
+# 1. Each working tool on the 10-storey tower's corner ground column (building 0, column 0 0, storey 0; as
+#    tools.txt): `held` at rest, then after 1.5 s at work: the hammers swing through their strokes, the jackhammer
+#    leans in, the grinder's disc spins up, the torch's and lance's flames burn.
+# 2. Two blocks of C4 on the brick walk-up's second front pier (building 3; as c4_walkup.txt): the pier is cut,
+#    its brick thrown out of the breach, nothing far, the wall above stands and it comes to rest.
+wait 1
+cam -19.1 18 1.0 0 0
+aim 0 0 0 0
+tool 1
+wait 0.3
+held
+hold 1
+wait 1.5
+held
+hold 0
+tool 2
+wait 0.3
+held
+hold 1
+wait 1.5
+held
+hold 0
+tool 3
+wait 0.3
+held
+hold 1
+wait 1.5
+held
+hold 0
+tool 4
+wait 0.3
+held
+hold 1
+wait 1.5
+held
+hold 0
+tool 5
+wait 0.3
+held
+hold 1
+wait 1.5
+held
+hold 0
+tool 6
+wait 0.3
+held
+hold 1
+wait 1.5
+held
+hold 0
+tool 7
+wait 0.3
+held
+waitrest 60
+cam -40 -4.5 1.5 0 -90
+aim 3 0 1 0
+target
+use 0.1
+use 0.1
+alt
+wait 4
+debrisinfo
+debrisfar 3 15 10
+waitrest 60
+debrisinfo
+quit

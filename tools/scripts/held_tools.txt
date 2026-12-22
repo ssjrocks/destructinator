@@ -1,0 +1,55 @@
+# Each tool in the hands, at rest and at work, on the 10-storey tower's corner ground column (building 0, column
+# 0 0, storey 0; as tools.txt): screenshots held_<tool>_rest and held_<tool>_work. The hammers are caught mid-swing.
+waitshaders 600
+wait 2
+cam -19.1 18 1.0 0 0
+aim 0 0 0 0
+tool 1
+wait 0.3
+shot held_hammer_rest
+hold 1
+wait 0.35
+shot held_hammer_work
+hold 0
+tool 2
+wait 0.3
+shot held_sledge_rest
+hold 1
+wait 1.0
+shot held_sledge_work
+hold 0
+tool 3
+wait 0.3
+shot held_jackhammer_rest
+hold 1
+wait 0.6
+shot held_jackhammer_work
+hold 0
+tool 4
+wait 0.3
+shot held_grinder_rest
+hold 1
+wait 0.8
+shot held_grinder_work
+hold 0
+tool 5
+wait 0.3
+shot held_torch_rest
+hold 1
+wait 0.8
+shot held_torch_work
+hold 0
+tool 6
+wait 0.3
+shot held_lance_rest
+hold 1
+wait 0.8
+shot held_lance_work
+hold 0
+tool 7
+wait 0.3
+shot held_c4
+tool 8
+wait 0.3
+shot held_remote
+quit

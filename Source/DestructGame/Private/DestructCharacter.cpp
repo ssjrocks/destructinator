@@ -4,6 +4,9 @@
 #include "DestructBuilding.h"
 #include "DestructCrane.h"
 #include "DestructDebris.h"
+#include "DestructEffects.h"
+#include "DestructHeldTool.h"
+#include "Physics/Blast.h"
 #include "DestructGameMode.h"
 
 #include "Camera/CameraComponent.h"
@@ -51,6 +54,15 @@ ADestructCharacter::ADestructCharacter() {
     Camera->SetRelativeLocation(FVector(0, 0, 70.f));  // eye height 1.6 m above the floor
     Camera->bUsePawnControlRotation = true;
     Camera->SetFieldOfView(90.f);
+    // The tool in the hands is drawn with the engine's first-person rendering: the same field of view, but scaled
+    // to 30 % towards the eye, so it never pokes into a wall the player stands against (the capsule keeps the eye
+    // 35 cm off; the tools reach 30-130 cm).
+    Camera->SetEnableFirstPersonFieldOfView(true);
+    Camera->SetFirstPersonFieldOfView(90.f);
+    Camera->SetEnableFirstPersonScale(true);
+    Camera->SetFirstPersonScale(0.3f);
+    Held = CreateDefaultSubobject<UDestructHeldTool>(TEXT("HeldTool"));
+    Held->SetupAttachment(Camera);
     bUseControllerRotationYaw = true;
     UCharacterMovementComponent* Move = GetCharacterMovement();
     Move->MaxWalkSpeed = 450.f;
@@ -484,26 +496,40 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
     ADestructBuilding* B = TargetBuilding.Get();
     if (!B || TargetMember == INDEX_NONE || TargetDistance > Spec.Reach * 100.f) {
         ToolStatus = TEXT("nothing in reach");
+        if (Spec.BlowsPerSecond > 0) BlowTimer = FMath::Fmod(BlowTimer + DeltaSeconds, 1.f / Spec.BlowsPerSecond);  // swings at air
         return;
     }
     const double Area = B->MemberArea(TargetMember);
     const double Rate = Spec.CutRate[static_cast<int>(B->MemberMaterial(TargetMember))] *
                         FMath::Clamp(CVarToolPower.GetValueOnGameThread(), 1.f, 100.f);
     double Removed = 0;
+    int32 Blows = 0;
     if (Spec.BlowsPerSecond > 0) {
         BlowTimer += DeltaSeconds;
         const float Period = 1.f / Spec.BlowsPerSecond;
         while (BlowTimer >= Period) {
             BlowTimer -= Period;
             Removed += Rate * Period;
+            ++Blows;
             B->ApplyImpulse(TargetHit.ImpactPoint, GetViewRotation().Vector() * Spec.Impulse);
         }
     } else {
         Removed = Rate * DeltaSeconds;
     }
+    ToolEffects(DeltaSeconds, Blows, B->MemberMaterial(TargetMember), Rate);
     const double Left = B->MemberRemaining(TargetMember);
     if (Removed > 0) B->SetMemberRemaining(TargetMember, Left - Removed / Area);
     const double Now = B->MemberRemaining(TargetMember);
+    if (Removed > 0 && Now > 0) {
+        // The notch it leaves: a saw's or torch's kerf (a grinder's 3 mm drawn 1 cm, to be seen at all), or what
+        // chipping breaks out, as wide as it is deep and a little more.
+        const double DepthCm = 100.0 * FMath::Max(B->MemberDepth(TargetMember), B->MemberWidth(TargetMember)) * (1.0 - Now);
+        const float Width = Tool == EDestructTool::AngleGrinder   ? 1.0f
+                            : Tool == EDestructTool::OxyTorch     ? 1.5f
+                            : Tool == EDestructTool::ThermalLance ? 4.0f
+                                                                  : float(6.0 + DepthCm);
+        B->MarkDamage(TargetMember, TargetHit.ImpactPoint, TargetHit.ImpactNormal, Width);
+    }
     if (Rate <= 0)
         ToolStatus = TEXT("makes no impression on this material");
     else if (Now <= 0)
@@ -511,6 +537,62 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
     else
         ToolStatus = FString::Printf(TEXT("%.1f %% of the section gone, %.0f s more to cut through"), (1.0 - Now) * 100.0,
                                      Now * Area / Rate);
+}
+
+void ADestructCharacter::ToolEffects(float DeltaSeconds, int32 Blows, EDestructMaterial Material, double Rate) {
+    ADestructEffects* FX = ADestructEffects::Get(GetWorld());
+    if (!FX) return;
+    const FVector At = TargetHit.ImpactPoint + TargetHit.ImpactNormal * 1.0, N = TargetHit.ImpactNormal;
+    const bool bSteel = Material == EDestructMaterial::Steel, bBites = Rate > 0;
+    const FLinearColor Colour = ADestructBuilding::MaterialColour(Material);
+    // Continuous tools: so many particles a second, a whole number each frame.
+    auto Owed = [this, DeltaSeconds](float PerSecond) {
+        EmitDebt += PerSecond * DeltaSeconds;
+        const int32 N = FMath::FloorToInt32(EmitDebt);
+        EmitDebt -= float(N);
+        return N;
+    };
+    // Off the face and down: where hot metal and grit thrown off a cut go.
+    const FVector OutDown = (N * 0.6 - FVector::UpVector).GetSafeNormal();
+    const float Frame = FMath::Max(1.5f * DeltaSeconds, 0.01f);  // a glow kept up a frame at a time
+    switch (Tool) {
+        case EDestructTool::Hammer:
+        case EDestructTool::Sledgehammer: {
+            const bool bBig = Tool == EDestructTool::Sledgehammer;
+            for (int32 I = 0; I < Blows; ++I) {
+                if (bSteel) FX->Sparks(At, N, bBig ? 10 : 4, bBig ? 500.0 : 300.0, 70.f);
+                else FX->Dust(At, N, bBites ? (bBig ? 16 : 6) : 2, Colour, bBig ? 18.f : 8.f);
+            }
+            break;
+        }
+        case EDestructTool::Jackhammer:
+            if (bSteel) FX->Sparks(At, N, Owed(40.f), 300.0, 70.f);
+            else FX->Dust(At, N, Owed(bBites ? 30.f : 6.f), Colour, 12.f);
+            break;
+        case EDestructTool::AngleGrinder:
+            // Off steel, a stream of sparks along the disc's rim, fast; off brick and concrete, a plume of dust.
+            if (bSteel) FX->Sparks(At, OutDown, Owed(400.f), 1500.0, 20.f);
+            else FX->Dust(At, N, Owed(bBites ? 25.f : 5.f), Colour, 10.f);
+            break;
+        case EDestructTool::OxyTorch:
+            // Steel burns where the oxygen hits it, white-orange, and the slag blows out the back as sparks. Other
+            // materials only glow a little under the flame.
+            if (bSteel && bBites) {
+                FX->Sparks(At, OutDown, Owed(150.f), 500.0, 30.f);
+                FX->Glow(At, 3.f, FLinearColor(1.0f, 0.6f, 0.25f), 4e4f, Frame);
+            } else {
+                FX->Glow(At, 2.f, FLinearColor(1.0f, 0.3f, 0.06f), 3e3f, Frame);
+            }
+            break;
+        case EDestructTool::ThermalLance:
+            // Burning iron at 4000 C: a white spot and a shower of sparks off anything.
+            FX->Sparks(At, (N - FVector::UpVector * 0.4).GetSafeNormal(), Owed(300.f), 700.0, 55.f);
+            FX->Glow(At, 6.f, FLinearColor(1.0f, 0.85f, 0.6f), 1e5f, Frame);
+            if (!bSteel) FX->Dust(At, N, FMath::RandRange(0, 1), Colour, 10.f);
+            break;
+        default:
+            break;
+    }
 }
 
 void ADestructCharacter::PlaceCharge() {
@@ -522,6 +604,7 @@ void ADestructCharacter::PlaceCharge() {
     // The block, 28 x 5 x 5 cm, against the member's face.
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    ADestructEffects::Get(GetWorld());  // there before the blast, so its fireball shows on the blast's own frame
     const FTransform Xf(TargetHit.ImpactNormal.Rotation(), TargetHit.ImpactPoint + TargetHit.ImpactNormal * 2.5,
                         FVector(0.05, 0.28, 0.05));
     AStaticMeshActor* Mesh = GetWorld()->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Xf, Params);
@@ -552,33 +635,131 @@ void ADestructCharacter::Detonate() {
         ToolStatus = TEXT("no charges placed");
         return;
     }
-    // A contact charge cuts the share of the section its mass is of what a full cut needs.
-    TMap<TPair<ADestructBuilding*, int32>, double> Kg;
+    // Blocks within 50 cm of each other go off as one charge.
+    struct FGroup {
+        FVector At = FVector::ZeroVector, Normal = FVector::ZeroVector;
+        double Kg = 0;
+        int32 N = 0;
+        TMap<TPair<ADestructBuilding*, int32>, double> OnMember;
+    };
+    TArray<FGroup> Groups;
     for (const FCharge& Ch : Charges) {
-        if (AActor* M = Ch.Mesh.Get()) M->Destroy();
-        if (ADestructBuilding* B = Ch.Building.Get()) Kg.FindOrAdd({B, Ch.Member}) += kC4BlockKg;
+        const AActor* Block = Ch.Mesh.Get();
+        ADestructBuilding* B = Ch.Building.Get();
+        if (!Block && !B) continue;
+        const FVector P = Block ? Block->GetActorLocation() : B->MemberCentre(Ch.Member);
+        const FVector Normal = Block ? Block->GetActorForwardVector() : FVector::UpVector;  // placed facing out
+        FGroup* G = Groups.FindByPredicate([&](const FGroup& Gr) { return FVector::Dist(Gr.At / Gr.N, P) < 50.0; });
+        if (!G) G = &Groups.AddDefaulted_GetRef();
+        G->At += P;
+        G->Normal += Normal;
+        G->Kg += kC4BlockKg;
+        ++G->N;
+        if (B) G->OnMember.FindOrAdd({B, Ch.Member}) += kC4BlockKg;
     }
-    int32 Cut = 0;
-    for (const auto& [Key, Mass] : Kg) {
-        ADestructBuilding* B = Key.Key;
-        const int32 M = Key.Value;
-        if (B->IsMemberGone(M)) continue;
-        const double Need = C4ToCut(B->MemberMaterial(M), B->MemberArea(M), B->MemberDepth(M), B->MemberWidth(M));
-        const double Left = B->MemberRemaining(M) - Mass / Need;
-        B->SetMemberRemaining(M, Left);
-        if (Left <= 0) ++Cut;
-    }
-    UE_LOG(LogDestructPlayer, Log, TEXT("Detonated %.2f kg of C4 on %d members, %d cut through"), PlacedC4Kg(), Kg.Num(), Cut);
-    ToolStatus = FString::Printf(TEXT("detonated %.2f kg: %d of %d members cut through"), PlacedC4Kg(), Cut, Kg.Num());
+    const double Total = PlacedC4Kg();
+    for (const FCharge& Ch : Charges)
+        if (AActor* Block = Ch.Mesh.Get()) Block->Destroy();
     Charges.Reset();
+    ADestructDebris* D = ADestructDebris::Get(GetWorld());
+    ADestructEffects* FX = ADestructEffects::Get(GetWorld());
+    int32 Members = 0, Cut = 0;
+    for (FGroup& G : Groups) {
+        G.At /= G.N;
+        G.Normal = G.Normal.GetSafeNormal(1e-6, FVector::UpVector);
+        // The contact charge cuts the share of each member's section its mass is of what a full cut needs.
+        ADestructBuilding* BreachB = nullptr;
+        int32 BreachMember = INDEX_NONE;
+        double Breach = 0;
+        for (const auto& [Key, Kg] : G.OnMember) {
+            ADestructBuilding* B = Key.Key;
+            const int32 M = Key.Value;
+            if (B->IsMemberGone(M)) continue;
+            ++Members;
+            const EDestructMaterial Mat = B->MemberMaterial(M);
+            const double Need = C4ToCut(Mat, B->MemberArea(M), B->MemberDepth(M), B->MemberWidth(M));
+            const double Left = B->MemberRemaining(M) - Kg / Need;
+            B->SetMemberRemaining(M, Left);
+            if (Left <= 0) ++Cut;
+            else B->MarkDamage(M, G.At, G.Normal, float(FMath::Max(8.0, 200.0 * C4BreachRadius(Mat, Kg))));
+            if (const double R = C4BreachRadius(Mat, G.Kg); R > Breach) Breach = R, BreachB = B, BreachMember = M;
+        }
+        // Brick and concrete round it within the breach radius are broken too: as much of each as a charge that much
+        // further off would cut (the charge a breach needs goes as the cube of its radius).
+        FLinearColor Dust(0, 0, 0, 0);
+        TArray<uint32> Fragments;
+        if (BreachB) {
+            TArray<TPair<int32, double>> Near;
+            BreachB->MembersNear(G.At, Breach, Near);
+            for (const auto& [M, Dist] : Near) {
+                const EDestructMaterial Mat = BreachB->MemberMaterial(M);
+                if (G.OnMember.Contains({BreachB, M}) || BreachB->IsMemberGone(M) ||
+                    (Mat != EDestructMaterial::Masonry && Mat != EDestructMaterial::Concrete))
+                    continue;
+                const double Need = C4ToCut(Mat, BreachB->MemberArea(M), BreachB->MemberDepth(M), BreachB->MemberWidth(M));
+                const double Share = G.Kg / Need * FMath::Pow(1.0 - Dist / Breach, 3.0);
+                BreachB->SetMemberRemaining(M, BreachB->MemberRemaining(M) - Share);
+                // Broken in from the side the charge was on, as wide as the breach is there.
+                const FVector Toward = (G.At - BreachB->MemberCentre(M)).GetSafeNormal(1e-6, G.Normal);
+                BreachB->MarkDamage(M, G.At, Toward, float(FMath::Max(10.0, 200.0 * (Breach - Dist))));
+            }
+            Dust = ADestructBuilding::MaterialColour(BreachB->MemberMaterial(BreachMember));
+            BreachB->FlushCuts(G.At, Breach, G.Kg, &Fragments);
+        }
+        for (const auto& [Key, Kg] : G.OnMember) Key.Key->FlushCuts();
+        // The blast: a charge against a surface acts on the open side as one of 1.8 times its mass in free air.
+        const double KgTnt = G.Kg * dc::physics::kC4Tnt * dc::physics::kSurfaceBurst;
+        const int32 Thrown = D ? D->ApplyBlast(G.At, KgTnt, Fragments) : 0;
+        double Given = 0;
+        for (TActorIterator<ADestructBuilding> It(GetWorld()); It; ++It) Given += It->ApplyBlast(G.At, KgTnt);
+        TakeBlast(G.At, KgTnt);
+        if (FX) FX->Explosion(G.At, G.Normal, KgTnt, Dust);
+        UE_LOG(LogDestructPlayer, Log,
+               TEXT("Blast of %.2f kg of C4 at (%.0f %.0f %.0f): %d fragments thrown from a %.2f m breach, %d debris pieces "
+                    "pushed, %.0f N s on the buildings"),
+               G.Kg, G.At.X, G.At.Y, G.At.Z, Fragments.Num(), Breach, Thrown, Given);
+    }
+    UE_LOG(LogDestructPlayer, Log, TEXT("Detonated %.2f kg of C4 on %d members, %d cut through"), Total, Members, Cut);
+    ToolStatus = FString::Printf(TEXT("detonated %.2f kg: %d of %d members cut through"), Total, Cut, Members);
+}
+
+FString ADestructCharacter::ReportHeld() { return Held ? Held->Report() : FString(TEXT("no hands")); }
+
+void ADestructCharacter::TakeBlast(const FVector& At, double KgTnt) {
+    // Standing, you show about 0.7 m^2 to a blast and weigh about 80 kg.
+    const FVector Off = GetActorLocation() - At;
+    const double R = Off.Size() / 100.0;
+    if (R > dc::physics::blastReach(KgTnt)) return;
+    const double J = dc::physics::blastFaceImpulse(R, KgTnt) * 0.7;
+    const FVector V = Off.GetSafeNormal(1e-6, FVector::UpVector) * FMath::Min(J / 80.0, 30.0) * 100.0;
+    if (V.Size() > 50.0 && !bInCrane) LaunchCharacter(V + FVector(0, 0, 0.3 * V.Size()), false, false);
+    // The view shakes with the overpressure that reaches you: a few cm at 10 kPa.
+    const float Kpa = float(dc::physics::blastOverpressure(R, KgTnt) / 1e3);
+    const float Amp = FMath::Clamp(0.4f * Kpa, 0.0f, 12.0f);
+    if (Amp > ShakeCm * (ShakeTime > 0 ? ShakeLeft / ShakeTime : 0.0f)) {
+        ShakeCm = Amp;
+        ShakeTime = ShakeLeft = 0.6f;
+    }
 }
 
 void ADestructCharacter::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
+    if (ShakeLeft > 0 && !bInCrane) {
+        ShakeLeft = FMath::Max(0.0f, ShakeLeft - DeltaSeconds);
+        const float A = ShakeCm * ShakeLeft / ShakeTime;
+        Camera->SetRelativeLocation(FVector(0, 0, 70.f) + FVector(FMath::FRandRange(-A, A), FMath::FRandRange(-A, A), FMath::FRandRange(-A, A)));
+    }
     if (bInCrane) {
+        Held->Show(EDestructTool::Count);  // both hands on the crane's controls
         WorkCrane();
         return;
     }
+    // The tool in the hands, posed for this frame (the blow's phase for the striking tools).
+    Held->Show(Tool);
+    const FDestructToolSpec& HeldSpec = DestructToolSpec(Tool);
+    const bool bWorking = bUsing && Tool != EDestructTool::C4 && Tool != EDestructTool::WreckingBall;
+    Held->Animate(DeltaSeconds, bWorking, HeldSpec.BlowsPerSecond > 0 ? BlowTimer * HeldSpec.BlowsPerSecond : 0.f,
+                  bFlying ? 0.f : float(GetVelocity().Size2D()));
     UpdateTarget();
     if (Tool == EDestructTool::WreckingBall) {
         const ADestructCrane* Crane = ADestructCrane::Get(GetWorld());

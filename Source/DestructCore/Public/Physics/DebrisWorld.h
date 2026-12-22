@@ -98,6 +98,10 @@ public:
                            double massKg, const Eigen::Vector3d& velocity = Eigen::Vector3d::Zero(),
                            const Eigen::Vector3d& angularVelocity = Eigen::Vector3d::Zero());
     void removePiece(std::uint32_t slot);
+    // An explosion of kgTnt of TNT at a point (Physics/Blast.h): each piece within reach takes the net impulse of the
+    // blast on the area it shows to it, at its point nearest the charge (so it spins too); frozen pieces it would move
+    // faster than thawSpeed thaw. Pieces in skip (sorted) are left alone. Returns how many pieces it moved.
+    int applyBlast(const Eigen::Vector3d& at, double kgTnt, const std::vector<std::uint32_t>& skip = {});
     bool hasPiece(std::uint32_t slot) const;
     std::uint32_t pieceCount() const;
     std::uint32_t slotCount() const;  // highest slot in use + 1
@@ -140,6 +144,7 @@ public:
     const std::vector<std::uint32_t>& movedSlots() const;
     // A slot's pose between the last two steps, by how far the clock is into the next one.
     Pose pose(std::uint32_t slot) const;
+    Eigen::Vector3d velocity(std::uint32_t slot) const;  // m/s, as of the last step
     double stepFraction() const;  // how far the clock is into the next step (0 to 1)
     double stepSeconds() const;
     // Actors stepped with the world, until removed (they must be removed before the world goes).

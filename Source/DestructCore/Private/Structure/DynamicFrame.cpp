@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "Structure/DynamicFrame.h"
 
+#include "Physics/Blast.h"
+
 #include "Core/Parallel.h"
 
 #include <algorithm>
@@ -723,6 +725,94 @@ void DynamicFrame::removeMember(std::uint32_t i, FailureMode why, DynamicEvent::
     events_.push_back(ev);
     topologyDirty_ = true;
     wake();
+}
+
+namespace {
+// The point of segment a-b nearest p, as a share t along it.
+double nearestAlong(const Eigen::Vector3d& a, const Eigen::Vector3d& b, const Eigen::Vector3d& p) {
+    const Eigen::Vector3d d = b - a;
+    const double l2 = d.squaredNorm();
+    return l2 > 1e-12 ? std::clamp((p - a).dot(d) / l2, 0.0, 1.0) : 0.0;
+}
+}  // namespace
+
+void DynamicFrame::membersNear(const Eigen::Vector3d& p, double r,
+                               std::vector<std::pair<std::uint32_t, double>>& out) const {
+    out.clear();
+    for (std::uint32_t i = 0; i < el_.size(); ++i) {
+        if (state_[i].failed) continue;
+        const Element& e = el_[i];
+        const Eigen::Vector3d a = x_[e.n0], b = x_[e.n1];
+        const double t = nearestAlong(a, b, p);
+        const Section& s = model_.sections[model_.members[i].section];
+        const double d = std::max(0.0, (a + t * (b - a) - p).norm() - 0.5 * std::min(s.depth, s.width));
+        if (d <= r) out.push_back({i, d});
+    }
+}
+
+double DynamicFrame::applyBlast(const Eigen::Vector3d& at, double kgTnt) {
+    using namespace dc::physics;
+    if (kgTnt <= 0) return 0;
+    const double reach = blastReach(kgTnt);
+    std::vector<Eigen::Vector3d> give(x_.size(), Eigen::Vector3d::Zero());
+    // Members: sampled every 25 cm or so along their length; each piece shows its section's outline to the blast.
+    for (std::uint32_t i = 0; i < el_.size(); ++i) {
+        if (state_[i].failed) continue;
+        const Element& e = el_[i];
+        Eigen::Vector3d a, b;
+        Eigen::Matrix3d axes;
+        memberFrame(i, a, b, axes);
+        const double t0 = nearestAlong(a, b, at);
+        if ((a + t0 * (b - a) - at).norm() > reach) continue;
+        const Section& s = model_.sections[model_.members[i].section];
+        const double l = (b - a).norm();
+        const int k = std::clamp(int(std::ceil(l / 0.25)), 2, 48);
+        for (int j = 0; j < k; ++j) {
+            const double t = (j + 0.5) / k;
+            const Eigen::Vector3d p = a + t * (b - a);
+            const Eigen::Vector3d off = p - at;
+            const double r = off.norm();
+            if (r > reach || r < 1e-9) continue;
+            const Eigen::Vector3d dir = off / r;
+            // Faces across the depth (normal y) are as wide as the section; faces across the width as deep.
+            const double area = (l / k) * (std::abs(dir.dot(axes.col(1))) * s.width + std::abs(dir.dot(axes.col(2))) * s.depth);
+            const Eigen::Vector3d j_ = blastFaceImpulse(r, kgTnt) * area * dir;
+            give[e.n0] += (1.0 - t) * j_;
+            give[e.n1] += t * j_;
+        }
+    }
+    // Slabs: 4 x 4 points over each, pushed along its normal.
+    for (std::size_t p = 0; p < model_.panels.size(); ++p) {
+        if (!panelActive_[p]) continue;
+        const auto& c = model_.panels[p];
+        const Eigen::Vector3d c0 = x_[c[0]], c1 = x_[c[1]], c2 = x_[c[2]], c3 = x_[c[3]];
+        const Eigen::Vector3d mid = 0.25 * (c0 + c1 + c2 + c3);
+        const double span = std::max((c2 - c0).norm(), (c3 - c1).norm());
+        if ((mid - at).norm() > reach + span) continue;
+        Eigen::Vector3d n = (c2 - c0).cross(c3 - c1);
+        const double area = 0.5 * n.norm();
+        if (area < 1e-6) continue;
+        n.normalize();
+        for (int u = 0; u < 4; ++u)
+            for (int v = 0; v < 4; ++v) {
+                const double su = (u + 0.5) / 4, sv = (v + 0.5) / 4;
+                const double w[4] = {(1 - su) * (1 - sv), su * (1 - sv), su * sv, (1 - su) * sv};
+                const Eigen::Vector3d q = w[0] * c0 + w[1] * c1 + w[2] * c2 + w[3] * c3;
+                const Eigen::Vector3d off = q - at;
+                const double r = off.norm();
+                if (r > reach || r < 1e-9) continue;
+                const double cosine = n.dot(off / r);
+                const Eigen::Vector3d j_ = blastFaceImpulse(r, kgTnt) * (area / 16.0) * cosine * n;
+                for (int m = 0; m < 4; ++m) give[c[m]] += w[m] * j_;
+            }
+    }
+    double total = 0;
+    for (std::uint32_t n = 0; n < give.size(); ++n)
+        if (give[n].squaredNorm() > 0) {
+            total += give[n].norm();
+            applyImpulse(n, give[n]);
+        }
+    return total;
 }
 
 void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {

@@ -38,6 +38,23 @@ Rules that follow from this:
   place. When something wakes, it's simulated in full.
 - **Where we approximate, we say so** in this document and in the game's info panels.
 
+### Scenes to aim for
+
+Realism like the most physics-heavy games have, at a bigger scale: far more going on at once. Two scenes the
+game is built toward:
+
+- **A skyline coming down.** Charges on the columns of several towers, set off together, and every tower
+  collapsing at once with its own debris and dust (the idea comes from the end of *Fight Club*). It needs many
+  buildings simulated at the same time inside the frame budget (section 10), dust at city scale (section 6) and
+  sound.
+- **Lava through a city** (the idea comes from *Volcano*). A map where a lava flow comes down the streets of an
+  evacuated city. Lava is a very viscous flow that cools and crusts as it goes: a heightfield flow on the terrain,
+  like the fuel spills in section 6, whose viscosity and yield strength rise as it cools. It sets fire to what it
+  touches, heats steel until it weakens (section 3.1) and buries rubble, and rubble dams it. The player can fell an
+  evacuated tower across a street (charges on one side, so it leans and falls that way) to block the street and
+  turn the flow. A tower falling as one piece needs its core and bracing: a bare frame drops its cut bays straight
+  down (decisions.md, 2026-12-22).
+
 ## 2. Engine and code layout
 
 Unreal Engine 5.9, C++. Rendering is Nanite (city geometry and fragments), Lumen GI (needed because

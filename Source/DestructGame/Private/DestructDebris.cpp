@@ -173,8 +173,15 @@ FString ADestructDebris::DescribeSolid(int32 Id) const {
     return Sim && Id >= 0 ? FString(UTF8_TO_TCHAR(Sim->describeSolid(uint32(Id)).c_str())) : FString();
 }
 
-void ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS,
-                               TArrayView<const float> Look, const FVector& SpinRadS) {
+int32 ADestructDebris::ApplyBlast(const FVector& WorldLocation, double KgTnt, TArray<uint32> Skip) {
+    Skip.Sort();
+    const std::vector<uint32> Sorted(Skip.GetData(), Skip.GetData() + Skip.Num());
+    const FVector P = WorldLocation / 100.0;
+    return W().applyBlast(Eigen::Vector3d(P.X, P.Y, P.Z), KgTnt, Sorted);
+}
+
+int32 ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS,
+                                TArrayView<const float> Look, const FVector& SpinRadS) {
     while (W().pieceCount() >= static_cast<uint32>(FMath::Max(1, MaxPieces)) && OrderHead < Order.Num()) {
         const uint32 Old = Order[OrderHead++];
         if (W().hasPiece(Old)) {
@@ -182,7 +189,7 @@ void ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVe
             Changed.Add(static_cast<int32>(Old));
         }
     }
-    if (!Finite(World) || VelocityCmS.ContainsNaN() || SpinRadS.ContainsNaN()) return;
+    if (!Finite(World) || VelocityCmS.ContainsNaN() || SpinRadS.ContainsNaN()) return INDEX_NONE;
     if (OrderHead > 4096 && OrderHead * 2 > Order.Num()) {
         Order.RemoveAt(0, OrderHead);
         OrderHead = 0;
@@ -201,7 +208,7 @@ void ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVe
     const FVector V = VelocityCmS / 100.0;
     const uint32 Slot = W().addPiece(C, R, H, MassKg, Eigen::Vector3d(V.X, V.Y, V.Z),
                                      Eigen::Vector3d(SpinRadS.X, SpinRadS.Y, SpinRadS.Z));
-    if (Slot == UINT32_MAX) return;
+    if (Slot == UINT32_MAX) return INDEX_NONE;
     const int32 S = static_cast<int32>(Slot);
     if (S >= Pieces->GetInstanceCount()) {
         TArray<FTransform> More;
@@ -213,6 +220,7 @@ void ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVe
     if (Look.Num() >= kCustomFloats) Pieces->SetCustomData(S, Look.Left(kCustomFloats), false);
     Order.Add(Slot);
     Changed.Add(S);
+    return S;
 }
 
 void ADestructDebris::Clear() {

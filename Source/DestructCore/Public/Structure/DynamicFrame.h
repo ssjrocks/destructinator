@@ -430,6 +430,11 @@ public:
     void applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse);
     // The node nearest to a point, among nodes that still carry mass.
     std::uint32_t nearestNode(const Eigen::Vector3d& p) const;
+    // An explosion of kgTnt of TNT at a point (Physics/Blast.h): every member and slab within reach takes the net
+    // impulse of the blast on the area it shows to it, shared between its nodes. Returns the impulse given, N s.
+    double applyBlast(const Eigen::Vector3d& at, double kgTnt);
+    // Members whose nearest point (their axis, less half their section) is within r of a point, with that distance.
+    void membersNear(const Eigen::Vector3d& p, double r, std::vector<std::pair<std::uint32_t, double>>& out) const;
 
     // Failures since the last call.
     std::vector<DynamicEvent> takeEvents();
@@ -662,10 +667,14 @@ private:
         return n < groundTouch_.size() && n < rubbleTouch_.size() && (groundTouch_[n] || rubbleTouch_[n]) &&
                share > std::max(1.0, 0.02 * m_[n]);
     }
-    // How far its debris would change from `from` to `to`, as far as it matters: less of it on a node that keeps
-    // it doesn't.
+    // How far its debris would change from `from` to `to`, as far as it matters. On a node lying on the ground or
+    // rubble, more of it only presses it down harder on what holds it, and less of it doesn't matter while it keeps
+    // it: neither does. (The walk-up's rubble creeps for minutes after its collapse, shifting the weight on the
+    // beam ends lying under it by 2-5 % thousands of times a minute; each change woke the end and its neighbours.)
     double debrisChange(std::uint32_t n, double from, double to) const {
-        return to < from && keepsDebris(n, to) ? 0.0 : std::abs(to - from);
+        const bool lying = n < groundTouch_.size() && n < rubbleTouch_.size() && (groundTouch_[n] || rubbleTouch_[n]);
+        if (lying && (to >= from || keepsDebris(n, to))) return 0.0;
+        return std::abs(to - from);
     }
     static std::uint64_t rubbleKey(const Eigen::Vector3d& p);
     void rubbleCells(const RubbleBox& b, std::uint32_t id, bool add);

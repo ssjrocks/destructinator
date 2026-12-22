@@ -235,6 +235,12 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         Player->BeginUse();
         UsingPlayer = Player;
         WaitUntil = Now + F(1);
+    } else if (Cmd == TEXT("hold") && A.Num() == 2 && Player) {
+        // hold 1|0: start or stop using the tool, and go straight on (to take screenshots while it works).
+        if (FCString::Atoi(*A[1]) != 0) Player->BeginUse();
+        else Player->EndUse();
+    } else if (Cmd == TEXT("held") && Player) {
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: held: %s"), *Player->ReportHeld());
     } else if (Cmd == TEXT("alt") && Player) {
         Player->AltUse();
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: tool status: %s"), *Player->ToolStatus);

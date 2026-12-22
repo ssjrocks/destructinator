@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 """Creates the project's generated content, so it can be rebuilt from the repository:
-the structure material, the ground material and the test-block map.
+the structure material, the ground material, the effects' materials and the test-block map.
 
 Run inside the editor:  tools/editor.sh --script tools/editor/make_content.py
 The editor quits when the script returns. Everything it makes is overwritten on each run.
@@ -110,6 +110,88 @@ def ground_material():
     log(name)
 
 
+def soft_edge(mat, x, y, rim):
+    """1 where a sphere faces the camera, falling to 0 at its rim: (1 - fresnel)^rim. The higher rim is, the
+    softer the blob (a glow far brighter than the scene needs a high one, or its faint rim still shows blown out)."""
+    fres = MEL.create_material_expression(mat, unreal.MaterialExpressionFresnel, x, y)
+    fres.set_editor_property("exponent", 1.5)
+    fres.set_editor_property("base_reflect_fraction", 0.0)
+    inv = MEL.create_material_expression(mat, unreal.MaterialExpressionOneMinus, x + 200, y)
+    MEL.connect_material_expressions(fres, "", inv, "")
+    power = MEL.create_material_expression(mat, unreal.MaterialExpressionPower, x + 400, y)
+    MEL.connect_material_expressions(inv, "", power, "Base")
+    exp = MEL.create_material_expression(mat, unreal.MaterialExpressionConstant, x + 200, y + 120)
+    exp.set_editor_property("r", rim)
+    MEL.connect_material_expressions(exp, "", power, "Exp")
+    return power
+
+
+def effect_material(name, glow):
+    """Effects (DestructEffects.cpp): per-instance RGB (custom data 0-2) and a level (3). Glow: unlit and
+    additive, emissive RGB x level. Smoke: lit translucent, base colour RGB, opacity level; both fade to
+    nothing at a sphere's rim, so a sphere reads as a soft puff."""
+    path = "/Game/Destruct"
+    if existing(path, name):
+        log(name + " kept")
+        return
+    mat = AT.create_asset(name, path, unreal.Material, unreal.MaterialFactoryNew())
+    rgb = MEL.create_material_expression(mat, unreal.MaterialExpressionPerInstanceCustomData3Vector, -900, -200)
+    rgb.set_editor_property("data_index", 0)
+    level = MEL.create_material_expression(mat, unreal.MaterialExpressionPerInstanceCustomData, -900, 0)
+    level.set_editor_property("data_index", 3)
+    edge = soft_edge(mat, -1100, 250, 12.0 if glow else 3.0)
+    faded = MEL.create_material_expression(mat, unreal.MaterialExpressionMultiply, -500, 100)
+    MEL.connect_material_expressions(level, "", faded, "A")
+    MEL.connect_material_expressions(edge, "", faded, "B")
+    if glow:
+        mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+        mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+        emissive = MEL.create_material_expression(mat, unreal.MaterialExpressionMultiply, -300, -100)
+        MEL.connect_material_expressions(rgb, "", emissive, "A")
+        MEL.connect_material_expressions(faded, "", emissive, "B")
+        MEL.connect_material_property(emissive, "", MP.MP_EMISSIVE_COLOR)
+    else:
+        mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+        MEL.connect_material_property(rgb, "", MP.MP_BASE_COLOR)
+        rough = MEL.create_material_expression(mat, unreal.MaterialExpressionConstant, -500, 300)
+        rough.set_editor_property("r", 1.0)
+        MEL.connect_material_property(rough, "", MP.MP_ROUGHNESS)
+        MEL.connect_material_property(faded, "", MP.MP_OPACITY)
+    mat.set_editor_property("used_with_instanced_static_meshes", True)
+    MEL.recompile_material(mat)
+    EAL.save_asset(path + "/" + name)
+    log(name)
+
+
+def flame_material():
+    """A held tool's flame or hot tip (DestructHeldTool.cpp): additive and unlit, emissive Colour x Level (parameters,
+    set every frame), soft at a sphere's rim like the effects."""
+    path, name = "/Game/Destruct", "M_Flame"
+    if existing(path, name):
+        log(name + " kept")
+        return
+    mat = AT.create_asset(name, path, unreal.Material, unreal.MaterialFactoryNew())
+    colour = MEL.create_material_expression(mat, unreal.MaterialExpressionVectorParameter, -900, -200)
+    colour.set_editor_property("parameter_name", "Colour")
+    colour.set_editor_property("default_value", unreal.LinearColor(1.0, 0.6, 0.2, 1.0))
+    level = MEL.create_material_expression(mat, unreal.MaterialExpressionScalarParameter, -900, 0)
+    level.set_editor_property("parameter_name", "Level")
+    level.set_editor_property("default_value", 0.0)
+    edge = soft_edge(mat, -1100, 250, 6.0)
+    faded = MEL.create_material_expression(mat, unreal.MaterialExpressionMultiply, -500, 100)
+    MEL.connect_material_expressions(level, "", faded, "A")
+    MEL.connect_material_expressions(edge, "", faded, "B")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    emissive = MEL.create_material_expression(mat, unreal.MaterialExpressionMultiply, -300, -100)
+    MEL.connect_material_expressions(colour, "", emissive, "A")
+    MEL.connect_material_expressions(faded, "", emissive, "B")
+    MEL.connect_material_property(emissive, "", MP.MP_EMISSIVE_COLOR)
+    MEL.recompile_material(mat)
+    EAL.save_asset(path + "/" + name)
+    log(name)
+
+
 def movable(actor):
     actor.root_component.set_mobility(unreal.ComponentMobility.MOVABLE)
 
@@ -180,5 +262,8 @@ def test_block():
 
 structure_material()
 ground_material()
+effect_material("M_EffectGlow", True)
+effect_material("M_EffectSmoke", False)
+flame_material()
 test_block()
 log("done")

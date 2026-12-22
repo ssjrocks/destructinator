@@ -11,6 +11,7 @@
 
 class ADestructBuilding;
 class UCameraComponent;
+class UDestructHeldTool;
 class UInputAction;
 class UInputMappingContext;
 struct FInputActionValue;
@@ -45,6 +46,7 @@ public:
     void AltUse() { Alt(); }
     void LookAt(const FVector& World);
     FString DescribeTarget() const;  // what the crosshair is on, for logs
+    FString ReportHeld();            // the tool in the hands and how it has moved (UDestructHeldTool::Report)
     // In the crane's cab (G near it): the movement keys drive it and the rest work it (DestructHUD lists them).
     bool bInCrane = false;
     bool EnterCrane();
@@ -93,9 +95,16 @@ private:
     void PlaceCharge();
     void HaulBall();
     void Detonate();
+    // The blast of KgTnt of TNT at At (cm) on you: thrown by the impulse on your front, and the view shaken.
+    void TakeBlast(const FVector& At, double KgTnt);
+    // The sparks, dust and glow where the tool works the member (Blows: the blows landed this frame), as the
+    // material and how fast the tool takes it away (Rate, m^2/s) make them.
+    void ToolEffects(float DeltaSeconds, int32 Blows, EDestructMaterial Material, double Rate);
 
     UPROPERTY(VisibleAnywhere, Category = "Camera")
     TObjectPtr<UCameraComponent> Camera;
+    UPROPERTY(VisibleAnywhere, Category = "Camera")
+    TObjectPtr<UDestructHeldTool> Held;  // the tool in the hands
 
     UPROPERTY()
     TObjectPtr<UInputMappingContext> Mapping;
@@ -106,6 +115,8 @@ private:
 
     bool bUsing = false;
     float BlowTimer = 0.f;
+    float ShakeCm = 0.f, ShakeLeft = 0.f, ShakeTime = 0.f;
+    float EmitDebt = 0.f;  // particles owed by a tool working continuously (a fraction a frame)  // the view shaken by a blast: amplitude, time left, length
     // The crane's controls as held this frame: (value, frame it was last given), as Enhanced Input sends an axis
     // every frame it is held and nothing when let go.
     struct FHeld {

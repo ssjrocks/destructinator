@@ -127,7 +127,27 @@ roof and the brake let off for 1.6 s, the ball breaks through the roof's boards 
 0.17 MN), which fall as 112 pieces of debris onto the floor below, and the brake catches the ball inside the
 building.
 
-Not yet: blast pressure (C4 cuts but doesn't push anything), sparks, dust and sound.
+**C4** (tool 7): left mouse sticks a 0.57 kg block where the crosshair is; right mouse sets off every block
+placed. Blocks within 50 cm go off as one charge. It cuts the share of each member's section it is on that its
+mass is of a full cut's, breaks out brick and concrete within its breach radius as fragments it throws, and its
+blast pushes the frames, the debris and you, with a flash, fireball, smoke and dust (docs/blast.md).
+Checked in `tools/scripts/c4_walkup.txt` and in `tools.txt` (figures in docs/blast.md); `c4_walkup_video.txt`
+records it.
+
+**In the hands**: each tool is held in view, built from simple shapes (`UDestructHeldTool`): the hammers swing
+with each blow (and at the air when nothing is in reach), the jackhammer shakes, the grinder's disc spins up and
+runs down, and the torch's and lance's flames burn. The game test checks each one stays in view as it moves
+(at least half its parts on screen, none cut by the near clip plane). Working steel throws sparks (the grinder a fan of them, the
+torch and lance a glow at the cut too); brick and concrete give dust in their own colour.
+
+**Notches**: a member being worked or partly cut by C4 is drawn notched where it was hit, cut in from the face
+worked, as deep as the share of its section gone, with the fresh material showing inside (bare steel, paler broken
+concrete and brick). A saw cut or a torch's kerf is narrow; chipping and breaching break out as much as they go
+deep. The notch shows the section the solver uses: the member still bends and fails as a beam with that section
+left, wherever along it the notch is. `tools/scripts/held_tools.txt` takes a screenshot of each tool at rest and
+at work.
+
+Not yet: sound, and debris that breaks when it lands.
 
 `tools/scripts/concrete.txt` cuts an interior ground column of the concrete tower: the bays round it come down
 (about 200 debris pieces), the rest of the frame stands to its 40 m roof, nothing is thrown above it, and the
@@ -142,7 +162,7 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/test_block.txt              # scr
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # every tool, by effect
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
-tools/test_game.sh [--packaged]                                            # headless: tools, debris, concrete and walk-up collapses, wrecking ball, crane, standing on a floor; pass/fail
+tools/test_game.sh [--packaged]                                            # headless: tools, held tools, C4 on brick, debris, concrete and walk-up collapses, wrecking ball, crane, standing on a floor; pass/fail
 tools/video.sh tools/scripts/collapse_video_face.txt build/videos/collapse.mp4  # a 12 s collapse as an MP4
 ```
 
