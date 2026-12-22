@@ -367,6 +367,25 @@ void ADestructDebris::DispatchLoads() {
     Loaded = MoveTemp(Now);
     for (auto It = ByOwner.CreateIterator(); It; ++It)
         if (!It->Key.IsValid()) It.RemoveCurrent();
+    DispatchRubble();
+}
+
+void ADestructDebris::DispatchRubble() {
+    // What froze and what thawed or went since the last step, to every frame that has broken; one that has just
+    // broken gets every frozen piece first.
+    static std::vector<dc::physics::FrozenBox> Frozen, All;
+    static std::vector<uint32> Gone;
+    Sim->takeFrozenChanges(Frozen, Gone);
+    bool bHaveAll = false;
+    for (ADestructBuilding* B : TActorRange<ADestructBuilding>(GetWorld())) {
+        if (!B->WantsRubble()) continue;
+        if (!B->HasRubble()) {
+            if (!bHaveAll) Sim->frozenBoxes(All), bHaveAll = true;
+            B->SetRubble(All, {}, true);
+        } else if (!Frozen.empty() || !Gone.empty()) {
+            B->SetRubble(Frozen, Gone, false);
+        }
+    }
 }
 
 void ADestructDebris::SyncPlayer() {

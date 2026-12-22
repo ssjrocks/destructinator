@@ -153,7 +153,8 @@ or more commands a line, split by `;`, and lines starting with `#` are comments.
 building's motion (and what woke it), `debrisawake N` the N fastest debris pieces still awake in Jolt,
 `debrisfar B R N` how much debris lies more than R m from building B's centre. Run with `DC_DEBRIS_KICKS=1`, the
 log names every piece that gets faster than 25 m/s in one step and what it touched. With `DC_TRACE_AFTER=T`, the
-log follows the fastest frame node at T s of simulation and its neighbours every step for 3 s (`trace` lines:
+log follows the fastest frame node at T s of simulation (or, with `DC_TRACE_MIN=V`, the first after T faster than
+V m/s) and its neighbours every step for 3 s, or `DC_TRACE_FOR` s (`trace` lines:
 position, velocity, debris on it, contact force, loads, ground, spring, member damping, imbalance; with
 `DC_TRACE_WHAT=unbalanced`, the node furthest out of balance and the nodes resting on its slabs instead);
 `DC_ADDED_MASS_TIME=S` overrides how long debris takes to join a node. A building's report also names the nodes

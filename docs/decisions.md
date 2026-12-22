@@ -2,6 +2,46 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-22: a fallen frame rests on its rubble; debris joins a node at once and leaves it slowly
+
+The walk-up never came to rest after its long party-wall cut: for 211 s some node was always awake. Each cause
+below was found in the game's own diagnostics (`build/diag`, `DC_TRACE_AFTER`/`DC_TRACE_FOR`), fixed, and the
+run repeated.
+
+- **A frame at rest averages its debris before waking for it** (`DynamicFrame::idle`, called every tick). It
+  woke on the pile's raw share, which swung 2-5 % about 50 times a second on 90 nodes: 34 874 wakes in 211 s.
+  Now 0.
+- **A node falling asleep keeps what is still to come of its debris**: it used to drop it, so a light node lost
+  up to 1 kg of a steady load each time.
+- **Debris damps what it lies on** (`debrisDamping`, 2.5 /s per kg of debris). A beam end 1.5 cm off the ground
+  under 1.4 t of rubble rang at 4.3 Hz with 1 % damping for minutes; rubble on a member damps it to about 5 %.
+- **A frame's nodes rest on frozen debris** (`DynamicFrame::updateRubble`, fed by `DebrisWorld::takeFrozenChanges`
+  after every debris step, only to frames that have broken). They fell through it to the ground before, and the
+  frame moving a few millimetres there moved the debris solids, which thawed the pile, whose new share moved the
+  frame. A box holds a node up as the ground does, along its face's normal, if that is at least 60° up.
+- **Rubble that froze against a node holds it there; it doesn't push it out.** In the walk-up every one of 58
+  contacts began with the box already in the node's contact sphere, up to 83 cm deep (debris settles against the
+  members' boxes, not the nodes' spheres). Pushed out with the ground's stiffness, the nodes were levered up, and
+  in that run the rest of the walk-up's walls fell 55 s after the cut.
+- **Debris on a node that isn't stepped (fixed, or gone from the frame) is taken up at once.** Debris that had
+  lain on two beam ends that then left the frame (1.75 t on one) was only averaged away while the frame rested,
+  and each 2 % of it woke the frame for a second: a wake every 2 s for minutes.
+- **Debris that falls 50 m below the lowest ground is removed** (`fallOut`): pieces that slipped off the map's
+  edge fell for ever, awake.
+- **A piece let through structure goes on passing until no deeper in it than a resting contact (1.5 cm)**: it
+  was let go at the 3 cm it was caught at, and a plank wedged among fallen beams was caught and let go 2 175
+  times, each time waking the pieces round it. After: 5 more pinches in the 100 s after the first 15.
+- **Debris coming onto a node joins it at once (0.1 s, `addedMassRise`), picked up from rest; leaving, it goes
+  over 2 s, and not at all from a node lying on the ground or rubble.** A joist end pushed up by its beam (about
+  740 kg's weight, the far side of a seesaw) under a pile whose share on it was 64 kg on the ground and 2.7 t
+  45 cm up rose and fell 45 cm every 4.5 s for minutes, thawing the heap: joining over 2 s both ways, the weight
+  came after the end had risen through the pile and went after it was back on the ground, putting energy in each
+  time. Joining slower (8 s) was worse. Taken up at once, the end rises only a little past the balance (72 mm in
+  the test); not shed on the ground, it stays down, the weight it doesn't need going into the ground, not its
+  members. The 2 s for debris leaving stays: the share going at once as a beam end moved away was the first
+  pumping (0.8 s, 2026-12-21). A frame dropped with debris already on it now hits with all of it. With this the
+  walk-up's long cut came to rest in all of 3 runs, 65-80 s into the test's 150 s (1 of 3 before).
+
 ## 2026-12-22: instance changes go to the renderer as changes; Jolt gets all but four of the CPU's threads
 
 - **Instanced meshes never have their render state made again for a move or a colour change**

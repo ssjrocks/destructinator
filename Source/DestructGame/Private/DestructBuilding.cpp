@@ -5,6 +5,7 @@
 #include "DestructCrane.h"
 #include "DestructDebris.h"
 #include "HAL/IConsoleManager.h"
+#include "Physics/DebrisWorld.h"
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
 #include "Structure/TowerDesigner.h"
@@ -180,6 +181,7 @@ void ADestructBuilding::Design() {
     Settings.groundZ = 0.0;
     Settings.detachLoosePieces = true;  // loose members go on as Jolt debris
     if (const char* V = std::getenv("DC_ADDED_MASS_TIME")) Settings.addedMassTime = std::atof(V);  // diagnostics
+    if (const char* V = std::getenv("DC_ADDED_MASS_RISE")) Settings.addedMassRise = std::atof(V);
     if (const char* V = std::getenv("DC_MASS_SCALING")) Settings.massScaling = std::atof(V);
     if (const char* V = std::getenv("DC_MASS_SCALING_BUDGET")) Settings.massScalingBudget = std::atof(V);
     Frame = MakeShared<DynamicFrame>(*Designed, Settings);
@@ -645,6 +647,42 @@ void ADestructBuilding::SetDebrisLoads(TArrayView<const FDebrisLoad> Loads, doub
     for (const auto& [N, J] : Blows) Frame->applyImpulse(N, J);
 }
 
+void ADestructBuilding::SetRubble(const std::vector<dc::physics::FrozenBox>& Frozen, const std::vector<uint32>& Gone, bool bAll) {
+    if (!Frame) return;
+    if (!bRubble) {
+        Eigen::Vector3d Lo = Eigen::Vector3d::Constant(1e300), Hi = Eigen::Vector3d::Constant(-1e300);
+        for (const dc::structure::Node& N : Frame->model().nodes) Lo = Lo.cwiseMin(N.pos), Hi = Hi.cwiseMax(N.pos);
+        const double Grow = FMath::Max(0.0, Hi.z() - Lo.z()) + 5.0;
+        RubbleLo = FVector(Lo.x() - Grow, Lo.y() - Grow, Lo.z() - 5.0);
+        RubbleHi = FVector(Hi.x() + Grow, Hi.y() + Grow, Hi.z() + 5.0);
+        bRubble = true;
+    }
+    const FTransform& MW = Members->GetComponentTransform();
+    const Eigen::Vector3d C(Centre.X, Centre.Y, Centre.Z);
+    std::vector<std::pair<std::uint32_t, DynamicFrame::RubbleBox>> Added;
+    std::vector<std::uint32_t> Removed(Gone.begin(), Gone.end());
+    Added.reserve(Frozen.size());
+    auto Axis = [&MW](const FVector& A) { return dc::ue::DirToCore(MW.InverseTransformVectorNoScale(A)); };
+    for (const dc::physics::FrozenBox& B : Frozen) {
+        const Eigen::Vector3d X =
+            dc::ue::ToCore(MW.InverseTransformPosition(FVector(B.centre.x(), B.centre.y(), B.centre.z()) * 100.0)) + C;
+        if (X.x() < RubbleLo.X || X.y() < RubbleLo.Y || X.z() < RubbleLo.Z || X.x() > RubbleHi.X || X.y() > RubbleHi.Y ||
+            X.z() > RubbleHi.Z) {
+            if (!bAll) Removed.push_back(B.slot);  // (a slot this frame held may have frozen again out of reach)
+            continue;
+        }
+        const FQuat Q(B.rot.x(), B.rot.y(), B.rot.z(), B.rot.w());
+        DynamicFrame::RubbleBox R;
+        R.centre = X;
+        R.axes.col(0) = Axis(Q.GetAxisX());
+        R.axes.col(1) = Axis(Q.GetAxisY());
+        R.axes.col(2) = Axis(Q.GetAxisZ());
+        R.half = B.half.cast<double>();
+        Added.push_back({B.slot, R});
+    }
+    Frame->updateRubble(Added, Removed);
+}
+
 void ADestructBuilding::DropTestDebris(int32 N, const FVector& Where) {
     ADestructDebris* D = Debris();
     if (!D) return;
@@ -701,7 +739,12 @@ void ADestructBuilding::TraceStep() {
     if (After < 0 || bTraceDone) return;
     if (TraceNode == INDEX_NONE) {
         if (Frame->time() < After) return;
-        double Fastest = 0;
+        // The fastest node, once one is faster than DC_TRACE_MIN (m/s; default: at once).
+        static const double Min = [] {
+            const char* V = std::getenv("DC_TRACE_MIN");
+            return V ? std::atof(V) : 0.0;
+        }();
+        double Fastest = Min;
         for (uint32 N = 0; N < Frame->nodeCount(); ++N)
             if (Frame->nodeMass(N) > 0 && Frame->velocity(N).norm() > Fastest) Fastest = Frame->velocity(N).norm(), TraceNode = int32(N);
         // Or the awake node furthest out of balance (DC_TRACE_WHAT=unbalanced).
@@ -740,7 +783,12 @@ void ADestructBuilding::TraceStep() {
                S.ground.z(), S.groundStatic, S.memberDamp.x(), S.memberDamp.y(), S.memberDamp.z(), S.imbalance,
                S.panel ? TEXT(" on a slab") : TEXT(""), S.asleep ? TEXT(" asleep") : TEXT(""), S.damped ? TEXT(" damped") : TEXT(""));
     // What touches the traced node's members, at the start and the end.
-    const bool Last = Frame->time() > After + 3.0;
+    static const double For = [] {
+        const char* V = std::getenv("DC_TRACE_FOR");
+        return V ? std::atof(V) : 3.0;
+    }();
+    if (TraceStart < 0) TraceStart = Frame->time();
+    const bool Last = Frame->time() > TraceStart + For;
     if (ADestructDebris* D = Debris(); D && (Last || !bTraceShown)) {
         bTraceShown = true;
         for (uint32 I = 0; I < Frame->memberCount(); ++I)
@@ -769,6 +817,17 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     // A wrecking ball no other building has stepped this frame: the frame steps it whenever it may touch it.
     ADestructCrane* Crane = bSimulate ? ADestructCrane::Get(GetWorld()) : nullptr;
     if (Crane && (!Crane->IsPresent() || Crane->CarriedThisFrame())) Crane = nullptr;
+    // At rest, the debris on it still settles: a lasting change of its weight wakes the frame.
+    if (bSimulate) Frame->idle(FMath::Min<double>(DeltaSeconds, MaxSimPerFrame));
+    if (const DynamicFrame::WakeStats& WS = Frame->wakeStats(); WS.mass != LoggedMassWakes) {
+        LoggedMassWakes = WS.mass;
+        const Eigen::Vector3d X = Frame->position(WS.massNode);
+        UE_LOG(LogDestructBuilding, Log,
+               TEXT("%s: woken at rest by node %u's debris (at %.2f %.2f %.2f, %.0f kg): %.1f kg as it rested, averaging %.1f, ")
+                   TEXT("heading for %.1f"),
+               *GetName(), WS.massNode, X.x(), X.y(), X.z(), Frame->nodeMass(WS.massNode), WS.massRested, WS.massAverage,
+               WS.massTarget);
+    }
     if (!bSimulate || (Frame->atRest() && !Crane)) {
         LastSimMs = 0;
         LastSteps = 0;
@@ -1141,7 +1200,14 @@ FString ADestructBuilding::DescribeMotion() const {
                                 "%d of %d nodes asleep%s%s%s"),
                            *GetName(), Fastest, Highest, *Folded, DebrisMass / 1000.0, DebrisNodes.Num(),
                            Frame->atRest() ? TEXT(", at rest") : TEXT(""), WS.force, WS.mass, WS.impulse, WS.quietBroken,
-                           WS.lastNode, WS.lastSpeed, Frame->time(), int32(Frame->sleepingNodes()), Live, *Wakes, *(Awake + Often), *Step);
+                           WS.lastNode, WS.lastSpeed, Frame->time(), int32(Frame->sleepingNodes()), Live, *Wakes, *(Awake + Often), *Step) +
+           (bRubble ? FString::Printf(TEXT("; on rubble: %d nodes, of %d boxes; woken %llu times by rubble going; %llu ")
+                                          TEXT("contacts begun, %llu against a box frozen into the node (held there, ")
+                                          TEXT("deepest %.0f mm), the strongest push %.1f times the node's weight"),
+                                      int32(Frame->nodesOnRubble()), int32(Frame->rubbleCount()), WS.rubble,
+                                      Frame->rubbleStats().starts, Frame->rubbleStats().overlapping,
+                                      1e3 * Frame->rubbleStats().deepest, Frame->rubbleStats().pushed)
+                    : FString());
 }
 
 FString ADestructBuilding::DescribeMember(int32 Member) const {

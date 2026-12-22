@@ -40,6 +40,14 @@ struct SolidLoad {
     Eigen::Vector3d point = Eigen::Vector3d::Zero();
 };
 
+// A frozen piece's box (world, metres): something structure may rest on.
+struct FrozenBox {
+    std::uint32_t slot = 0;
+    Eigen::Vector3f centre = Eigen::Vector3f::Zero();
+    Eigen::Quaternionf rot = Eigen::Quaternionf::Identity();
+    Eigen::Vector3f half = Eigen::Vector3f::Zero();
+};
+
 // Ground: pieces are always pushed out of it. Structure (members, slabs): a piece that appears overlapping one
 // (half a beam still reaching into its column) passes through it until it is clear of it, so the overlap
 // doesn't throw it out, nor put a load on the structure that isn't there; so does a piece that structure
@@ -73,6 +81,9 @@ struct DebrisSettings {
     // thawSpeed if it were free, when a vehicle touches it, when structure moves into it or what it rests on moves
     // or goes, and when what it rests on thaws. 0 for freezeTime: no freezing.
     double freezeTime = 1.0, freezeSpeed = 0.01, thawSpeed = 0.1;
+    // A piece this far (m) below the bottom of the lowest ground has fallen off the edge of the world: it is
+    // removed (its slot is among the moved ones, no longer holding a piece). Without ground, none is.
+    double fallOut = 50.0;
 };
 
 class DC_API DebrisWorld {
@@ -137,6 +148,12 @@ public:
     std::uint32_t activePieces() const;  // pieces awake (not asleep at rest, nor frozen)
     std::uint32_t activeBodies() const;  // all bodies Jolt steps: awake pieces, moving solids, vehicles
     std::uint32_t frozenPieces() const;
+    std::uint64_t pinches() const;  // times a piece was found pinched in structure and let through it, all told
+    int passingThrough(std::uint32_t slot) const;  // how many structure solids the piece is passing through
+    // Frozen pieces as boxes structure may rest on (not those passing through structure): all of them; and those
+    // that changed since the last call: frozen since (with their boxes), and thawed, removed or passing (slots).
+    void frozenBoxes(std::vector<FrozenBox>& out) const;
+    void takeFrozenChanges(std::vector<FrozenBox>& frozen, std::vector<std::uint32_t>& gone);
 
     // The loads debris put on solids during the last advance() that stepped (none on a solid means none), and
     // that advance's length in seconds: impulse / seconds is the mean force. Pieces resting asleep still

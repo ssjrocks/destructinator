@@ -7,6 +7,9 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+
+#include <vector>
+
 #include "DestructBuilding.generated.h"
 
 class UBoxComponent;
@@ -14,6 +17,9 @@ class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UStaticMesh;
 
+namespace dc::physics {
+struct FrozenBox;
+}  // namespace dc::physics
 namespace dc::structure {
 class DynamicFrame;
 struct DynamicEvent;
@@ -99,6 +105,7 @@ public:
     int32 TraceNode = INDEX_NONE;
     bool bTraceDone = false;
     bool bTraceShown = false;
+    double TraceStart = -1;  // frame time the trace began
     // The frame's node wakes (as in DescribeMotion's report) at the last DescribeMotion, which reports the change.
     mutable uint64 LastWakes[15] = {};
     mutable TArray<uint32> LastTally;      // each node's wake count at the last report
@@ -107,6 +114,7 @@ public:
     double BreakMs = 0;
     int32 LastSteps = 0;
     int32 EventCount = 0;
+    uint64 LoggedMassWakes = 0;
 
     // Debris spike (docs/spikes/debris.md): removes this building's debris, then drops N steel pieces
     // (1.5 x 0.3 x 0.3 m, 100 kg) as a ten-layer block centred over Where (world cm), through the game's own
@@ -115,6 +123,12 @@ public:
     // What debris put on this building's members and slabs over the last debris step of Seconds: the mass
     // resting there is carried by their nodes until the next call; blows strike now.
     void SetDebrisLoads(TArrayView<const struct FDebrisLoad> Loads, double Seconds);
+    // Frozen debris the frame's nodes may rest on (debris-world boxes, world metres): those frozen since the last
+    // call and those gone, or with bAll every frozen piece. Only a frame that has broken takes rubble (a standing
+    // one rests on its supports): WantsRubble; the first call gives it all there is (HasRubble then).
+    bool WantsRubble() const { return EventCount > 0; }
+    bool HasRubble() const { return bRubble; }
+    void SetRubble(const std::vector<dc::physics::FrozenBox>& Frozen, const std::vector<uint32>& Gone, bool bAll);
     FString DescribeMotion() const;  // fastest node, top, debris load: for logs
 
 protected:
@@ -172,6 +186,10 @@ private:
     void DrawSlab(int32 Panel, const FTransform& T);
     void DrawLate();  // last frame's moves
     bool bDrawLate = false;
+    // Rubble (SetRubble): taken since the first call, from within this region of the frame's space (as built,
+    // grown by its height: what falls lands within it).
+    bool bRubble = false;
+    FVector RubbleLo = FVector::ZeroVector, RubbleHi = FVector::ZeroVector;
     TArray<TPair<int32, FTransform>> LateMembers, LateSlabs;
     // Collision for the player. The meshes have none: an instance's collision body moves with it, and in the
     // 30-storey drop moving 10 000 of them took 13-21 ms a frame. Boxes stand in for the members and slabs near

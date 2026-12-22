@@ -39,6 +39,7 @@ THIRD_PARTY_INCLUDES_END
 #include <chrono>
 #include <numeric>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <tuple>
@@ -61,6 +62,10 @@ constexpr float kSweepSpeed = 3.0f;
 // pinched (between that solid and the ground or other structure) and passes through it.
 constexpr float kPinchDepth = 0.03f;
 constexpr int kPinchSteps = 3;
+// Passing through a solid, a piece goes on passing until it is no deeper in it than this (m): about what a resting
+// contact goes (Jolt's penetration slop is 2 cm). (Let go at kPinchDepth, a piece wedged about that deep among
+// the beams of a fallen frame was caught and let go about 20 times a second, waking the pieces round it.)
+constexpr float kClearDepth = 0.015f;
 constexpr std::size_t kThreadSlots = 256;
 
 // A small index per thread, reused after the thread ends, for per-thread buffers without locks.
@@ -151,6 +156,13 @@ struct DebrisWorld::Impl {
     std::vector<Pose> prev, cur;
     // Settled pieces, frozen (DebrisSettings::freezeTime), and how long each awake one has been still.
     std::vector<std::uint8_t> frozen;
+    // Slots frozen, thawed or removed since the last takeFrozenChanges, each once (marked).
+    std::vector<std::uint32_t> frozenChanged;
+    std::vector<std::uint8_t> frozenChangedMark;
+    void frozenChange(std::uint32_t sl) {
+        if (frozenChangedMark.size() <= sl) frozenChangedMark.resize(std::size_t(sl) + 1, 0);
+        if (!frozenChangedMark[sl]) frozenChangedMark[sl] = 1, frozenChanged.push_back(sl);
+    }
     std::vector<float> stillTime;
     // Per slot: where it was when it last thawed its frozen neighbours (or appeared, or thawed itself). Once it has
     // moved 5 mm from there, frozen pieces touching it thaw if they lie higher (they may have rested on it) or level
@@ -186,6 +198,8 @@ struct DebrisWorld::Impl {
     std::vector<std::uint32_t> pinches;
     // Diagnostics: the fastest any piece has gone (at the end of an advance), and where and when.
     float fastestEver = 0;
+    double groundBottom = std::numeric_limits<double>::infinity();  // the lowest ground's lowest point (z)
+    std::uint64_t fellOut = 0;
     std::uint32_t fastestPiece = 0, fastestAdvance = 0;
     Eigen::Vector3f fastestAt = Eigen::Vector3f::Zero(), fastestVelocity = Eigen::Vector3f::Zero();
     std::vector<std::uint32_t> moved;
@@ -517,6 +531,7 @@ std::uint32_t DebrisWorld::Impl::addSolidShape(const JPH::RefConst<JPH::Shape>& 
     solid[id].kind = kind;
     bi.AddBody(b->GetID(), JPH::EActivation::DontActivate);
     solid[id].anchor = bounds(b->GetID());
+    if (kind == SolidKind::Ground) groundBottom = std::min(groundBottom, double(solid[id].anchor.mMin.GetZ()));
     thawInBox(solid[id].anchor);  // frozen pieces don't collide with it (kinematic both): what it appears in thaws
     ++solids;
     return id;
@@ -854,7 +869,7 @@ void DebrisWorld::Impl::dropClearIgnores() {
         if (!piece[sl].IsInvalid()) {
             JPH::AABox pb = bounds(piece[sl]);
             pb.ExpandBy(JPH::Vec3::sReplicate(0.02f));
-            // Clear once their boxes are apart, or overlap by no more than a resting contact does.
+            // Clear once their boxes are apart, or overlap by no more than a resting contact does (kClearDepth).
             auto inside = [&](JPH::BodyID sb) {
                 if (!pb.Overlaps(bounds(sb))) return false;
                 JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
@@ -862,7 +877,7 @@ void DebrisWorld::Impl::dropClearIgnores() {
                 nl.GetTransformedShape(sb).CollideShape(ps.mShape.GetPtr(), ps.GetShapeScale(), ps.GetCenterOfMassTransform(),
                                                          JPH::CollideShapeSettings(), JPH::RVec3::sZero(), hits);
                 for (const JPH::CollideShapeResult& r : hits.mHits)
-                    if (r.mPenetrationDepth > 0.03f) return true;
+                    if (r.mPenetrationDepth > kClearDepth) return true;
                 return false;
             };
             for (int k = 0; k < ig.n;) {
@@ -894,6 +909,7 @@ void DebrisWorld::Impl::freeze(std::uint32_t sl) {
     frozen[sl] = 1;
     ++frozenCount;
     ++freezes;
+    frozenChange(sl);
     prev[sl] = cur[sl];
     vel[sl] = Eigen::Vector3f::Zero();
 }
@@ -903,6 +919,7 @@ void DebrisWorld::Impl::thaw(std::uint32_t sl) {
     frozen[sl] = 0;
     --frozenCount;
     ++thaws;
+    frozenChange(sl);
     ++(thawCause == 1 ? thawHit : thawCause == 2 ? thawMove : thawCause == 4 ? thawNear : thawAround);
     if (thawCause == 2) ++moveThawsBySolid[moveSolid];
     stillTime[sl] = 0;
@@ -1080,7 +1097,7 @@ void DebrisWorld::removePiece(std::uint32_t slot) {
     if (!hasPiece(slot)) return;
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
     m->wakeAround(m->piece[slot]);  // (thaws it too, with what it holds up)
-    if (m->frozen[slot]) m->frozen[slot] = 0, --m->frozenCount;
+    if (m->frozen[slot]) m->frozen[slot] = 0, --m->frozenCount, m->frozenChange(slot);
     bi.RemoveBody(m->piece[slot]);
     bi.DestroyBody(m->piece[slot]);
     m->piece[slot] = JPH::BodyID();
@@ -1284,6 +1301,22 @@ int DebrisWorld::advance(double dt) {
         }
     }
 
+    // Fallen off the edge of the ground: gone.
+    if (std::isfinite(m->groundBottom)) {
+        const float below = float(m->groundBottom - m->s.fallOut);
+        for (std::size_t k = 0; k < m->awakeSlots.size();) {
+            const std::uint32_t s = m->awakeSlots[k];
+            if (m->cur[s].p.z() < below) {
+                removePiece(s);
+                ++m->fellOut;
+                m->awakeSlots[k] = m->awakeSlots.back();
+                m->awakeSlots.pop_back();
+            } else {
+                ++k;
+            }
+        }
+    }
+
     // Diagnostics: how long each awake piece has kept moving.
     if (m->fastTime.size() < m->piece.size()) m->fastTime.resize(m->piece.size(), 0.f);
     {
@@ -1387,6 +1420,36 @@ void DebrisWorld::removeActor(WorldActor* a) { m->actors.erase(std::remove(m->ac
 std::uint32_t DebrisWorld::activePieces() const { return m->awake; }
 std::uint32_t DebrisWorld::activeBodies() const { return m->sys.GetNumActiveBodies(JPH::EBodyType::RigidBody); }
 std::uint32_t DebrisWorld::frozenPieces() const { return m->frozenCount; }
+std::uint64_t DebrisWorld::pinches() const { return m->pinchedCount; }
+int DebrisWorld::passingThrough(std::uint32_t slot) const { return slot < m->ignore.size() ? m->ignore[slot].n : 0; }
+
+namespace {
+FrozenBox frozenBoxOf(const JPH::BodyInterface& bi, JPH::BodyID id, std::uint32_t slot, const Pose& at) {
+    const JPH::Vec3 h = bi.GetShape(id)->GetLocalBounds().GetExtent();
+    return {slot, at.p, at.q, Eigen::Vector3f(h.GetX(), h.GetY(), h.GetZ())};
+}
+}  // namespace
+
+void DebrisWorld::frozenBoxes(std::vector<FrozenBox>& out) const {
+    out.clear();
+    const JPH::BodyInterface& bi = m->sys.GetBodyInterfaceNoLock();
+    for (std::uint32_t s = 0; s < m->frozen.size(); ++s)
+        if (m->frozen[s] && !m->piece[s].IsInvalid() && m->ignore[s].n == 0) out.push_back(frozenBoxOf(bi, m->piece[s], s, m->cur[s]));
+}
+
+void DebrisWorld::takeFrozenChanges(std::vector<FrozenBox>& frozenNow, std::vector<std::uint32_t>& gone) {
+    frozenNow.clear();
+    gone.clear();
+    const JPH::BodyInterface& bi = m->sys.GetBodyInterfaceNoLock();
+    for (const std::uint32_t s : m->frozenChanged) {
+        m->frozenChangedMark[s] = 0;
+        if (s < m->frozen.size() && m->frozen[s] && !m->piece[s].IsInvalid() && m->ignore[s].n == 0)
+            frozenNow.push_back(frozenBoxOf(bi, m->piece[s], s, m->cur[s]));
+        else
+            gone.push_back(s);
+    }
+    m->frozenChanged.clear();
+}
 const std::vector<SolidLoad>& DebrisWorld::solidLoads() const { return m->loads; }
 double DebrisWorld::lastAdvanceSeconds() const { return m->lastSeconds; }
 double DebrisWorld::lastAdvanceMs() const { return m->lastMs; }
@@ -1459,11 +1522,12 @@ std::string DebrisWorld::describeAwake(int n) const {
                       std::to_string(m->notSupported) + " unsupported, " + std::to_string(m->notClear) + " passing or pinched, " +
                       std::to_string(m->notYet) + " still for under " + std::to_string(m->s.freezeTime) + " s\n";
     {
-        char fb[200];
-        std::snprintf(fb, sizeof fb, "fastest piece ever %.1f m/s: piece %u, %u advances ago, at (%.1f %.1f %.1f) v (%.1f %.1f %.1f)\n",
+        char fb[260];
+        std::snprintf(fb, sizeof fb, "fastest piece ever %.1f m/s: piece %u, %u advances ago, at (%.1f %.1f %.1f) v (%.1f %.1f %.1f); "
+                      "%llu fell off the ground's edge\n",
                       double(m->fastestEver), m->fastestPiece, m->advanceNo - m->fastestAdvance, double(m->fastestAt.x()),
                       double(m->fastestAt.y()), double(m->fastestAt.z()), double(m->fastestVelocity.x()), double(m->fastestVelocity.y()),
-                      double(m->fastestVelocity.z()));
+                      double(m->fastestVelocity.z()), static_cast<unsigned long long>(m->fellOut));
         out += fb;
     }
     {

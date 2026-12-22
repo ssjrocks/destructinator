@@ -41,6 +41,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -48,6 +49,13 @@ namespace dc::structure {
 
 struct DynamicSettings {
     double massDamping = 0.5;       // 1/s: mass-proportional damping (air, joints, cladding friction)
+    // 1/s: the same for the debris resting on a node, on top of massDamping. A pile damps what it lies on: its
+    // pieces rub on each other and on it. The debris world doesn't hand that back (it gives the frame the pile's
+    // mass and blows only), and with massDamping alone a beam end under a tonne of rubble, 1.5 cm off the ground,
+    // rang at 4 Hz at 1 % of critical: 0.03 m/s still after 90 s, so the walk-up's frame never rested. 2.5 gives
+    // it about 5 % (as rubble or soil at small strains); a floor swaying at 1 Hz under a tenth of its mass in
+    // rubble gets 2 % more.
+    double debrisDamping = 2.5;
     double stiffnessDamping = 0.05; // damping ratio at the highest frequency (kills numerical ringing)
     double stepSafety = 0.8;        // fraction of the stable time step used
     // Selective mass scaling: a node that has become stiffer for its mass than every node of the frame as built
@@ -93,17 +101,25 @@ struct DynamicSettings {
     // a neighbour pushing, a blow), or a member on it changes. In a pile some node is always creeping, so the
     // frame as a whole doesn't come to rest; this way only what moves costs anything.
     bool nodeSleep = true;
-    // Debris resting on a node joins it gradually, over about this long (s). The debris world shares a pile's
+    // Debris leaving a node goes gradually, over about this long (s). The debris world shares a pile's
     // weight among what it rests on by contact, so a beam end moving away from the pieces on it loses its share at
     // once and gets it back as it springs up into them: in the 30-storey drop a 320 kg beam end under 0.2-10 t of
-    // debris was pumped up and down 0.6 m every 0.8 s, for minutes. A floor loaded by debris takes about this long
-    // to feel all of it; landing blows still arrive at once.
+    // debris was pumped up and down 0.6 m every 0.8 s, for minutes.
     // One smoothing stage alone delays a 2 Hz swing of the share by a quarter turn: the extra weight then comes
     // as the beam end moves down and goes as it moves up, which still pumped it (0.3-0.6 m/s for minutes, 2026-12-21).
     // So the share is first averaged over addedMassAverage (s): what is left of a fast swing is about a hundred
     // times smaller and half a turn late, and works on the beam end like a spring, not a push.
+    // None leaves a node lying on the ground or rubble: what it doesn't need goes into the ground, not its members.
+    // More of it coming onto a node (as the share averaged over addedMassRise grows) joins at once, the node
+    // taking it up from rest (momentum kept), as landing blows do: a beam end rising into a pile is held down by
+    // it, not let through. Joining over 2 s too, the walk-up's joist end, pushed up by its beam with about the
+    // weight of 740 kg, had a pile's share of 64 kg on the ground and 2.7 t 45 cm up, and rose and fell 45 cm every
+    // 4.5 s for minutes, thawing the heap round it: the extra weight came after it had risen, and went after it
+    // had come down. (A shorter addedMassRise lets less through, 19 mm against 72 mm in the test, but follows
+    // the share's step-to-step swing of a few per cent, which then stays on nodes lying on the ground.)
     double addedMassTime = 2.0;
     double addedMassAverage = 0.5;
+    double addedMassRise = 0.1;
     double nodeRestTime = 0.5;
     double wakeAcceleration = 0.05;  // m/s^2: half a percent of its weight left unbalanced, at most
     // At rest: every node slower than restSpeed for restTime. A frame at rest isn't stepped until something
@@ -225,7 +241,10 @@ public:
     // Advance by `seconds` in steps no larger than the stable step. Returns the number of steps (0 while
     // the frame is at rest).
     int advance(double seconds);
-    // The same, carrying the striker along whenever it may touch the frame in that time (striker.carried says
+    // Time passing for a frame at rest without advancing it: the debris on its nodes is averaged as a step would,
+    // and wakes the frame (see setNodeAddedMass). advance() does it itself.
+    void idle(double seconds);
+    // The same as advance, carrying the striker along whenever it may touch the frame in that time (striker.carried says
     // whether it did; when it didn't, the caller moves it). A frame at rest stays at rest while the ball passes near
     // it, and wakes when it touches.
     int advance(double seconds, Striker& striker);
@@ -247,6 +266,36 @@ public:
         double groundStatic = 0, imbalance = 0;  // the ground spring alone; what the balance test found (m/s^2)
         Eigen::Vector3d memberDamp = Eigen::Vector3d::Zero();
     };
+    // Rubble: boxes (debris frozen in a heap) the nodes rest on as on the ground, without moving them. A node whose
+    // centre is outside one and that touches it where it holds the node up (the contact's normal at least 60 degrees
+    // up) gets the ground's spring, damping, friction and rebound limit along that normal, and is damped as a node
+    // on the ground. (Not one the box lies on: its weight comes as the node's debris. Nor one inside a box: it
+    // passed through it before the box froze there.) A box that froze against a node, already overlapping it,
+    // holds it from there and doesn't push it out. Boxes go by the caller's ids (debris slots): added again, a
+    // box moves. A frame at rest wakes when a box a node rested on goes.
+    struct RubbleBox {
+        Eigen::Vector3d centre = Eigen::Vector3d::Zero();
+        Eigen::Matrix3d axes = Eigen::Matrix3d::Identity();  // its axes, as columns (orthonormal)
+        Eigen::Vector3d half = Eigen::Vector3d::Zero();
+    };
+    void updateRubble(const std::vector<std::pair<std::uint32_t, RubbleBox>>& added, const std::vector<std::uint32_t>& removed);
+    std::size_t rubbleCount() const { return rubbleCount_; }
+    bool nodeOnRubble(std::uint32_t n) const { return n < rubbleTouch_.size() && rubbleTouch_[n] != 0; }
+    std::size_t nodesOnRubble() const {
+        std::size_t k = 0;
+        for (const std::uint8_t t : rubbleTouch_) k += t != 0;
+        return k;
+    }
+    // Since the frame was made: contacts with rubble begun, those begun already overlapping the box (it froze
+    // against the node; held from there, not pushed out) and the deepest such overlap (m); the strongest push,
+    // in the node's weights.
+    struct RubbleStats {
+        std::uint64_t starts = 0, overlapping = 0;
+        double deepest = 0, pushed = 0;
+    };
+    RubbleStats rubbleStats() const;
+    double rubbleOverlapHeld(std::uint32_t n) const { return n < rubbleBase_.size() ? rubbleBase_[n] : 0.0; }
+
     void traceNodes(std::vector<std::uint32_t> nodes) {
         traceNodes_ = std::move(nodes);
         trace_.clear();
@@ -259,9 +308,13 @@ public:
     // Diagnostics: what woke the frame (debris force, debris mass, blows) and how often a node broke the quiet,
     // the last such node and its speed.
     struct WakeStats {
-        std::uint64_t force = 0, mass = 0, impulse = 0, quietBroken = 0;
+        std::uint64_t force = 0, mass = 0, impulse = 0, quietBroken = 0, rubble = 0;  // rubble: what a node rested on went
         std::uint32_t lastNode = 0;
         double lastSpeed = 0;
+        // The last wake by debris weight at rest (idle): the node, what it carried as the frame came to rest, its
+        // average then and the share it was heading for (kg).
+        std::uint32_t massNode = 0;
+        double massRested = 0, massAverage = 0, massTarget = 0;
     };
     const WakeStats& wakeStats() const { return wakeStats_; }
     // Where the steps' time went (seconds, on the calling thread) since the last reset: for profiling.
@@ -371,8 +424,9 @@ public:
     // Break a floor panel (it falls as debris): its floor load and mass leave the beams it bore on.
     void breakPanel(std::size_t p);
     // Mass resting on a node (debris), on top of its own, until changed: it moves with the node and adds its
-    // weight. Wakes a frame at rest (or a sleeping node) only once it differs by over 1 kg and 2 % of what the
-    // node carries, its own mass and the debris, from what it came to rest with. Massless nodes ignore it.
+    // weight. Wakes a frame at rest (or a sleeping node) only once its average (over addedMassAverage) differs by
+    // over 1 kg and 2 % of what the node carries, its own mass and the debris, from what it came to rest with.
+    // Massless nodes ignore it.
     void setNodeAddedMass(std::uint32_t node, double kg);
     // A blow: changes the node's velocity by impulse / mass (N s; added mass included), in its free directions.
     void applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse);
@@ -486,9 +540,13 @@ private:
     // Nodes.
     std::vector<Eigen::Vector3d> x0_, x_, v_, w_, fext_, fuser_, fcontact_, mcontact_;
     std::vector<Eigen::Vector3d> fwake_;  // per node: the user force the frame last moved under
-    // Per node: mass resting on it, where that is heading (what the debris world last said), and what the frame
-    // last moved with.
+    // Per node: mass resting on it, what the debris world last said, that averaged (addedMassAverage), and what it
+    // carried as the frame came to rest.
     std::vector<double> addedMass_, addedTarget_, addedAverage_, massWake_;
+    std::vector<double> addedRise_;  // the share averaged over addedMassRise: past addedMass_, it is taken up at once
+    // At rest, the nodes whose debris is still heading somewhere (idle() averages them), marked per node.
+    std::vector<std::uint32_t> restPending_;
+    std::vector<std::uint8_t> restPendingMark_;
     std::vector<Eigen::Quaterniond> q_;
     std::vector<double> m_, J_, physicalJ_, radius_;
     std::vector<double> scaleMass_;  // mass scaling's extra mass (inertia and weight), per node
@@ -579,6 +637,41 @@ private:
     std::vector<double> approach_, approachGround_;
     Eigen::Vector3d loadsOn(std::uint32_t node) const;  // every force on it this step but contact
     std::vector<PanelContact> contact_;
+    // Rubble (updateRubble): the boxes by id, and in 1 m cells (each box in every cell it reaches into, grown by
+    // the largest node radius): a node looks in its centre's cell, kept per node until it moves to another cell or
+    // the rubble changes (cells are never erased, so the pointer stays good).
+    std::vector<RubbleBox> rubbleBoxes_;
+    std::vector<std::uint8_t> rubbleValid_;
+    std::size_t rubbleCount_ = 0;
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> rubbleCells_;
+    std::uint64_t rubbleVersion_ = 1;
+    double rubbleReach_ = 0;
+    static constexpr double kRubbleCell = 1.0;
+    struct RubbleCache {
+        std::uint64_t key = ~0ull, version = 0;
+        const std::vector<std::uint32_t>* cell = nullptr;
+    };
+    std::vector<RubbleCache> rubbleCache_;
+    std::vector<std::uint8_t> rubbleTouch_;   // per node: on a box at its last step
+    std::vector<std::int32_t> rubbleOn_;      // which (-1: none)
+    std::vector<double> approachRubble_;
+    std::vector<double> rubbleBase_;  // per node: the overlap its box had as the contact began, less since (m)
+    std::vector<RubbleStats> rubbleStats_;
+    void sizeRubbleArrays();
+    bool stepped(std::uint32_t n) const { return m_[n] > 0 && fixed_[n] != kFixAll; }  // moveNodes moves it
+    // On the ground or rubble at its last step: debris doesn't leave it (moveNodes).
+    bool lying(std::uint32_t n) const {
+        return n < groundTouch_.size() && n < rubbleTouch_.size() && (groundTouch_[n] || rubbleTouch_[n]);
+    }
+    // How far its debris would change from `from` to `to`, as far as it matters: less of it on a node lying on the
+    // ground or rubble doesn't (it keeps it).
+    double debrisChange(std::uint32_t n, double from, double to) const {
+        return to < from && lying(n) ? 0.0 : std::abs(to - from);
+    }
+    static std::uint64_t rubbleKey(const Eigen::Vector3d& p);
+    void rubbleCells(const RubbleBox& b, std::uint32_t id, bool add);
+    // The deepest box holding the node up: its penetration (m), normal and id (-1: none).
+    double rubbleContact(std::size_t n, Eigen::Vector3d& normal, std::int32_t& box);
     // The slab contact grid: each cell's panels in cellPanels_ from cellStart_[cell] to cellStart_[cell + 1], cells
     // numbered in a dense box from gridLo_ (gridDense_), or else the cells' keys sorted in cellKeys_.
     struct PanelSpan {

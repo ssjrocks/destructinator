@@ -57,6 +57,29 @@ TEST(debris_comes_to_rest) {
     CHECK(w.activePieces() == 0);             // and asleep
 }
 
+TEST(debris_that_falls_off_the_edge_of_the_ground_is_removed) {
+    // Ground 2 m thick (z -2 to 0) and 200 m across: a piece dropped beyond its edge goes once it is fallOut below
+    // its bottom; one dropped on it stays.
+    DebrisSettings ds = settings();
+    ds.fallOut = 5.0;
+    DebrisWorld w(ds);
+    ground(w);
+    const std::uint32_t on = w.addPiece(Vector3d(0, 0, 1), Quaterniond::Identity(), kPieceHalf, 100);
+    const std::uint32_t off = w.addPiece(Vector3d(150, 0, 1), Quaterniond::Identity(), kPieceHalf, 100);
+    run(w, 1.0);  // a fall of about 5 m: not yet 7 m below the ground's bottom
+    CHECK(w.hasPiece(off));
+    bool hidden = false;
+    for (int k = 0; k < 120 && w.hasPiece(off); ++k) {
+        w.advance(1.0 / 60.0);
+        hidden = !w.hasPiece(off) && std::find(w.movedSlots().begin(), w.movedSlots().end(), off) != w.movedSlots().end();
+    }
+    CHECK(!w.hasPiece(off));
+    CHECK(hidden);  // reported as moved the advance it went, so a renderer hides it
+    CHECK(w.hasPiece(on));
+    CHECK_NEAR(w.pose(on).p.z(), 0.15, 0.01);
+    CHECK(w.pieceCount() == 1);
+}
+
 TEST(debris_pile_stays_sane) {
     DebrisWorld w(settings());
     ground(w);
@@ -165,6 +188,38 @@ TEST(debris_pinched_by_a_slow_floor_is_let_through_not_thrown) {
     const double fastest = lowerSlabOver(w, s, 0.5, 0.1, 1.0);
     CHECK(fastest < 3.0);
     CHECK_NEAR(w.pose(s).p.z(), 0.15, 0.05);
+}
+
+TEST(debris_let_through_structure_keeps_passing_till_clear_of_it) {
+    // A floor comes down 8 cm into a piece on the ground and stays: pinched, the piece passes through it. Raised
+    // to 2.5 cm in, deeper than a resting contact, the piece still passes; at 1 cm it no longer does. (Let go at
+    // the 3 cm it was caught at, a piece wedged among the beams of a fallen frame was caught and let go about 20
+    // times a second for minutes, each time waking the pieces round it: the heap never settled.)
+    DebrisSettings ds = settings();  // kept awake: as in a heap whose pieces keep waking each other
+    ds.sleepTime = 1e6;
+    ds.freezeTime = 0;
+    DebrisWorld w(ds);
+    ground(w);
+    const std::uint32_t s = w.addPiece(Vector3d(0, 0, 0.15), Quaterniond::Identity(), kPieceHalf, 100);
+    run(w, 1.0);
+    // (Pinched, it was pushed into the ground: the floor goes in from where the piece's top is.)
+    auto floorIn = [&](double depth) { return Vector3d(0, 0, w.pose(s).p.z() + kPieceHalf.z() + 0.1 - depth); };
+    const std::uint32_t slab = w.addSolid(floorIn(0.08), Quaterniond::Identity(), Vector3d(2, 2, 0.1));
+    run(w, 1.0);
+    CHECK(w.pinches() == 1);
+    CHECK(w.passingThrough(s) == 1);
+    w.moveSolid(slab, floorIn(0.025), Quaterniond::Identity());
+    run(w, 1.0);  // (moved, the floor wakes it: the ground lifts it back to a resting contact's depth)
+    w.moveSolid(slab, floorIn(0.025), Quaterniond::Identity());
+    const double z = w.pose(s).p.z();
+    run(w, 2.0);
+    CHECK(w.passingThrough(s) == 1);
+    CHECK(w.pinches() == 1);
+    CHECK_NEAR(w.pose(s).p.z(), z, 0.002);  // not pushed down
+    w.moveSolid(slab, floorIn(0.01), Quaterniond::Identity());
+    run(w, 2.0);
+    CHECK(w.passingThrough(s) == 0);
+    CHECK(w.pinches() == 1);
 }
 
 TEST(debris_rides_on_a_falling_floor) {
@@ -335,6 +390,34 @@ TEST(debris_settled_pieces_freeze_and_stay_put) {
     // Frozen, they still weigh on what holds them up.
     const Vector3d j = runLoad(w, floor, 1.0);
     CHECK_NEAR(j.z(), -9.81 * 4000, 0.02 * 9.81 * 4000);
+}
+
+TEST(debris_reports_its_frozen_pieces_as_boxes_and_when_they_go) {
+    // What structure may rest on: a piece frozen on the ground is reported once, with its box where it lies; taken
+    // away, it is reported gone. Asked again with nothing changed, nothing.
+    DebrisWorld w(sleepless());
+    ground(w);
+    const std::uint32_t s = w.addPiece(Vector3d(1, 2, 0.5), Quaterniond::Identity(), kPieceHalf, 100);
+    std::vector<FrozenBox> frozen, all;
+    std::vector<std::uint32_t> gone;
+    run(w, 4.0);
+    CHECK(w.frozenPieces() == 1);
+    w.takeFrozenChanges(frozen, gone);
+    CHECK(frozen.size() == 1 && gone.empty());
+    if (!frozen.empty()) {
+        CHECK(frozen[0].slot == s);
+        CHECK_NEAR(frozen[0].centre.z(), 0.15, 0.01);
+        CHECK_NEAR(frozen[0].centre.x(), 1.0, 0.01);
+        CHECK_NEAR(frozen[0].half.x(), kPieceHalf.x(), 1e-3);
+        CHECK_NEAR(frozen[0].half.z(), kPieceHalf.z(), 1e-3);
+    }
+    w.frozenBoxes(all);
+    CHECK(all.size() == 1);
+    w.takeFrozenChanges(frozen, gone);
+    CHECK(frozen.empty() && gone.empty());
+    w.removePiece(s);
+    w.takeFrozenChanges(frozen, gone);
+    CHECK(frozen.empty() && gone.size() == 1 && gone[0] == s);
 }
 
 TEST(debris_a_frozen_piece_thaws_when_hit_hard_not_when_brushed) {

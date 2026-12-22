@@ -118,7 +118,9 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     addedMass_.assign(nN, 0.0);
     addedTarget_.assign(nN, 0.0);
     addedAverage_.assign(nN, 0.0);
+    addedRise_.assign(nN, 0.0);
     massWake_.assign(nN, 0.0);
+    restPendingMark_.assign(nN, 0);
     fcontact_.assign(nN, Eigen::Vector3d::Zero());
     mcontact_.assign(nN, Eigen::Vector3d::Zero());
     q_.assign(nN, Eigen::Quaterniond::Identity());
@@ -457,7 +459,8 @@ void DynamicFrame::updateStability() {
             continue;
         }
         const double wt = kt[n] / (m_[n] + scaleMass_[n]), wr = kr[n] / J_[n];  // squared frequencies
-        const double margin = std::max(0.05, 0.9 * (4.0 - dt * dt * wt - 2.0 * dt * (beta_ * wt + settings_.massDamping)));
+        const double cm = settings_.massDamping + settings_.debrisDamping;  // (at most, debris and all)
+        const double margin = std::max(0.05, 0.9 * (4.0 - dt * dt * wt - 2.0 * dt * (beta_ * wt + cm)));
         const double marginR = std::max(0.05, 0.9 * (4.0 - dt * dt * wr - 2.0 * dt * (beta_ * wr + settings_.massDamping)));
         const double y = -2.0 * zc + std::sqrt(4.0 * zc * zc + margin);  // y^2 + 4 zeta y = margin
         contactW_[n] = std::min(y / dt, 0.5 * wMax_);
@@ -613,7 +616,9 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     addedMass_.push_back(0.0);
     addedTarget_.push_back(0.0);
     addedAverage_.push_back(0.0);
+    addedRise_.push_back(0.0);
     massWake_.push_back(0.0);
+    restPendingMark_.push_back(0);
     fcontact_.push_back(Eigen::Vector3d::Zero());
     mcontact_.push_back(Eigen::Vector3d::Zero());
     m_.push_back(0.0);
@@ -724,10 +729,17 @@ void DynamicFrame::removeMember(std::uint32_t i, FailureMode why, DynamicEvent::
 
 void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
     kg = std::max(0.0, kg);
+    // A node that isn't stepped (held fixed, or gone from the frame with its last member) takes it at once: it
+    // moves nothing. (Gone, the walk-up's beam ends kept the 1.7 t that had lain on them, averaged towards none
+    // only while the frame was at rest; each 2 % of it woke the frame for a second, for minutes.)
+    if (!stepped(node)) {
+        addedTarget_[node] = addedAverage_[node] = addedMass_[node] = massWake_[node] = addedRise_[node] = kg;
+        return;
+    }
     // (2 % of what it carries, debris and all: a light beam end under a pile carries ten times its own mass, and
     // the pile's share on it shifts by more than 2 % of the beam end alone every step.)
-    if (asleep_[node] && std::abs(kg - addedMass_[node]) <= std::max(1.0, 0.02 * (m_[node] + addedMass_[node]))) {
-        addedTarget_[node] = addedAverage_[node] = addedMass_[node];  // as for forces: held as it fell asleep with
+    if (asleep_[node] && debrisChange(node, addedMass_[node], kg) <= std::max(1.0, 0.02 * (m_[node] + addedMass_[node]))) {
+        addedTarget_[node] = addedAverage_[node] = addedRise_[node] = addedMass_[node];  // as for forces: held as it fell asleep with
         return;
     }
     if (asleep_[node]) {
@@ -738,14 +750,149 @@ void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
     addedTarget_[node] = kg;  // the node takes it up as it steps (moveNodes)
     if (settings_.addedMassAverage <= 0) addedAverage_[node] = kg;
     if (settings_.addedMassTime <= 0) addedMass_[node] = addedAverage_[node];
-    // As for forces: a frame at rest wakes once the mass has moved 2 % of what the node carries (and 1 kg) away
-    // from what it came to rest with.
-    const bool big = std::abs(kg - massWake_[node]) > std::max(1.0, 0.02 * (m_[node] + massWake_[node]));
-    if (big || !atRest()) massWake_[node] = kg;
-    if (big) {
-        ++wakeStats_.mass;
-        wake();
+    // A frame at rest isn't stepped: idle() averages it as a step would, and wakes the frame once the average has
+    // moved 2 % of what the node carries (and 1 kg) from what it came to rest with. (Woken by the share itself, the
+    // walk-up's frame never rested after its long cut: its pile's share on 90 nodes swung 2-5 % about 50 times a
+    // second, nearly all of it back within 0.5 s, for minutes after the pieces had stopped.)
+    if (atRest() && !restPendingMark_[node]) restPendingMark_[node] = 1, restPending_.push_back(node);
+}
+
+void DynamicFrame::idle(double seconds) {
+    if (!atRest() || seconds <= 0) return;
+    for (std::size_t i = 0; i < restPending_.size();) {
+        const std::uint32_t n = restPending_[i];
+        if (!stepped(n)) addedAverage_[n] = addedMass_[n] = massWake_[n] = addedRise_[n] = addedTarget_[n];  // (gone since)
+        if (settings_.addedMassAverage > 0) {
+            const double gap = addedTarget_[n] - addedAverage_[n];
+            addedAverage_[n] += seconds / (settings_.addedMassAverage + seconds) * gap;
+            if (std::abs(gap) <= std::max(0.1, 1e-3 * (m_[n] + addedTarget_[n]))) addedAverage_[n] = addedTarget_[n];
+        }
+        if (debrisChange(n, massWake_[n], addedAverage_[n]) > std::max(1.0, 0.02 * (m_[n] + massWake_[n]))) {
+            ++wakeStats_.mass;
+            wakeStats_.massNode = n;
+            wakeStats_.massRested = massWake_[n];
+            wakeStats_.massAverage = addedAverage_[n];
+            wakeStats_.massTarget = addedTarget_[n];
+            wake();  // stepping, the nodes take it up (moveNodes); takeUpDebris starts the list again at rest
+            return;
+        }
+        if (addedAverage_[n] == addedTarget_[n]) {
+            restPendingMark_[n] = 0;
+            restPending_[i] = restPending_.back();
+            restPending_.pop_back();
+        } else {
+            ++i;
+        }
     }
+}
+
+namespace {
+std::uint64_t rubbleKeyOf(long x, long y, long z) {
+    auto c = [](long v) { return std::uint64_t(v + (1L << 20)) & 0x1FFFFFu; };
+    return (c(x) << 42) | (c(y) << 21) | c(z);
+}
+}  // namespace
+
+std::uint64_t DynamicFrame::rubbleKey(const Eigen::Vector3d& p) {
+    return rubbleKeyOf(long(std::floor(p.x() / kRubbleCell)), long(std::floor(p.y() / kRubbleCell)),
+                       long(std::floor(p.z() / kRubbleCell)));
+}
+
+void DynamicFrame::rubbleCells(const RubbleBox& b, std::uint32_t id, bool add) {
+    const Eigen::Vector3d ext = b.axes.cwiseAbs() * b.half + Eigen::Vector3d::Constant(rubbleReach_);
+    const Eigen::Vector3d lo = (b.centre - ext) / kRubbleCell, hi = (b.centre + ext) / kRubbleCell;
+    const long x0 = long(std::floor(lo.x())), x1 = long(std::floor(hi.x())), y0 = long(std::floor(lo.y())),
+               y1 = long(std::floor(hi.y())), z0 = long(std::floor(lo.z())), z1 = long(std::floor(hi.z()));
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 4096) return;  // (none so big is a piece of debris)
+    for (long x = x0; x <= x1; ++x)
+        for (long y = y0; y <= y1; ++y)
+            for (long z = z0; z <= z1; ++z) {
+                std::vector<std::uint32_t>& c = rubbleCells_[rubbleKeyOf(x, y, z)];
+                if (add) {
+                    c.push_back(id);
+                } else if (const auto it = std::find(c.begin(), c.end(), id); it != c.end()) {
+                    *it = c.back();
+                    c.pop_back();
+                }
+            }
+}
+
+void DynamicFrame::updateRubble(const std::vector<std::pair<std::uint32_t, RubbleBox>>& added,
+                                const std::vector<std::uint32_t>& removed) {
+    if (added.empty() && removed.empty()) return;
+    if (rubbleReach_ <= 0) {
+        for (const double r : radius_) rubbleReach_ = std::max(rubbleReach_, r);
+        rubbleReach_ = std::max(rubbleReach_, 0.05);
+    }
+    const bool rest = atRest();
+    std::vector<std::uint32_t> gone;
+    auto drop = [&](std::uint32_t id) {
+        if (id >= rubbleValid_.size() || !rubbleValid_[id]) return;
+        rubbleCells(rubbleBoxes_[id], id, false);
+        rubbleValid_[id] = 0;
+        --rubbleCount_;
+        if (rest) gone.push_back(id);
+    };
+    for (const std::uint32_t id : removed) drop(id);
+    for (const auto& [id, b] : added) {
+        drop(id);
+        if (!b.centre.allFinite() || !b.axes.allFinite() || !b.half.allFinite()) continue;
+        if (rubbleBoxes_.size() <= id) rubbleBoxes_.resize(std::size_t(id) + 1), rubbleValid_.resize(std::size_t(id) + 1, 0);
+        rubbleBoxes_[id] = b;
+        rubbleValid_[id] = 1;
+        ++rubbleCount_;
+        rubbleCells(b, id, true);
+    }
+    ++rubbleVersion_;
+    // At rest, a node that rested on a box that went (or moved) has lost what held it.
+    if (rest && !gone.empty()) {
+        std::sort(gone.begin(), gone.end());
+        for (const std::int32_t on : rubbleOn_)
+            if (on >= 0 && std::binary_search(gone.begin(), gone.end(), std::uint32_t(on))) {
+                ++wakeStats_.rubble;
+                wake();
+                break;
+            }
+    }
+}
+
+DynamicFrame::RubbleStats DynamicFrame::rubbleStats() const {
+    RubbleStats t;
+    for (const RubbleStats& s : rubbleStats_) {
+        t.starts += s.starts;
+        t.overlapping += s.overlapping;
+        t.deepest = std::max(t.deepest, s.deepest);
+        t.pushed = std::max(t.pushed, s.pushed);
+    }
+    return t;
+}
+
+double DynamicFrame::rubbleContact(std::size_t n, Eigen::Vector3d& normal, std::int32_t& box) {
+    box = -1;
+    RubbleCache& c = rubbleCache_[n];
+    const std::uint64_t key = rubbleKey(x_[n]);
+    if (c.key != key || c.version != rubbleVersion_) {
+        const auto it = rubbleCells_.find(key);
+        c.cell = it == rubbleCells_.end() || it->second.empty() ? nullptr : &it->second;
+        c.key = key;
+        c.version = rubbleVersion_;
+    }
+    if (!c.cell) return 0;
+    const double r = radius_[n];
+    double best = 0;
+    for (const std::uint32_t id : *c.cell) {
+        const RubbleBox& b = rubbleBoxes_[id];
+        const Eigen::Vector3d p = b.axes.transpose() * (x_[n] - b.centre);
+        const Eigen::Vector3d d = p - p.cwiseMax(-b.half).cwiseMin(b.half);
+        const double d2 = d.squaredNorm();
+        if (d2 < 1e-18 || d2 >= r * r) continue;  // its centre inside the box (it passed through it), or clear of it
+        const double dist = std::sqrt(d2), pen = r - dist;
+        if (pen <= best) continue;
+        const Eigen::Vector3d nrm = b.axes * (d / dist);
+        if (nrm.z() < 0.5) continue;  // not holding it up
+        best = pen, normal = nrm, box = std::int32_t(id);
+    }
+    return best;
 }
 
 void DynamicFrame::applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse) {
@@ -1132,7 +1279,20 @@ void DynamicFrame::buildPanelGrid(double band) {
     }
 }
 
+void DynamicFrame::sizeRubbleArrays() {
+    // (Sized where they are used: nodes are added within a step, as connections let go.)
+    const std::size_t nN = x_.size();
+    if (rubbleTouch_.size() == nN) return;
+    rubbleTouch_.resize(nN, 0);
+    rubbleOn_.resize(nN, -1);
+    approachRubble_.resize(nN, 0.0);
+    rubbleBase_.resize(nN, 0.0);
+    rubbleStats_.resize(nN);
+    rubbleCache_.resize(nN);
+}
+
 void DynamicFrame::findPanelContacts(double dt) {
+    sizeRubbleArrays();
     const std::size_t nN = x_.size();
     const double half = 0.5 * model_.panelThickness;
     // The grid has height too. A node is tested against a panel's triangle only within -2 and +1 times its reach
@@ -1386,7 +1546,7 @@ void DynamicFrame::findPanelContacts(double dt) {
     }
     springCount_.resize(nN);
     groundTouch_.resize(nN);
-    for (std::size_t n = 0; n < nN; ++n) springCount_[n] = groundTouch_[n];
+    for (std::size_t n = 0; n < nN; ++n) springCount_[n] = std::uint16_t(groundTouch_[n] + rubbleTouch_[n]);
     for (std::size_t n = 0; n < nN; ++n) {
         if (!hasContact_[n]) continue;
         const PanelContact& pc = contact_[n];
@@ -1433,7 +1593,7 @@ DynamicFrame::AwakeSummary DynamicFrame::awakeSummary() const {
             const double settle = std::max(1.0, 0.02 * (m_[n] + addedMass_[n]));
             s.balancedNotQuiet += quiet_[n] < settings_.nodeRestTime;
             s.balancedTarget += std::abs(addedTarget_[n] - addedMass_[n]) > settle;
-            s.balancedAverage += std::abs(addedAverage_[n] - addedMass_[n]) > settle;
+            s.balancedAverage += debrisChange(std::uint32_t(n), addedMass_[n], addedAverage_[n]) > settle;
         } else {
             ++s.restingUnbalanced;
             const bool onGround = std::isfinite(settings_.groundZ) && x_[n].z() < settings_.groundZ + radius_[n];
@@ -1464,6 +1624,7 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
     long bins[6] = {};
     const double c = settings_.massDamping;
     const bool ground = settings_.contact && std::isfinite(settings_.groundZ);
+    const bool rubble = settings_.contact && rubbleCount_ > 0;
     const double zeta = settings_.contactDamping, mu = settings_.friction;
     for (std::size_t n = begin; n < end; ++n) {
         const std::uint8_t fx = fixed_[n];
@@ -1473,16 +1634,19 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
             continue;
         }
         // Debris resting on the node moves with it: its mass adds to the node's, and its weight to the loads.
-        if (addedTarget_[n] != addedMass_[n] || addedAverage_[n] != addedMass_[n]) {
+        if (addedTarget_[n] != addedMass_[n] || addedAverage_[n] != addedMass_[n] || addedRise_[n] != addedTarget_[n]) {
             const double close = std::max(0.1, 1e-3 * (m_[n] + addedTarget_[n]));
             const double gapA = addedTarget_[n] - addedAverage_[n];
             addedAverage_[n] += dt / (settings_.addedMassAverage + dt) * gapA;
             if (std::abs(gapA) <= close) addedAverage_[n] = addedTarget_[n];
+            const double gapR = addedTarget_[n] - addedRise_[n];
+            addedRise_[n] += dt / (settings_.addedMassRise + dt) * gapR;
+            if (std::abs(gapR) <= close) addedRise_[n] = addedTarget_[n];
             if (asleep_[n]) {
                 // Asleep, it wakes once the average has moved as far as setNodeAddedMass's threshold: a change of
                 // the share that comes and goes within a few steps (a piece in the heap above settling again) leaves
                 // it be. In the 30-storey drop most of the changes that woke sleeping nodes went back within 0.5 s.
-                if (std::abs(addedAverage_[n] - addedMass_[n]) <= std::max(1.0, 0.02 * (m_[n] + addedMass_[n]))) {
+                if (debrisChange(std::uint32_t(n), addedMass_[n], addedAverage_[n]) <= std::max(1.0, 0.02 * (m_[n] + addedMass_[n]))) {
                     v_[n].setZero();
                     w_[n].setZero();
                     continue;
@@ -1490,9 +1654,19 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
                 asleep_[n] = 0, quiet_[n] = 0, ++massWakes;
                 tallyWake(n, 1);
             }
+            // Less of it leaves only a node off the ground and rubble: lying on them, what the debris weighs past
+            // what holds the node up goes into the ground, not its members. (Left to go, a beam end pushed up under
+            // a pile shed it on the ground, rose into it, took it up and came down again, for ever.)
             const double gap = addedAverage_[n] - addedMass_[n];
-            addedMass_[n] += dt / (settings_.addedMassTime + dt) * gap;
-            if (std::abs(gap) <= close && addedAverage_[n] == addedTarget_[n]) addedMass_[n] = addedTarget_[n];
+            if (gap > 0 || !lying(std::uint32_t(n))) {
+                addedMass_[n] += dt / (settings_.addedMassTime + dt) * gap;
+                if (std::abs(gap) <= close && addedAverage_[n] == addedTarget_[n]) addedMass_[n] = addedTarget_[n];
+            }
+            if (addedRise_[n] > addedMass_[n]) {  // more of the pile on it: taken up at once, from rest
+                const double before = m_[n] + addedMass_[n] + scaleMass_[n];
+                v_[n] *= before / (before + addedRise_[n] - addedMass_[n]);
+                addedMass_[n] = addedRise_[n];
+            }
         }
         const double me = m_[n] + addedMass_[n] + scaleMass_[n];
         Eigen::Vector3d f = fext_[n] + fuser_[n] + fcontact_[n] + fstrike_[n] + (addedMass_[n] + scaleWeight(n)) * model_.gravity;
@@ -1508,7 +1682,7 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
         }
         Eigen::Vector3d fDamp = Eigen::Vector3d::Zero(), mDamp = Eigen::Vector3d::Zero();
         if (supported_[n] || touching_[piece_[n]]) {
-            fDamp -= c * me * v_[n];
+            fDamp -= (c * me + settings_.debrisDamping * addedMass_[n]) * v_[n];
             mDamp = -c * J_[n] * w_[n];
         }
         f += fDamp;
@@ -1538,6 +1712,53 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
                 approachGround_[n] = 0;
             }
         }
+        // On rubble: as on the ground, along the face that holds it up.
+        double rubbleStatic = 0;
+        Eigen::Vector3d fRubble = Eigen::Vector3d::Zero(), mRubble = Eigen::Vector3d::Zero(), rubbleNormal = Eigen::Vector3d::UnitZ();
+        const std::int32_t rubbleWas = rubbleOn_[n];
+        rubbleTouch_[n] = 0;
+        rubbleOn_[n] = -1;
+        if (rubble) {
+            std::int32_t box;
+            const double pen = rubbleContact(n, rubbleNormal, box);
+            if (box >= 0) {
+                rubbleTouch_[n] = 1;
+                rubbleOn_[n] = box;
+                const double vn = v_[n].dot(rubbleNormal);
+                // A contact that starts deeper than this step's approach: the box froze against the node (a brick
+                // lying against a beam's end, low enough to be under its centre). It holds the node from there on,
+                // and doesn't push it out: what overlapped as it froze stays, less as the node moves off it.
+                if (box != rubbleWas) {
+                    rubbleBase_[n] = std::max(0.0, pen - std::max(0.0, -vn) * dt);
+                    ++rubbleStats_[n].starts;
+                    if (rubbleBase_[n] > 0) {
+                        ++rubbleStats_[n].overlapping;
+                        rubbleStats_[n].deepest = std::max(rubbleStats_[n].deepest, rubbleBase_[n]);
+                    }
+                } else {
+                    rubbleBase_[n] = std::min(rubbleBase_[n], pen);
+                }
+                const double depth = pen - rubbleBase_[n];
+                const double share = springShare(std::uint32_t(n));
+                const double wc = contactW_[n] * std::sqrt(share), k = me * wc * wc, cn = 2.0 * zeta * me * wc;
+                approachRubble_[n] = std::max(approachRubble_[n], -vn);
+                const double vOut = settings_.contactRestitution * approachRubble_[n] + settings_.contactPushOut;
+                const double fn = std::min(k * depth - cn * vn, share * me * (vOut - vn) / dt - f.dot(rubbleNormal));
+                rubbleStatic = k * std::max(depth, 0.0);
+                rubbleStats_[n].pushed = std::max(rubbleStats_[n].pushed, fn / (me * 9.81));
+                if (fn > 0) {
+                    fRubble = fn * rubbleNormal;
+                    Eigen::Vector3d vs = v_[n] + dt / me * f;
+                    vs -= vs.dot(rubbleNormal) * rubbleNormal;
+                    fRubble += stopUpTo<3>(vs, me, dt, mu * fn);
+                    f += fRubble;
+                    mRubble = stopUpTo<3>(w_[n] + dt / J_[n] * mom, J_[n], dt, fn * std::max(radius_[n], 0.05));
+                    mom += mRubble;
+                }
+            } else {
+                approachRubble_[n] = 0;
+            }
+        }
         const double r = std::max(radius_[n], 0.1);
         // In balance: what the forces on it would accelerate it at standing still, with what static friction and a
         // flat face lying on its support would hold. Nothing that comes from moving counts: not its own damping,
@@ -1547,8 +1768,9 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
         // speed, gone the step it fell asleep: in the 30-storey drop two thirds of the nodes woken by forces were
         // woken within 5 ms of falling asleep.)
         const double wa = settings_.wakeAcceleration;
-        Eigen::Vector3d fRes = f - fDamp - fMemberDamp - fGround + groundStatic * Eigen::Vector3d::UnitZ(),
-                        mRes = mom - mDamp - mMemberDamp - mGround;
+        Eigen::Vector3d fRes = f - fDamp - fMemberDamp - fGround + groundStatic * Eigen::Vector3d::UnitZ() - fRubble +
+                               rubbleStatic * rubbleNormal,
+                        mRes = mom - mDamp - mMemberDamp - mGround - mRubble;
         const bool slab = hasContact_[n] && contact_[n].fn > 0;
         if (slab) fRes += contact_[n].fnStatic * contact_[n].normal - contact_[n].force, mRes -= contact_[n].moment;
         double hold = 0;
@@ -1559,6 +1781,7 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
             hold += fn * std::max(radius_[n], 0.05);
         };
         if (groundStatic > 0) holdOn(Eigen::Vector3d::UnitZ(), groundStatic);
+        if (rubbleStatic > 0) holdOn(rubbleNormal, rubbleStatic);
         if (slab) holdOn(contact_[n].normal, contact_[n].fnStatic);
         const double ml = mRes.norm();
         mRes *= ml > hold ? (ml - hold) / ml : 0.0;
@@ -1596,11 +1819,13 @@ std::array<long, 10> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
                 // by a few per cent from one step to the next, kept nodes under the walk-up's heap awake for
                 // minutes, and the whole frame stepping.)
                 const double settle = std::max(1.0, 0.02 * (m_[n] + addedMass_[n]));
-                if (quiet_[n] >= settings_.nodeRestTime && balanced && std::abs(addedAverage_[n] - addedMass_[n]) <= settle) {
+                if (quiet_[n] >= settings_.nodeRestTime && balanced && debrisChange(std::uint32_t(n), addedMass_[n], addedAverage_[n]) <= settle) {
                     ++sleeps;
                     sleptAt_[n] = float(time_);
                     asleep_[n] = 1;
-                    addedTarget_[n] = addedAverage_[n] = addedMass_[n];  // as setNodeAddedMass holds a sleeping node
+                    // (What is left of its debris still to come, under the threshold, it keeps: it takes it up as the
+                    // frame comes to rest, or wakes for it once the average has moved past the threshold. Dropped
+                    // here, a light node lost up to 1 kg of a steady load for good.)
                     v_[n].setZero();
                     w_[n].setZero();
                 }
@@ -1671,11 +1896,12 @@ void DynamicFrame::step(double dt) {
         findPanelContacts(dt);  // times itself
         t = StepClock::now();
     }
+    sizeRubbleArrays();
     const std::size_t nN = x_.size();
     if (!panels) {  // (findPanelContacts counts them; with no slabs each node has its ground spring alone)
         springCount_.resize(nN);
         groundTouch_.resize(nN);
-        for (std::size_t n = 0; n < nN; ++n) springCount_[n] = groundTouch_[n];
+        for (std::size_t n = 0; n < nN; ++n) springCount_[n] = std::uint16_t(groundTouch_[n] + rubbleTouch_[n]);
         holdSpringCounts();
     }
     // A loose piece lying on the ground or a slab is damped like the standing frame (the damping stands for the
@@ -1685,7 +1911,7 @@ void DynamicFrame::step(double dt) {
         const bool ground = std::isfinite(settings_.groundZ);
         for (std::size_t n = 0; n < nN; ++n) {
             if (supported_[n] || m_[n] <= 0) continue;
-            if ((panels && hasContact_[n]) || (ground && x_[n].z() < settings_.groundZ + radius_[n]))
+            if ((panels && hasContact_[n]) || (ground && x_[n].z() < settings_.groundZ + radius_[n]) || rubbleTouch_[n])
                 touching_[piece_[n]] = 1;
         }
     }
@@ -1753,7 +1979,8 @@ void DynamicFrame::step(double dt) {
         quietTime_ += dt;
         // Coming to rest, a node takes up the rest of its debris at once; one that had more of it still to come
         // than would wake a frame at rest keeps the frame going. (Not "wait until every node has taken up its
-        // debris": an awake pile shares its weight a little differently every step, and the frame never rested.)
+        // debris": an awake pile shares its weight a little differently every step, and the frame never rested.
+        // Nor the share of this one step: averaged, as the nodes take it up, for the same reason.)
         if (quietTime_ >= settings_.restTime && quietTime_ - dt < settings_.restTime && !takeUpDebris()) quietTime_ = 0.0;
     } else {
         if (quietTime_ > 0.25) {  // it had been quiet a while
@@ -1768,10 +1995,21 @@ void DynamicFrame::step(double dt) {
 
 bool DynamicFrame::takeUpDebris() {
     bool small = true;
+    for (const std::uint32_t n : restPending_) restPendingMark_[n] = 0;
+    restPending_.clear();
     for (std::size_t n = 0; n < addedMass_.size(); ++n) {
-        if (addedTarget_[n] == addedMass_[n] && addedAverage_[n] == addedMass_[n]) continue;
-        small &= std::abs(addedTarget_[n] - addedMass_[n]) <= std::max(1.0, 0.02 * (m_[n] + addedTarget_[n]));
-        addedMass_[n] = addedAverage_[n] = addedTarget_[n];
+        if (!stepped(std::uint32_t(n))) addedAverage_[n] = addedMass_[n] = addedTarget_[n];
+        // What it has taken up so far of more coming (addedRise_), or the average of less: the share now, as near
+        // as the averages say.
+        double to = std::max(addedAverage_[n], std::min(addedMass_[n], addedRise_[n]));
+        if (lying(std::uint32_t(n))) to = std::max(to, addedMass_[n]);  // (it keeps what it has: see moveNodes)
+        if (to != addedMass_[n]) {
+            small &= std::abs(to - addedMass_[n]) <= std::max(1.0, 0.02 * (m_[n] + to));
+            addedMass_[n] = to;
+        }
+        addedAverage_[n] = addedRise_[n] = to;  // (woken, it starts from what it rested with)
+        massWake_[n] = addedMass_[n];
+        if (addedTarget_[n] != addedAverage_[n]) restPendingMark_[n] = 1, restPending_.push_back(std::uint32_t(n));
     }
     return small;
 }
@@ -2328,6 +2566,7 @@ void DynamicFrame::endBlow(const StrikeContact& c, double radius) {
 }
 
 int DynamicFrame::advance(double seconds) {
+    idle(seconds);
     if (atRest()) return 0;
     int steps = 0;
     double left = seconds;

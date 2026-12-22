@@ -17,6 +17,7 @@ class UMaterialInterface;
 class UStaticMesh;
 namespace dc::physics {
 class DebrisWorld;
+struct FrozenBox;
 }
 
 // Debris on a building's member or slab over one debris step (dc::physics::SolidLoad): Unreal world axes,
@@ -111,6 +112,8 @@ private:
     TArray<FOwner> SolidOwner;  // per solid
     TArray<TWeakObjectPtr<ADestructBuilding>> Loaded;  // given loads by the last step
     TMap<TWeakObjectPtr<ADestructBuilding>, TArray<FDebrisLoad>> ByOwner;
+    // Frozen debris as rubble for the buildings that have broken (ADestructBuilding::SetRubble), after each step.
+    void DispatchRubble();
     int32 PlayerSolid = INDEX_NONE;
     FVector PlayerAt = FVector::ZeroVector;
 

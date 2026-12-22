@@ -34,6 +34,16 @@ core/build/dc_tests        # unit tests against textbook results
 core/build/dc_bench        # structure solver benchmark
 ```
 
+For memory bugs, the same tests under AddressSanitizer and UBSan:
+
+```bash
+cmake -S core -B core/build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+  -DCMAKE_C_FLAGS="-fsanitize=address,undefined" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+ninja -C core/build-asan dc_tests
+ASAN_OPTIONS=detect_leaks=0 core/build-asan/dc_tests
+```
+
 ## Crash reports and updates
 
 **Crash and problem reports.** Release builds send a report to the author's server:

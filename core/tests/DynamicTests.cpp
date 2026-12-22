@@ -188,6 +188,45 @@ TEST(dynamic_cantilever_vibrates_at_its_natural_frequency) {
     std::printf("    %.3f Hz (Euler-Bernoulli: %.3f Hz)\n", 1.0 / period, fExpected);
 }
 
+TEST(dynamic_debris_on_a_node_damps_it) {
+    // A cantilever tip under 50 kg of debris (three times the whole rod's mass), knocked: it rings at its first
+    // mode and dies away at massDamping / 2 (and a little more from the stiffness damping), plus debrisDamping md /
+    // (2 M) with debris damping, M the mode's mass at the tip: md and 33/140 of the rod's.
+    auto decay = [](double debrisDamping) {
+        Rod r = cantilever();
+        r.m.gravity.setZero();
+        DynamicSettings ds;
+        ds.massDamping = 0.5;
+        ds.debrisDamping = debrisDamping;
+        ds.nodeSleep = false;
+        ds.restTime = 1e9;
+        DynamicFrame f(r.m, ds);
+        const std::uint32_t tip = r.ids.back();
+        f.setNodeAddedMass(tip, 50);
+        f.advance(20.0);  // taken up (addedMassTime)
+        CHECK_REL(f.nodeAddedMass(tip), 50.0, 1e-6);
+        f.applyImpulse(tip, {0, 0, 5});
+        // Peaks of the tip's speed over 1.5 s: their log falls at the decay rate (least squares).
+        double v1 = 0, v2 = 0, st = 0, sy = 0, stt = 0, sty = 0, n = 0;
+        const double dt = f.stableStep(), t0 = f.time();
+        while (f.time() < t0 + 1.5) {
+            f.step(dt);
+            const double v = std::abs(f.velocity(tip).z()), t = f.time(), y = std::log(v1);
+            if (v1 > v2 && v1 > v) st += t, sy += y, stt += t * t, sty += t * y, ++n;
+            v2 = v1, v1 = v;
+        }
+        CHECK(n >= 8);
+        return -(n * sty - st * sy) / (n * stt - st * st);
+    };
+    const double bare = decay(0.0), damped = decay(2.5);
+    const Rod r = cantilever();
+    const double M = 50 + 33.0 / 140.0 * r.mu * r.L;
+    CHECK_REL(bare, 0.25, 0.25);
+    CHECK_REL(damped - bare, 2.5 * 50 / (2 * M), 0.05);
+    std::printf("    decay %.2f /s without debris damping, %.2f /s with (%.2f more; expected %.2f)\n", bare, damped,
+                damped - bare, 2.5 * 50 / (2 * M));
+}
+
 TEST(rigid_rotation_produces_no_internal_force) {
     Rod r = cantilever(3.0, 6);
     for (Node& n : r.m.nodes) n.fixed = 0;
@@ -325,6 +364,178 @@ TEST(a_dropped_beam_comes_to_rest_on_the_ground) {
                 f.position(b).z(), f.position(c).z());
 }
 
+namespace {
+// A 3 m I beam lying level at height z (nodes at its half-depth above whatever it rests on), loose.
+struct LooseBeam {
+    Model m;
+    std::uint32_t a = 0, b = 0;
+};
+LooseBeam looseBeam(double z) {
+    LooseBeam lb;
+    const Material st = makeSteel();
+    const auto mat = lb.m.addMaterial(st);
+    const auto sec = lb.m.addSection(makeSteelI(st, 0.30, 0.135, 0.0075, 0.012));
+    lb.a = lb.m.addNode({0, 0, z});
+    lb.b = lb.m.addNode({3, 0, z});
+    lb.m.addMember(lb.a, lb.b, sec, mat, MemberRole::Beam);
+    return lb;
+}
+DynamicFrame::RubbleBox rubbleBox(const Eigen::Vector3d& centre, const Eigen::Vector3d& half) {
+    DynamicFrame::RubbleBox r;
+    r.centre = centre;
+    r.half = half;
+    return r;
+}
+bool settle(DynamicFrame& f, double most) {
+    for (double t = 0; t < most && !f.atRest(); t += 0.1) f.advance(0.1);
+    return f.atRest();
+}
+}  // namespace
+
+TEST(a_beam_dropped_on_rubble_rests_on_it_and_falls_when_it_goes) {
+    // Two boxes of frozen debris, 0.5 m high, under the beam's ends: it lands on them and rests there, its nodes a
+    // radius above their tops, not on the ground. Taken away, the one under end b leaves that end to fall to the
+    // ground; the frame, at rest, wakes for it.
+    LooseBeam lb = looseBeam(1.2);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    DynamicFrame f(lb.m, ds);
+    const double r = f.nodeRadius(lb.a);
+    f.updateRubble({{7, rubbleBox({0, 0, 0.25}, {0.4, 0.4, 0.25})}, {9, rubbleBox({3, 0, 0.25}, {0.4, 0.4, 0.25})}}, {});
+    CHECK(f.rubbleCount() == 2);
+    CHECK(settle(f, 20));
+    CHECK(f.nodeOnRubble(lb.a) && f.nodeOnRubble(lb.b));
+    CHECK(std::abs(f.position(lb.a).z() - (0.5 + r)) < 2e-3);
+    CHECK(std::abs(f.position(lb.b).z() - (0.5 + r)) < 2e-3);
+    const double zRest = f.position(lb.b).z();
+    f.updateRubble({}, {9});
+    CHECK(!f.atRest());
+    CHECK(f.wakeStats().rubble == 1);
+    CHECK(settle(f, 20));
+    CHECK(f.nodeOnRubble(lb.a) && !f.nodeOnRubble(lb.b));
+    CHECK(std::abs(f.position(lb.b).z() - r) < 0.05);  // on the ground (the beam tilts about end a)
+    std::printf("    rested %.4f m up on the rubble (its top 0.5 m, node radius %.3f m); end b fell to %.4f m\n", zRest, r,
+                f.position(lb.b).z());
+}
+
+TEST(rubble_lying_on_a_node_or_round_it_does_not_hold_or_push_it) {
+    // A box lying on the beam's ends (its weight comes as the nodes' debris, not as a push) and one the beam's ends
+    // are inside (they passed through it before it froze): the beam falls past both to the ground.
+    LooseBeam lb = looseBeam(0.15 + 0.3);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    DynamicFrame f(lb.m, ds);
+    const double r = f.nodeRadius(lb.a);
+    const double za = f.position(lb.a).z();
+    f.updateRubble({{1, rubbleBox({0, 0, za + r + 0.05}, {0.3, 0.3, 0.1})},  // on top of end a, just touching it
+                    {2, rubbleBox({3, 0, za}, {0.5, 0.5, 0.5})}},                // end b inside it
+                   {});
+    CHECK(settle(f, 20));
+    CHECK(!f.nodeOnRubble(lb.a) && !f.nodeOnRubble(lb.b));
+    CHECK(std::abs(f.position(lb.a).z() - r) < 2e-3);
+    CHECK(std::abs(f.position(lb.b).z() - r) < 2e-3);
+}
+
+TEST(rubble_that_freezes_against_a_node_holds_it_and_does_not_lift_it) {
+    // A beam at rest on the ground; a brick freezes against each end, its top above the ground but under the
+    // nodes' centres, its edge 5 cm into each node's contact sphere (low enough that the contact's normal points
+    // up). Real rubble against a beam's end doesn't lift it: the beam stays where it lies.
+    LooseBeam lb = looseBeam(0.15);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    ds.nodeSleep = false;
+    DynamicFrame f(lb.m, ds);
+    f.advance(1.0);
+    const double r = f.nodeRadius(lb.a);
+    const Eigen::Vector3d a0 = f.position(lb.a), b0 = f.position(lb.b);
+    // Brick 0.2 m long on the ground, its top 0.4 r under the node centre and its near top edge (r - 0.05) from it:
+    // the contact's normal is 0.4 r / (r - 0.05) up, 0.6 here.
+    const double top = a0.z() - 0.4 * r, gap = std::sqrt(std::pow(r - 0.05, 2) - std::pow(0.4 * r, 2));
+    f.updateRubble({{1, rubbleBox({a0.x() - gap - 0.1, 0, 0.5 * top}, {0.1, 0.1, 0.5 * top})},
+                    {2, rubbleBox({b0.x() + gap + 0.1, 0, 0.5 * top}, {0.1, 0.1, 0.5 * top})}},
+                   {});
+    f.advance(2.0);
+    CHECK(f.nodeOnRubble(lb.a) && f.nodeOnRubble(lb.b));
+    const double moved = std::max((f.position(lb.a) - a0).norm(), (f.position(lb.b) - b0).norm());
+    CHECK(moved < 1e-3);
+    CHECK(f.rubbleStats().overlapping == 2);
+    CHECK_NEAR(f.rubbleStats().deepest, 0.05, 0.002);
+    std::printf("    held %.1f mm overlap; moved %.3f mm (a %+.2f %+.2f %+.2f, b %+.2f %+.2f %+.2f mm), pushed %.2f weights\n",
+                1e3 * f.rubbleStats().deepest, 1e3 * moved, 1e3 * (f.position(lb.a) - a0).x(), 1e3 * (f.position(lb.a) - a0).y(),
+                1e3 * (f.position(lb.a) - a0).z(), 1e3 * (f.position(lb.b) - b0).x(), 1e3 * (f.position(lb.b) - b0).y(),
+                1e3 * (f.position(lb.b) - b0).z(), f.rubbleStats().pushed);
+}
+
+TEST(debris_on_a_node_that_is_not_stepped_never_wakes_the_frame) {
+    // A node held fixed and one with no members left (gone from the frame): debris coming onto them or leaving
+    // them moves nothing, and a frame at rest stays at rest, however much it is.
+    LooseBeam lb = looseBeam(0.15);
+    const auto fixedNode = lb.m.addNode({6, 0, 0.15}, kFixAll);
+    const auto alone = lb.m.addNode({9, 0, 0.15});
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    DynamicFrame f(lb.m, ds);
+    CHECK(settle(f, 20));
+    for (const auto n : {fixedNode, alone}) f.setNodeAddedMass(n, 1750);
+    for (int i = 0; i < 120; ++i) f.idle(1.0 / 60);
+    CHECK(f.atRest());
+    for (const auto n : {fixedNode, alone}) f.setNodeAddedMass(n, 0);
+    for (int i = 0; i < 120; ++i) f.idle(1.0 / 60);
+    CHECK(f.atRest());
+    CHECK(f.wakeStats().mass == 0);
+    CHECK(f.nodeAddedMass(alone) == 0 && f.nodeAddedMass(fixedNode) == 0);
+}
+
+namespace {
+// A beam end pushed up with 8.6 kN (as by the far side of a seesaw), under a pile whose share on it grows from 64 kg
+// on the ground to 2.7 t 5 cm up (pieces lifting off the ground one by one), told it a frame late, as the game
+// does. Returns the end's highest point, its highest and lowest over the last 5 of `seconds`, and whether the
+// frame rested.
+struct PileRun {
+    double hi = -1e9, lo = 1e9, z0 = 0, peak = -1e9;
+    bool rest = false;
+};
+PileRun liftUnderAPile(const DynamicSettings& base, double seconds) {
+    LooseBeam lb = looseBeam(0.15);
+    DynamicSettings ds = base;
+    ds.groundZ = 0;
+    DynamicFrame f(lb.m, ds);
+    f.advance(0.5);
+    PileRun r;
+    r.z0 = f.position(lb.b).z();
+    f.setNodeForce(lb.b, Eigen::Vector3d(0, 0, 8600));
+    const double frame = 1.0 / 60;
+    double share = 64;
+    for (double t = 0; t < seconds; t += frame) {
+        f.setNodeAddedMass(lb.b, share);
+        f.advance(frame);
+        const double z = f.position(lb.b).z();
+        share = 64 + (2700 - 64) * std::clamp((z - r.z0) / 0.05, 0.0, 1.0);
+        if (t > seconds - 5) r.hi = std::max(r.hi, z), r.lo = std::min(r.lo, z);
+        r.peak = std::max(r.peak, z);
+    }
+    r.rest = f.atRest();
+    return r;
+}
+}  // namespace
+
+TEST(a_beam_end_pushed_up_into_a_pile_is_held_down_by_it) {
+    // The pile's weight on the end balances its push at about 740 kg, 1.3 cm up. With debris joining over 2 s both
+    // ways, the walk-up's joist end like this one rose and fell 45 cm every 4.5 s for minutes: by the time the
+    // weight came it had risen through the pile, by the time it went it was back on the ground. Debris coming onto
+    // a node joins it at once, so the end rises only a little past the balance; leaving, it goes over 2 s, and not
+    // from a node lying on the ground, so the end, come down again, stays down under what it took up.
+    const PileRun r = liftUnderAPile(DynamicSettings{}, 30);
+    CHECK(r.peak - r.z0 < 0.1);  // (72 mm: taken up over addedMassRise, 0.1 s)
+    CHECK(r.hi - r.lo < 0.001);
+    CHECK(r.rest);
+    DynamicSettings lagged;
+    lagged.addedMassRise = 1e9;  // (as before: joining over addedMassTime)
+    const PileRun old = liftUnderAPile(lagged, 30);
+    std::printf("    end rose at most %.1f mm, ends %.1f mm up (at rest: %s); joining slowly, at most %.0f mm\n",
+                1e3 * (r.peak - r.z0), 1e3 * (r.hi - r.z0), r.rest ? "yes" : "no", 1e3 * (old.peak - old.z0));
+}
+
 TEST(a_beam_on_the_ground_pushed_inside_friction_does_not_creep) {
     // Pushed sideways at a third of what friction holds, both ends, and kept awake: it stays where it lies.
     Model m;
@@ -370,6 +581,9 @@ TEST(heavy_beams_on_a_fallen_floor_come_to_rest) {
     DynamicSettings ds;
     ds.groundZ = 0;
     DynamicFrame f(m, ds);
+    // Landed, then loaded. (Dropped 0.33 m with 60 t of debris already on them, they punch through the slab:
+    // debris coming onto a node joins it at once.)
+    f.advance(1.0);
     for (const std::uint32_t n : on) f.setNodeAddedMass(n, 30000);
     double t = 0;
     while (!f.atRest() && t < 30) {

@@ -215,7 +215,9 @@ Crane::Crane(DebrisWorld& world, const Eigen::Vector3d& at, double yaw, double b
     // still otherwise, up to its torque (past that it slips).
     const JPH::BodyLockInterface& locks = m->sys->GetBodyLockInterface();
     {
-        JPH::BodyLockMultiWrite lock(locks, std::array<JPH::BodyID, 3>{m->carrier, m->upper, m->boom}.data(), 3);
+        // (Named: the lock keeps the pointer and reads the ids again in GetBody; a temporary array is gone by then.)
+        const std::array<JPH::BodyID, 3> ids{m->carrier, m->upper, m->boom};
+        JPH::BodyLockMultiWrite lock(locks, ids.data(), 3);
         JPH::Body* c = lock.GetBody(0);
         JPH::Body* u = lock.GetBody(1);
         JPH::Body* b = lock.GetBody(2);

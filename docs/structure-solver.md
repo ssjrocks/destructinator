@@ -164,10 +164,31 @@ heap as the floor under it. Once it was shared among everything a pile rests on 
 away from the pieces on it lost its share at once and got it back as it sprang up into them: one frame late, the
 load pumped light beam ends up and down. In the 30-storey drop a 320 kg beam end
 went between 0.2 t and 10.6 t of debris and 0.26 m and 0.84 m every 0.8 s, for minutes. So debris joins a node
-over about 2 s (`addedMassTime`; landing blows still arrive at once). When the frame comes to rest, every node
+over about 2 s (`addedMassTime`; landing blows still arrive at once). That is now for debris leaving a node, and
+none leaves a node lying on the ground or rubble (what it doesn't need goes into the ground). Debris coming onto
+a node joins it at once (averaged over 0.1 s, `addedMassRise`), the node picking it up from rest: joining over 2 s
+too, a joist end pushed up by its beam under a pile (its share 64 kg on the ground, 2.7 t 45 cm up) rose through
+the pile before the weight came and was back down before it went, 45 cm every 4.5 s for minutes. When the frame comes to rest, every node
 takes up the rest of its debris at once, and only one still short by more than would wake a frame at rest (2 %
 of its own mass) keeps it going: waiting for every node to finish never ended under a pile that shares its weight
 a little differently every step.
+
+**A frame at rest and its debris.** A frame at rest isn't stepped, so it averages each node's debris itself
+(`idle`, every tick) and wakes only once that average has moved 2 % of what the node carries (and 1 kg) from what
+it came to rest with: woken by the raw share, the walk-up's frame never rested after its long cut (34 874 wakes
+in 211 s). A node that isn't stepped (held fixed, or gone from the frame) takes its debris at once. Debris damps
+what it lies on (`debrisDamping`, 2.5 /s per kg of it: a beam end under 1.4 t of rubble rang at 4.3 Hz for
+minutes at 1 %, now about 5 %).
+
+**Rubble.** Debris frozen in a heap (`DebrisWorld` freezes pieces that have settled) holds up the frame's nodes
+as the ground does (`updateRubble`): a box whose face under the node points at least 60° up gives that node the
+ground's spring, damping, friction and rebound limit along the face's normal. A box the node's centre is inside
+doesn't (the node passed through it before it froze), nor one lying on the node (its weight already comes as the
+node's debris). A box that froze already overlapping a node's contact sphere holds the node where it is and
+doesn't push it out: debris settles against the members' boxes, not the nodes' spheres, and in the walk-up all
+58 contacts began that way, up to 83 cm deep. Pushed out with the ground's stiffness, the nodes were levered up
+and the rest of the walls fell. A frame at rest wakes when a box a node rests on thaws or goes. Only frames that
+have broken get rubble; one gets all there is when it first breaks, then the changes after each debris step.
 
 Tried and taken out again: rubble damping a member moving through it (as in a particle damper). It calmed the
 30-storey pile (fastest node 60-100 s after the drop 0.1-0.2 m/s, against 0.4-0.7 m/s without), but as a damper
@@ -187,7 +208,7 @@ weight or mass).
 **At rest.** When every node has been slower than 5 mm/s for a second, the frame stops stepping until
 something changes it (a force, a cut, a release).
 
-Checked (`DynamicTests.cpp`, 22 tests, the masonry and Timoshenko ones above among them): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
+Checked (`DynamicTests.cpp`, 45 tests, the masonry and Timoshenko ones above among them): settling to PL³/3EI; large deflection against Bisshopp-Drucker's elastica (tip drop
 0.3018 L vs 0.30174 L); first natural frequency of a cantilever (5.896 Hz vs 5.916 Hz Euler-Bernoulli); a
 large rigid rotation gives no force; elastic below 8 Mp/L (PL³/192EI); a three-hinge mechanism runs away
 when the beam can't develop axial tension; with ends held, the beam carries 1.5x its plastic collapse load in
@@ -199,7 +220,11 @@ column stands below its buckling load and above it buckles, folds and is crushed
 doubles a cantilever's deflection; a concrete hinge softens to 20 % of its moment (25 of 126 kN·m) and holds
 until 0.1 rad; a node left without members carries nothing; a loose single member leaves the frame whole with
 its velocity, and a loose piece of two members stays; results are bit-identical at any thread count, through
-a collapse.
+a collapse; a beam dropped on two boxes of rubble rests a node radius above them, and one end falls to the ground
+when its box goes; rubble lying on a node or round its centre doesn't hold it; a brick frozen 5 cm into a beam
+end's contact sphere moves it 0.005 mm; debris on a 50 kg beam tip damps it by 2.5 x 50 / 2M (1.14 /s measured,
+1.16 expected); debris on fixed or gone nodes never wakes a frame at rest; a beam end pushed up into a pile whose
+share grows 2.6 t over 5 cm, told a frame late, rises at most 72 mm and rests (joining over 2 s it flew 83 m).
 
 Designed steel towers, one ground column cut suddenly, ground at z = 0 (`dc_bench`, 16 threads):
 
@@ -440,8 +465,9 @@ slab search is 70 % of the solver's CPU time in the 30-storey drop (perf, 24 s f
   doesn't. In real buildings a composite concrete floor acts as a membrane and ties the frame together, and
   it's often why a steel building survives losing an interior column. Without it the interior-cut results
   above are on the pessimistic side. Next: slab grillage members with membrane action.
-- Members don't collide with each other, only nodes with slabs and the ground: a falling beam passes
-  through a column, and debris lands on the nodes it hits, not along its whole length.
+- Members don't collide with each other, only nodes with slabs, the ground and frozen rubble: a falling beam
+  passes through a column, and debris lands on the nodes it hits, not along its whole length. Rubble still
+  moving (not frozen) doesn't hold nodes up: they sink through it until it freezes.
 - Columns are single elements per storey, so they can't buckle geometrically: buckling is a capacity check,
   then the residual-strength model above.
 - A slab has no strength of its own beyond punching: it can't span over a lost beam or tie the frame as
