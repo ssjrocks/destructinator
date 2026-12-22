@@ -578,8 +578,9 @@ private:
     // step jolted the corners of both with its whole weight.
     std::vector<std::uint32_t> contactTriangle_;
     static constexpr double kContactSwitch = 1e-3;
-    // Panels: edge members (between consecutive corners), whether active, and contacts this step.
-    std::vector<std::array<std::uint32_t, 4>> panelEdges_;  // member index or UINT32_MAX
+    // Panels: the members along each edge (between consecutive corners: one beam, or a run of them in line, as a
+    // wall's bands through its strips' nodes), whether active, and contacts this step.
+    std::vector<std::array<std::vector<std::uint32_t>, 4>> panelEdges_;  // empty: nothing there
     std::vector<std::uint8_t> panelActive_;
     std::vector<std::uint8_t> braced_;      // per member: active panels it edges (the slab braces it)
     std::vector<std::uint8_t> floorPanels_; // per member: panels it edged at the start (shares of its floor load)

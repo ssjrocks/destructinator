@@ -44,6 +44,18 @@ struct TowerSpec {
     double beamFactor = 1.0;
     int bracing = 0;
     double braceForce = 2.0e6;  // N
+    // A reinforced concrete core round the middle bays (two by two on an even grid of four or more bays, the middle
+    // one on an odd grid of three or more): walls on its four sides in place of the columns and beams on those lines,
+    // where the lifts and stairs are. Each wall is modelled as upright strips about coreStrip long, storey by storey,
+    // tied at every floor by the wall across the floor (a grillage model of a plate, as the walk-up's party walls).
+    // Its thickness: the gravity load at most half the wall's design strength (the rest is left for wind, which isn't
+    // modelled), at least 250 mm, in 50 mm steps; coreRebar of vertical steel (ACI 318-19 11.6: at least 0.25 %).
+    bool core = false;
+    double coreFc = 40e6;
+    double coreRebar = 0.005;
+    double coreMinWall = 0.25;  // m
+    double coreStrip = 4.5;     // m
+    double coreBand = 1.0;      // m: the depth of wall drawn as the floor's band (slab and beams' depth)
 };
 
 // A concrete tower's usual spec: a 200 mm slab (4.7 kPa) plus 1.5 kPa of finishes, services and partitions.
@@ -55,10 +67,18 @@ struct DC_API Tower {
     // Indexing: grid point (i, j), 0 <= i <= baysX, 0 <= j <= baysY; level 0 is the ground.
     std::uint32_t node(int i, int j, int level) const;
     // Column member at grid point (i, j) between level `storey` and storey + 1.
+    // No column (kNone) at a grid point on the core's walls.
     std::uint32_t column(int i, int j, int storey) const;
+    static constexpr std::uint32_t kNone = 0xFFFFFFFFu;
     std::vector<std::uint32_t> columns;  // [storey][j][i] flattened
     std::vector<std::uint32_t> beams;
     std::vector<std::uint32_t> braces;
+    // The core: its grid bounds (c0 <= i <= c1 and so on, all 0 without one), its upright wall strips and the
+    // bands tying them at the floors, and each storey's wall thickness.
+    int coreI0 = 0, coreI1 = 0, coreJ0 = 0, coreJ1 = 0;
+    std::vector<std::uint32_t> walls, bands;
+    std::vector<double> wallThickness;
+    bool onCore(int i, int j) const;
     // The floor load analysed (dead + liveFraction * live), Pa, and the factored design load, Pa.
     double serviceLoad = 0, designLoad = 0;
 };

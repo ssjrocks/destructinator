@@ -193,31 +193,52 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
 
     // Panels: their edge members, and a hash cell about the size of the largest panel.
     const std::size_t nP = model.panels.size();
-    panelEdges_.assign(nP, {kNone, kNone, kNone, kNone});
+    panelEdges_.assign(nP, {});
     panelActive_.assign(nP, 1);
     panelCorner_.assign(nN, 0);
     double extent = 1.0;
+    // The members from corner a to corner b: step by step to the nearest node further along the line between them.
+    auto edgeRun = [&](std::uint32_t a, std::uint32_t b) {
+        std::vector<std::uint32_t> run;
+        const Eigen::Vector3d A = x0_[a], d = x0_[b] - A;
+        const double len = d.norm();
+        if (len <= 0) return run;
+        const Eigen::Vector3d u = d / len;
+        std::uint32_t at = a;
+        double along = 0;
+        for (int guard = 0; guard < 16 && at != b; ++guard) {
+            std::uint32_t next = kNone, via = kNone;
+            double best = std::numeric_limits<double>::infinity();
+            for (std::uint32_t s = nodeAdjStart_[at]; s < nodeAdjStart_[at + 1]; ++s) {
+                const std::uint32_t mi = nodeAdj_[s] >> 1;
+                const std::uint32_t o = el_[mi].n0 == at ? el_[mi].n1 : el_[mi].n0;
+                const Eigen::Vector3d r = x0_[o] - A;
+                const double t = r.dot(u);
+                if (t <= along + 1e-6 || t > len + 1e-6 || (r - t * u).norm() > 1e-3 * len) continue;
+                if (t < best) best = t, next = o, via = mi;
+            }
+            if (next == kNone) return std::vector<std::uint32_t>{};
+            run.push_back(via);
+            at = next;
+            along = best;
+        }
+        if (at != b) run.clear();
+        return run;
+    };
     for (std::size_t p = 0; p < nP; ++p) {
         const auto& c = model.panels[p];
         for (int k = 0; k < 4; ++k) {
             panelCorner_[c[k]] = 1;
             const std::uint32_t a = c[k], b = c[(k + 1) % 4];
-            for (std::uint32_t s = nodeAdjStart_[a]; s < nodeAdjStart_[a + 1]; ++s) {
-                const std::uint32_t mi = nodeAdj_[s] >> 1;
-                const Element& e = el_[mi];
-                if ((e.n0 == a && e.n1 == b) || (e.n0 == b && e.n1 == a)) {
-                    panelEdges_[p][k] = mi;
-                    break;
-                }
-            }
+            panelEdges_[p][k] = edgeRun(a, b);
             extent = std::max(extent, (x0_[b] - x0_[a]).head<2>().cwiseAbs().maxCoeff());
         }
     }
     cellSize_ = extent;
     // A slab braces the beams it sits on against sideways (weak-axis) buckling.
     for (std::size_t p = 0; p < nP; ++p)
-        for (std::uint32_t mi : panelEdges_[p])
-            if (mi != kNone) ++braced_[mi];
+        for (const auto& run : panelEdges_[p])
+            for (const std::uint32_t mi : run) ++braced_[mi];
     floorPanels_.assign(braced_.begin(), braced_.end());
     for (std::size_t i = 0; i < nM; ++i)
         if (braced_[i] && !state_[i].failed) setElementProperties(i);
@@ -328,25 +349,26 @@ void DynamicFrame::rebuildTopology() {
 void DynamicFrame::updatePanels() {
     for (std::size_t p = 0; p < panelEdges_.size(); ++p) {
         if (!panelActive_[p]) continue;
-        const auto& c = model_.panels[p];
         bool edge[4];
         for (int k = 0; k < 4; ++k) {
-            const std::uint32_t mi = panelEdges_[p][k];
-            const std::uint32_t a = c[k], b = c[(k + 1) % 4];
-            edge[k] = mi != kNone && !state_[mi].failed &&
-                      ((el_[mi].n0 == a && el_[mi].n1 == b) || (el_[mi].n0 == b && el_[mi].n1 == a));
+            // Every member along the edge whole and still joined at the nodes it was built between (an end let go
+            // is moved onto a node of its own).
+            const auto& run = panelEdges_[p][k];
+            edge[k] = !run.empty() && std::all_of(run.begin(), run.end(), [&](std::uint32_t mi) {
+                return !state_[mi].failed && el_[mi].n0 == model_.members[mi].n0 && el_[mi].n1 == model_.members[mi].n1;
+            });
         }
         // A slab spans one way between two opposite edges, or both ways.
         if ((edge[0] && edge[2]) || (edge[1] && edge[3])) continue;
         panelActive_[p] = 0;
-        for (std::uint32_t mi : panelEdges_[p]) {
-            if (mi == kNone) continue;
-            // The slab falls (it becomes debris): its floor load and mass leave the beams it bore on, each of
-            // which carried an equal share for every slab it bordered.
-            if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);
-            if (braced_[mi] == 0) continue;
-            if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
-        }
+        for (const auto& run : panelEdges_[p])
+            for (const std::uint32_t mi : run) {
+                // The slab falls (it becomes debris): its floor load and mass leave the beams it bore on, each of
+                // which carried an equal share for every slab it bordered.
+                if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);
+                if (braced_[mi] == 0) continue;
+                if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
+            }
     }
 }
 
@@ -2356,12 +2378,12 @@ bool DynamicFrame::memberKink(std::uint32_t i, Eigen::Vector3d& kink) const {
 void DynamicFrame::breakPanel(std::size_t p) {
     if (p >= panelActive_.size() || !panelActive_[p]) return;
     panelActive_[p] = 0;
-    for (std::uint32_t mi : panelEdges_[p]) {
-        if (mi == kNone) continue;
-        if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);
-        if (braced_[mi] == 0) continue;
-        if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
-    }
+    for (const auto& run : panelEdges_[p])
+        for (const std::uint32_t mi : run) {
+            if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);
+            if (braced_[mi] == 0) continue;
+            if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
+        }
     stabilityDirty_ = true;
     wake();
 }

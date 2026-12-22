@@ -1551,3 +1551,49 @@ TEST(a_ball_rests_on_a_concrete_slab_and_breaks_it_when_dropped) {
         CHECK_NEAR(-s.v.z(), expect, 0.1 * expect);
     }
 }
+
+TEST(a_concrete_core_stands_and_its_slabs_rest_on_its_walls) {
+    TowerSpec spec;
+    spec.floors = 4;
+    spec.core = true;
+    const Tower t = designSteelTower(spec);
+    CHECK(t.coreI0 == 1 && t.coreI1 == 3 && t.coreJ0 == 1 && t.coreJ1 == 3);
+    CHECK(t.column(1, 1, 0) == Tower::kNone && t.column(2, 2, 0) != Tower::kNone);  // the wall at its corner, a column inside
+    CHECK(t.walls.size() == 4u * 4u * 4u);                                          // 4.5 m strips, 18 m faces, 4 storeys
+    CHECK(t.wallThickness.front() >= 0.25 - 1e-9);
+    const SolveResult st = solveStatic(t.model);
+    CHECK(st.ok);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    DynamicFrame f(t.model, ds);
+    f.startFromStatic(st);
+    f.advance(1.0);
+    double fastest = 0;
+    for (std::uint32_t n = 0; n < f.nodeCount(); ++n) fastest = std::max(fastest, f.velocity(n).norm());
+    std::size_t active = 0;
+    for (std::size_t p = 0; p < t.model.panels.size(); ++p) active += f.panelActive(p) ? 1 : 0;
+    std::printf("    walls %.0f mm; fastest node %.4f m/s, %zu of %zu slabs\n", 1e3 * t.wallThickness.front(), fastest, active,
+                t.model.panels.size());
+    CHECK(fastest < 1e-3);
+    CHECK(active == t.model.panels.size());  // the slabs along the core rest on its bands, through the strips' nodes
+    // A slab inside the core spans between its two wall edges, or its two beam edges and walls: with a band gone on its
+    // front wall and one on its left, it has neither pair and falls.
+    std::size_t inside = t.model.panels.size();
+    for (std::size_t p = 0; p < t.model.panels.size(); ++p)
+        if (t.model.panels[p][0] == t.node(1, 1, 1)) inside = p;
+    CHECK(inside < t.model.panels.size());
+    std::uint32_t front = Tower::kNone, left = Tower::kNone;
+    for (const std::uint32_t b : t.bands) {
+        const Vector3d a = t.model.nodes[t.model.members[b].n0].pos, c = t.model.nodes[t.model.members[b].n1].pos;
+        if (std::abs(a.z() - 4.0) > 0.01) continue;
+        if (std::abs(a.y() - 9.0) < 0.01 && std::abs(c.y() - 9.0) < 0.01 && std::max(a.x(), c.x()) < 13.0) front = b;
+        if (std::abs(a.x() - 9.0) < 0.01 && std::abs(c.x() - 9.0) < 0.01 && std::max(a.y(), c.y()) < 13.0) left = b;
+    }
+    CHECK(front != Tower::kNone && left != Tower::kNone);
+    f.breakMember(front);
+    f.advance(0.01);
+    CHECK(f.panelActive(inside));
+    f.breakMember(left);
+    f.advance(0.01);
+    CHECK(!f.panelActive(inside));
+}

@@ -32,8 +32,20 @@ Settled choices, newest first, with the reasons. Change one only with a new entr
   - A one-storey cut can't fell a tower anyway: the front lands after a 4 m drop, a few degrees of turn, and then
     rests on it. Felling needs a notch several storeys tall and a hinge as strong as the building is heavy.
   - Real towers that fall over as one piece (felled residential blocks, buildings tipped by soft-storey failures)
-    have concrete walls or cores, which carry their load at low stress and can be the hinge. So the towers get
-    concrete cores next (BUILD_PLAN), with walls you cut on one side to fell them.
+    have concrete walls or cores, which carry their load at low stress and can be the hinge.
+- **A concrete core doesn't make these towers fall over either, and costs 5-7 times the solver's steps**, so the
+  game doesn't use it (`TowerSpec::core`, probed with `dc_collapse ... core cuty=F`). A core round the middle bays,
+  its walls as strips and floor bands like the walk-up's party walls (250-400 mm thick, sized so gravity takes at
+  most half their strength), stands at rest with every slab on it. With 350 mm walls, its front wall hangs from its
+  side walls when its foot is cut (at 250 mm, 0.5 % steel, the corners shear at about 2.2 MN a floor, ACI 318's
+  wall shear). But cutting everything in front of the core, or on into its side walls, still tears the front off
+  and drops it straight: across the tear the two side walls pass about 6 MN of shear a storey, and the half in front
+  weighs about 3.8 MN a storey, twice that as its supports go at once. Braced in every bay as well, the tower stays
+  in one piece but sits down nearly level: what it would pivot on takes the whole weight at once and crushes. And
+  the walls' axial stiffness over a 4 m storey cuts the stable step from 3.1 ms to 0.47 ms (2.2 ms to 0.46 ms on
+  the 30-storey tower). What does fall over as one piece is a building with walls across it on every line
+  (concrete cross-wall blocks), whose walls carry the part over the cut across, felled with a notch several
+  storeys tall.
 
 ## 2026-12-22: C4 explodes; tools are held, worked and leave notches
 

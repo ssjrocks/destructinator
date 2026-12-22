@@ -77,6 +77,8 @@ force), tension yield with plastic stretch.
 - A piece loose at both ends (falling free) still breaks when bent past its rotation capacity beyond what it
   carried when it came loose. Without that a loose column piece leaning on a slab edge kept folding, piled up
   2 rad of hinge rotation and threw a node at 198 m/s.
+- A slab panel stands while the members along two opposite edges are whole (one beam, or a run of them in line, as
+  a wall's bands through its strips' nodes), or along all four.
 - A column (or any member) pushed past its buckling load (Rankine-Gordon, from the storey length) buckles and
   shortens plastically. A steel member is then a mechanism of plastic hinges at its ends and middle, which
   carries k Mp / sqrt(2 s L) at a shortening s since it buckled (virtual work; k = 4 with both ends fixed, one
