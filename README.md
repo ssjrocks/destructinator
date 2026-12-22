@@ -11,8 +11,8 @@ or the floors above it come down onto their own rubble. A first-person player ha
 view: hammer, sledge, jackhammer, angle grinder, cutting torch, thermal lance, C4 that breaches brick and concrete
 and blasts what is near, and a wrecking ball on a truck crane; with an inspect mode and time controls, all
 checked in scripted offscreen runs. In the packaged game (1080p, Lumen with hardware ray tracing, RTX 5080) the
-10-storey tower's collapse runs at 6.0 ms a frame at the median and 7.9 ms at the 99th percentile, so 120 fps; the
-30-storey drop at about 11 ms at the median, with 26-37 ms frames at the 99th percentile still to bring down.
+10-storey tower's collapse runs at 5.2 ms a frame at the median and 8.0 ms at the 99th percentile, so 120 fps; the
+30-storey drop at about 12 ms at the median, with 30-33 ms frames at the 99th percentile still to bring down.
 
 ![Steel-frame tower after an interior column was cut](docs/images/test-block-collapse.jpg)
 

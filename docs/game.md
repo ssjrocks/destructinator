@@ -221,6 +221,12 @@ holds no run data or full debug info (the .sym symbols stay, as before), starts,
 is the newest". Not seen on a screen: the release was checked headless and through the offscreen bench only.
 Reports weren't changed and weren't checked again.
 
+Checked for 0.5.0 (2026-12-22): the packaged game passes `test_game.sh` (61 checks, the held tools' and the C4's
+among them); the core passes its 105 tests built with gcc, with clang (-Werror) and with AddressSanitizer. Each
+tool was seen in the hands at rest and at work in offscreen screenshots of the editor build. Packaged, uncapped and
+offscreen: the 30-storey drop 11.7-11.8 ms a frame at the median, 30-33 ms at the 99th percentile (two runs); the
+10-storey collapse 5.2 ms and 8.0 ms.
+
 Use `--no-present` for anything timed: NVIDIA's Vulkan driver can't present to Xvfb directly and copies every
 frame through the X socket, about 40 ms a frame at 1080p (measured with perf: 82 % of the RHI thread in
 `xcb_put_image`). Screenshots work either way.
