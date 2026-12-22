@@ -61,6 +61,8 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 - [ ] Map builder: OSM + NYC building footprints + MapPLUTO + USGS 3DEP for a bounding box, to our map format.
 - [ ] Archetype structures for every building (DESIGN.md section 3.3), sized by load.
 - [ ] Cores and bracing, so a tower cut on one side leans and falls that way as one piece (directed felling).
+  Braced frames alone don't do it (docs/decisions.md, 2026-12-22): the towers get concrete core walls, which can
+  be the hinge, cut on one side with C4 to fell them.
 - [ ] The skyline scene (DESIGN.md section 1): several towers brought down at once, benchmarked.
 - [ ] Roads, sidewalks, street furniture, trees, parked cars as props.
 - [ ] Map streaming and simulation sleep at city scale; benchmark the whole map.

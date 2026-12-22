@@ -273,6 +273,9 @@ void DynamicFrame::setElementProperties(std::size_t i) {
     e.ductility = pick(mat.tensionDuctility, settings_.tensionDuctility);
     e.residual = pick(mat.residualCompression, settings_.residualBuckling);
     e.crush = pick(mat.crushStrain, settings_.crushStrain);
+    // A buckled steel member bows out and hinges at its middle and at each end that holds a moment: a mechanism
+    // whose load falls as it shortens (virtual work: k Mp / sqrt(2 s L), k = 4 with both ends fixed, 2 pinned).
+    if (mat.kind == MaterialKind::Steel) e.mechanism = 4.0 - ((e.pinned & 1) ? 1.0 : 0.0) - ((e.pinned & 2) ? 1.0 : 0.0);
     e.softRot = mat.softeningRotation > 0 ? mat.softeningRotation : std::numeric_limits<double>::infinity();
     e.softMoment = mat.residualMoment;
 }
@@ -1074,9 +1077,39 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
     };
 
     // Axial: elastic-perfectly-plastic. In tension it yields at Nt and stretches; in compression it
-    // squashes at the squash load, or once buckled, folds at its residual buckling load.
+    // squashes at the squash load, or once buckled, folds at its residual buckling load. Steel gets there as it
+    // crushes, not at once: a buckled member is a mechanism of plastic hinges (its ends and its middle), which
+    // carries k Mp / sqrt(2 s L) at a shortening s since it buckled, with Mp reduced for that load (the weaker
+    // axis). A stocky ground column keeps most of its load for a few centimetres and is down to the residual only
+    // after tens: dropped at once, the load it shed hit the columns beside it as a jolt, faster than the
+    // building could lean, and a cut on one side of a tower crushed the whole storey in a few tenths of a second.
     const double residual = e.residual * e.NcEff;
-    const double compCap = st.buckled ? residual : e.Nsquash;
+    double compCap = e.Nsquash;
+    if (st.buckled) {
+        compCap = residual;
+        const double s = st.buckledAt - st.plasticStretch;
+        if (e.mechanism > 0 && s > 0) {
+            // The load n the mechanism carries with Mp reduced for n itself: the root of k Mp(n) / sqrt(2 s L) = n,
+            // whose left side falls as n grows (bisection between the residual and the buckling load).
+            const double over = e.mechanism / std::sqrt(2.0 * s * L);
+            auto excess = [&](double n) {
+                return over * std::min(momentCapacity(e.Mpy, e.Mby, e.Nby, e.Nsquash, e.Nt, -n, e.rockY),
+                                       momentCapacity(e.Mpz, e.Mbz, e.Nbz, e.Nsquash, e.Nt, -n, e.rockZ)) - n;
+            };
+            double lo = residual, hi = e.NcEff;
+            if (excess(hi) >= 0) {
+                compCap = hi;
+            } else if (excess(lo) > 0) {
+                for (int it = 0; it < 14; ++it) {
+                    const double mid = 0.5 * (lo + hi);
+                    (excess(mid) > 0 ? lo : hi) = mid;
+                }
+                compCap = lo;
+            }
+        } else if (e.mechanism > 0) {
+            compCap = e.NcEff;
+        }
+    }
     // A fold takes up length: the member is that much shorter between its ends.
     const double foldShort = st.folded ? L - foldedLength(e, st, st.foldDepth) : 0.0;
     double N = e.EA / L * (def[0] + foldShort - st.plasticStretch);
@@ -1176,7 +1209,7 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
         const bool rocks = e.rockZ > 0;  // masonry: the moment capacity already allows for the axial force
         const double cy = rocks ? mpy : e.Mpy, cz = rocks ? mpz : e.Mpz;
         for (int k = 0; k < 2; ++k) mU = std::max({mU, std::abs(st.my[k]) / cy, std::abs(st.mz[k]) / cz});
-        const double bU = N < 0 ? -N / (st.buckled ? residual : e.NcEff) : 0.0;
+        const double bU = N < 0 ? -N / (st.buckled ? compCap : e.NcEff) : 0.0;
         st.utilisation = std::max({rocks ? std::max(nU, mU) : nU + mU, bU,
                                    vy / shearCapacity(e.Vy, e.Vcy, e.A, Nv, e.friction),
                                    vz / shearCapacity(e.Vz, e.Vcz, e.A, Nv, e.friction)});
@@ -1213,6 +1246,7 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
         } else if (!(free0 && free1)) {
             if (!st.buckled && -N > e.NcEff * (1.0 + 1e-9)) {
                 st.buckled = true;
+                st.buckledAt = st.plasticStretch;
                 if (st.failure == FailureMode::None) st.failure = FailureMode::Buckling;
                 pd.actions |= kBuckled;
                 pd.mode = FailureMode::Buckling;

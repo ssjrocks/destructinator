@@ -490,8 +490,12 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         if (!SlabTransform(P, T)) continue;
         const FVector3f L(T.GetLocation());
         if (!bAll && (L - SlabSynced[P]).SizeSquared() < MinMove2) continue;
-        DrawSlab(P, T);
-        if (D && SlabSolid.IsValidIndex(P)) D->MoveSolid(SlabSolid[P], T * SW);
+        if (const FSlabHole* H = SlabHoles.Find(P); H && H->First != INDEX_NONE) {
+            DrawStrips(P, T);
+        } else {
+            DrawSlab(P, T);
+            if (D && SlabSolid.IsValidIndex(P)) D->MoveSolid(SlabSolid[P], T * SW);
+        }
         SlabSynced[P] = L;
     }
     bDrawLate = false;
@@ -507,10 +511,39 @@ void ADestructBuilding::BreakSlab(int32 Panel) {
     const bool bOk = SlabTransform(Panel, T);
     DrawSlab(Panel, kHidden);
     if (SlabSolid.IsValidIndex(Panel)) {
-        if (ADestructDebris* D = Debris()) D->RemoveSolid(SlabSolid[Panel]);
+        if (ADestructDebris* D = Debris(); D && SlabSolid[Panel] != INDEX_NONE) D->RemoveSolid(SlabSolid[Panel]);
         SlabSolid[Panel] = INDEX_NONE;
     }
+    const FSlabHole* H = SlabHoles.Find(Panel);
+    const bool bStrips = H && H->First != INDEX_NONE;
+    if (bStrips) {
+        ADestructDebris* D = Debris();
+        for (int K = 0; K < 4; ++K) {
+            const int32 In = H->First + K;
+            DrawSlab(In, kHidden);
+            int32& Solid = StripSolid[In - SlabShown.Num()];
+            if (D && Solid != INDEX_NONE) D->RemoveSolid(Solid);
+            Solid = INDEX_NONE;
+        }
+    }
     if (!bOk) return;
+    if (bStrips) {
+        // A holed panel falls as the strips that were left round its hole.
+        FVector Vel = FVector::ZeroVector;
+        for (uint32 N : Frame->model().panels[Panel]) Vel += 0.25 * NodeVelocity(N);
+        const FTransform& ToWorld = Slabs->GetComponentTransform();
+        Vel = ToWorld.TransformVectorNoScale(Vel);
+        const Model& M = Frame->model();
+        FTransform Strips[4];
+        StripTransforms(T, H->Hole, Strips);
+        for (const FTransform& Piece : Strips) {
+            if (Piece.Equals(kHidden)) continue;
+            const FVector S = Piece.GetScale3D();
+            SpawnDebris(Piece * ToWorld, S.X * S.Y * S.Z * (M.panelDensity > 0 ? M.panelDensity : kConcreteDensity), Vel,
+                        ToMaterial(M.panelMaterial));
+        }
+        return;
+    }
     // The slab breaks away at the faces of the columns at its corners and cracks along its middle both ways
     // (where its sagging moment peaks): four pieces, with the speed its corners had.
     const auto& Corner = Frame->model().panels[Panel];
@@ -761,7 +794,7 @@ void ADestructBuilding::SetDebrisLoads(TArrayView<const FDebrisLoad> Loads, doub
             Count = 2;
         } else {
             // A slab: shared among its corners, the nearer the more.
-            const int32 Panel = -1 - L.Tag;
+            const int32 Panel = PanelOfInstance(-1 - L.Tag);
             if (Panel < 0 || Panel >= static_cast<int32>(M.panels.size())) continue;
             double Sum = 0;
             for (int K = 0; K < 4; ++K) {
@@ -1179,6 +1212,124 @@ int32 ADestructBuilding::MemberFromHit(const FHitResult& Hit) const {
     return InstanceMember[Hit.Item];
 }
 
+int32 ADestructBuilding::PanelOfInstance(int32 Instance) const {
+    const int32 NP = SlabShown.Num();
+    if (Instance < 0) return INDEX_NONE;
+    if (Instance < NP) return Instance;
+    return StripPanel.IsValidIndex(Instance - NP) ? StripPanel[Instance - NP] : INDEX_NONE;
+}
+
+int32 ADestructBuilding::SlabFromHit(const FHitResult& Hit) const {
+    if (Hit.GetComponent() != Slabs) return INDEX_NONE;
+    const int32 P = PanelOfInstance(Hit.Item);
+    return P != INDEX_NONE && SlabShown[P] ? P : INDEX_NONE;
+}
+
+EDestructMaterial ADestructBuilding::SlabMaterial() const {
+    return Frame ? ToMaterial(Frame->model().panelMaterial) : EDestructMaterial::Concrete;
+}
+
+double ADestructBuilding::SlabThickness() const { return Frame ? Frame->model().panelThickness : 0.0; }
+
+void ADestructBuilding::StripTransforms(const FTransform& T, const FBox2D& H, FTransform Out[4]) const {
+    // In front of the hole and behind it the panel's full width, beside it as long as the hole.
+    const FVector S = T.GetScale3D();
+    const double HX = 0.5 * S.X, HY = 0.5 * S.Y;
+    const FBox2D Parts[4] = {FBox2D(FVector2D(-HX, -HY), FVector2D(HX, H.Min.Y)), FBox2D(FVector2D(-HX, H.Max.Y), FVector2D(HX, HY)),
+                             FBox2D(FVector2D(-HX, H.Min.Y), FVector2D(H.Min.X, H.Max.Y)),
+                             FBox2D(FVector2D(H.Max.X, H.Min.Y), FVector2D(HX, H.Max.Y))};
+    for (int K = 0; K < 4; ++K) {
+        const FVector2D C = Parts[K].GetCenter(), E = Parts[K].GetSize();
+        Out[K] = E.X < 0.01 || E.Y < 0.01
+                     ? kHidden
+                     : FTransform(T.GetRotation(), T.GetLocation() + T.GetRotation().RotateVector(FVector(C.X, C.Y, 0.0) * 100.0),
+                                  FVector(E.X, E.Y, S.Z));
+    }
+}
+
+void ADestructBuilding::DrawStrips(int32 Panel, const FTransform& T) {
+    const FSlabHole* H = SlabHoles.Find(Panel);
+    if (!H || H->First == INDEX_NONE) return;
+    FTransform Strips[4];
+    StripTransforms(T, H->Hole, Strips);
+    ADestructDebris* D = Debris();
+    const FTransform& SW = Slabs->GetComponentTransform();
+    const int32 NP = SlabShown.Num();
+    for (int K = 0; K < 4; ++K) {
+        const int32 In = H->First + K;
+        DrawSlab(In, Strips[K]);
+        if (!D) continue;
+        int32& Solid = StripSolid[In - NP];
+        const bool bShown = !Strips[K].Equals(kHidden);
+        if (bShown && Solid == INDEX_NONE) {
+            Solid = D->AddSolid(Strips[K] * SW, this, -1 - In);
+        } else if (bShown) {
+            D->MoveSolid(Solid, Strips[K] * SW);
+        } else if (Solid != INDEX_NONE) {
+            D->RemoveSolid(Solid);
+            Solid = INDEX_NONE;
+        }
+    }
+}
+
+bool ADestructBuilding::BreachSlab(int32 Panel, const FVector& WorldAt, double RadiusM, double ChargeKg, TArray<uint32>* Fragments) {
+    if (!Frame || !SlabShown.IsValidIndex(Panel) || !SlabShown[Panel] || !Frame->panelActive(Panel)) return false;
+    const Model& M = Frame->model();
+    if (RadiusM < M.panelThickness) return false;
+    FTransform T;
+    if (!SlabTransform(Panel, T)) return false;
+    const FVector S = T.GetScale3D();
+    const double HX = 0.5 * S.X, HY = 0.5 * S.Y;
+    const FVector L =
+        T.GetRotation().UnrotateVector(Slabs->GetComponentTransform().InverseTransformPosition(WorldAt) - T.GetLocation()) / 100.0;
+    const double Half = 0.5 * RadiusM * FMath::Sqrt(UE_DOUBLE_PI);  // a square as large as the round breach
+    const FBox2D New(FVector2D(FMath::Max(-HX, L.X - Half), FMath::Max(-HY, L.Y - Half)),
+                     FVector2D(FMath::Min(HX, L.X + Half), FMath::Min(HY, L.Y + Half)));
+    if (New.Min.X >= New.Max.X || New.Min.Y >= New.Max.Y) return false;
+    // The concrete in the hole is thrown out, as a member's breached piece is (FlushCuts).
+    FVector Vel = FVector::ZeroVector;
+    for (uint32 N : M.panels[Panel]) Vel += 0.25 * NodeVelocity(N);
+    Breach.At = Members->GetComponentTransform().InverseTransformPosition(WorldAt);
+    Breach.RadiusCm = RadiusM * 100.0;
+    Breach.ChargeKg = ChargeKg;
+    Breach.Fragments = Fragments;
+    const FVector2D C = New.GetCenter(), E = New.GetSize();
+    const FTransform Patch(T.GetRotation(), T.GetLocation() + T.GetRotation().RotateVector(FVector(C.X, C.Y, 0.0) * 100.0),
+                           FVector(E.X, E.Y, S.Z));
+    const double Density = M.panelDensity > 0 ? M.panelDensity : kConcreteDensity;
+    SpawnBreached(Patch, E.X * E.Y * S.Z * Density, Vel, ToMaterial(M.panelMaterial));
+    Breach = FBreach();
+    FSlabHole& H = SlabHoles.FindOrAdd(Panel);
+    H.Hole = H.Hole.bIsValid ? H.Hole + New : New;
+    UE_LOG(LogDestructBuilding, Log, TEXT("%s: slab %d holed, %.1f x %.1f m (%.0f %% of it)"), *GetName(), Panel,
+           H.Hole.GetSize().X, H.Hole.GetSize().Y, 100.0 * H.Hole.GetArea() / (S.X * S.Y));
+    // Too little left round the hole to span between its beams: it falls (SyncInstances breaks it).
+    if (H.Hole.GetArea() > 0.4 * S.X * S.Y) {
+        Frame->breakPanel(static_cast<std::size_t>(Panel));
+        return true;
+    }
+    if (H.First == INDEX_NONE) {
+        H.First = Slabs->GetInstanceCount();
+        TArray<FTransform> Hidden;
+        Hidden.Init(kHidden, 4);
+        Slabs->AddInstances(Hidden, false, false, false);
+        const FLook& SL = LookOf(ToMaterial(M.panelMaterial));
+        const float Data[kCustomFloats] = {SL.R, SL.G, SL.B, SL.Metallic, SL.Roughness};
+        for (int K = 0; K < 4; ++K) {
+            Slabs->SetCustomData(H.First + K, MakeArrayView(Data, kCustomFloats), false);
+            StripPanel.Add(Panel);
+            StripSolid.Add(INDEX_NONE);
+        }
+        DrawSlab(Panel, kHidden);
+        if (ADestructDebris* D = Debris(); D && SlabSolid.IsValidIndex(Panel) && SlabSolid[Panel] != INDEX_NONE) {
+            D->RemoveSolid(SlabSolid[Panel]);
+            SlabSolid[Panel] = INDEX_NONE;
+        }
+    }
+    DrawStrips(Panel, T);
+    return true;
+}
+
 FHitResult ADestructBuilding::HitFromSolid(int32 Tag, const FVector& Start, const FVector& End, const FVector& Point,
                                            const FVector& Normal) const {
     FHitResult Hit(const_cast<ADestructBuilding*>(this), Tag >= 0 ? Members.Get() : Slabs.Get(), Point, Normal);
@@ -1221,7 +1372,12 @@ void ADestructBuilding::UpdatePlayerCollision() {
             for (int32 K = 0; K < DrawnCount(I); ++K) Consider(InstanceOf(I, K));
         }
         for (int32 P = 0; P < SlabShown.Num(); ++P)
-            if (SlabShown[P] && (SlabSynced[P] - At).SizeSquared() < FMath::Square(Reach + 800.0)) Consider(-1 - P);  // (half a 9 m panel's diagonal)
+            if (SlabShown[P] && (SlabSynced[P] - At).SizeSquared() < FMath::Square(Reach + 800.0)) {  // (half a 9 m panel's diagonal)
+                if (const FSlabHole* H = SlabHoles.Find(P); H && H->First != INDEX_NONE)
+                    for (int K = 0; K < 4; ++K) Consider(-1 - (H->First + K));
+                else
+                    Consider(-1 - P);
+            }
         Near.Sort([](const TPair<double, int32>& A, const TPair<double, int32>& B) { return A.Key < B.Key; });
         if (Near.Num() > MaxBoxes) Near.SetNum(MaxBoxes);
     }

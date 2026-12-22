@@ -2,6 +2,39 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-22: a buckled steel column crushes gradually; C4 holes floors; why frame towers sit down
+
+- **A buckled steel member loses its load as it crushes, not at once.** It is a mechanism of three plastic hinges
+  (ends and middle), whose load by virtual work is k Mp / sqrt(2 s L) at a shortening s (k = 4 with fixed ends),
+  between its buckling load and the 30 % it keeps in the end (docs/structure-solver.md). Dropping straight to
+  30 % threw the load it shed onto the columns beside it as a jolt, faster than the building could lean, and a
+  cut on one side crushed the whole ground storey in a few tenths of a second (`DC_EVENTS=1 dc_collapse`: the
+  front rows, then the back row, all within 1 s). With the curve, a braced 30-storey tower 3 bays wide with its
+  front row cut stands where it came down before.
+- **C4 goes on floor slabs.** A charge against a slab whose breach is at least the slab's thickness blows a square
+  hole as large as the round breach (the panel is then drawn, and stood on, as the four strips round it), its
+  concrete thrown out as fragments; a panel with more than 40 % of it gone no longer spans and falls. 1.71 kg on
+  the 10-storey tower's first floor: a 0.9 m hole, 9 fragments, the tower stands (`tools/test_game.sh`;
+  `tools/scripts/c4_floor.txt` takes screenshots).
+- **Why a tower cut on one side sits down instead of falling over, and what would make it fall.** Probed with
+  `dc_collapse` and the designer's trial lateral systems (`TowerSpec::bracing`, `braceForce`, `beamFactor`,
+  `expectedYield`; not used by the game):
+  - The bare frame drops the cut side as a slice: a beam and slab can't carry a bay's weight across in bending.
+    Beams 3x stronger don't change it.
+  - With a braced core and a hat truss sized to hang the front columns (6-10 MN braces), the 10-storey tower
+    stands with its front face cut (it sags 0.3-0.7 m). On the 30-storey tower the hat truss either fails (the
+    front bays fall, folding inward) or, stronger (30 MN), loads the core columns past their capacity and the
+    whole tower comes down.
+  - Braced in every bay, a tower moves as one block, but with two rows cut it sits down with 2-10 m of lean: to
+    turn, the block must rest on its hinge, the first row of columns behind the cut, and that row would carry
+    nearly the whole weight, about 3-6 times what it holds standing. Even with ground columns 1 m square, a felling
+    wedge closed by the front bays shearing down rather than the block turning, and it stopped at 9.7 m of lean.
+  - A one-storey cut can't fell a tower anyway: the front lands after a 4 m drop, a few degrees of turn, and then
+    rests on it. Felling needs a notch several storeys tall and a hinge as strong as the building is heavy.
+  - Real towers that fall over as one piece (felled residential blocks, buildings tipped by soft-storey failures)
+    have concrete walls or cores, which carry their load at low stress and can be the hinge. So the towers get
+    concrete cores next (BUILD_PLAN), with walls you cut on one side to fell them.
+
 ## 2026-12-22: C4 explodes; tools are held, worked and leave notches
 
 From the 0.5.0 playtest: C4 only cut what it was on, as if by a thin wire, and nothing happened until the player
@@ -32,7 +65,8 @@ walked through the cut; the hammer and grinder showed nothing in the hands, no b
 - **A member being worked is drawn with a notch** cut in from the face the tool works on, as deep as the share of
   its section gone: the solver has no geometry for the cut (a member is a beam element with a section), so the
   notch shows the section the solver uses, not a shape it knows. Its collision box near the player stays whole.
-- **A bare tower frame doesn't tip as one block, and that is kept.** Removing the front rows of the big tower's
+- **A bare tower frame doesn't tip as one block, and that is kept** (more on this under 2026-12-22, a buckled
+  column crushes gradually). Removing the front rows of the big tower's
   columns dropped the front bays straight down. Felling cuts (`dc_collapse ... wedge=N`, columns cut in a wedge
   from one corner) on the 10- and 30-storey towers, steel and concrete, give the same: the bays over the cut tear
   off their beams and fall straight; only a lone slender row of columns tips (30 storeys, wedge 6: 37 m of lean).

@@ -4,6 +4,8 @@
 #    leans in, the grinder's disc spins up, the torch's and lance's flames burn.
 # 2. Two blocks of C4 on the brick walk-up's second front pier (building 3; as c4_walkup.txt): the pier is cut,
 #    its brick thrown out of the breach, nothing far, the wall above stands and it comes to rest.
+# 3. Three blocks of C4 on the 10-storey tower's first-floor slab, the bay at (1, 1), from above: a hole through it,
+#    its concrete thrown out, the slab and the tower stand; the player, set down over the hole, falls through it.
 wait 1
 cam -19.1 18 1.0 0 0
 aim 0 0 0 0
@@ -64,4 +66,17 @@ debrisinfo
 debrisfar 3 15 10
 waitrest 60
 debrisinfo
+cam -4.5 4.5 5.4 -90 0
+wait 0.3
+target
+use 0.1
+use 0.1
+use 0.1
+alt
+wait 4
+waitrest 60
+debrisinfo
+cam -4.5 4.5 5.4 -90 0
+walk 0 0 2
+target
 quit

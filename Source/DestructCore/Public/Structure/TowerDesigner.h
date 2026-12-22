@@ -30,11 +30,20 @@ struct TowerSpec {
     // ASCE 7 / GSA use 0.5 L in extraordinary-event combinations; average office occupancy is lower.
     double liveFraction = 0.5;
     double fy = 345e6;         // steel yield strength
+    // The steel in the building is as strong as rolled steel is on average, Ry fy (AISC 341: Ry = 1.1 for A992):
+    // members are sized with fy, the frame is built with the expected strength.
+    double expectedYield = 1.0;
     double columnReserve = 0.85; // columns are sized to this share of capacity, leaving room for moments
     // Concrete towers: concrete cylinder strength, rebar yield, and the slab cast with the beams.
     double fc = 40e6;
     double fyRebar = 420e6;
     double slabThickness = 0.15; // m
+    // Toward a lateral system (DESIGN.md section 3.3; being tried): beams designed for this many times their gravity
+    // load, as wind-governed frame girders are; and steel diagonal bracing (pinned X braces, each designed to carry
+    // braceForce in compression): 0 none, 1 the core bays, 2 the core and a hat truss on the top storey, 3 every face.
+    double beamFactor = 1.0;
+    int bracing = 0;
+    double braceForce = 2.0e6;  // N
 };
 
 // A concrete tower's usual spec: a 200 mm slab (4.7 kPa) plus 1.5 kPa of finishes, services and partitions.
@@ -49,6 +58,7 @@ struct DC_API Tower {
     std::uint32_t column(int i, int j, int storey) const;
     std::vector<std::uint32_t> columns;  // [storey][j][i] flattened
     std::vector<std::uint32_t> beams;
+    std::vector<std::uint32_t> braces;
     // The floor load analysed (dead + liveFraction * live), Pa, and the factored design load, Pa.
     double serviceLoad = 0, designLoad = 0;
 };

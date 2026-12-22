@@ -91,7 +91,7 @@ Rates are what each tool removes from a member's cross-section (DestructTools.cp
 | Angle grinder | 1.2 m | 30 mm²/s | 100 mm²/s | |
 | Oxy-fuel torch | 1.2 m | 170 mm²/s | none | |
 | Thermal lance | 1.5 m | 300 mm²/s | 150 mm²/s | |
-| C4 | 2 m | 0.57 kg blocks | | the charge needed scales with the member's section, after published demolition tables |
+| C4 | 2 m | 0.57 kg blocks | | the charge needed scales with the member's section, after published demolition tables; on a floor slab it blows a hole as large as its breach |
 | Wrecking ball | 150 m | crushes and breaks | crushes and breaks | a 2.7 t ball on a crane; see below |
 | Tool power | | x1 to x100 | | `dc.ToolPower` (console) multiplies the cutting rates above; 1, real rates, by default. Not C4 or the ball |
 
@@ -127,10 +127,12 @@ roof and the brake let off for 1.6 s, the ball breaks through the roof's boards 
 0.17 MN), which fall as 112 pieces of debris onto the floor below, and the brake catches the ball inside the
 building.
 
-**C4** (tool 7): left mouse sticks a 0.57 kg block where the crosshair is; right mouse sets off every block
-placed. Blocks within 50 cm go off as one charge. It cuts the share of each member's section it is on that its
-mass is of a full cut's, breaks out brick and concrete within its breach radius as fragments it throws, and its
-blast pushes the frames, the debris and you, with a flash, fireball, smoke and dust (docs/blast.md).
+**C4** (tool 7): left mouse sticks a 0.57 kg block where the crosshair is, on a member or a floor slab; right
+mouse sets off every block placed. Blocks within 50 cm go off as one charge. It cuts the share of each member's
+section it is on that its mass is of a full cut's, breaks out brick and concrete within its breach radius as
+fragments it throws, and its blast pushes the frames, the debris and you, with a flash, fireball, smoke and dust
+(docs/blast.md). On a floor slab, a charge whose breach goes through it blows a square hole as large as the
+breach and throws the concrete out (three blocks: 0.9 m); a slab with more than 40 % of it gone falls.
 Checked in `tools/scripts/c4_walkup.txt` and in `tools.txt` (figures in docs/blast.md); `c4_walkup_video.txt`
 records it.
 
@@ -162,7 +164,7 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/test_block.txt              # scr
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # every tool, by effect
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
-tools/test_game.sh [--packaged]                                            # headless: tools, held tools, C4 on brick, debris, concrete and walk-up collapses, wrecking ball, crane, standing on a floor; pass/fail
+tools/test_game.sh [--packaged]                                            # headless: tools, held tools, C4 on brick and on a floor, debris, concrete and walk-up collapses, wrecking ball, crane, standing on a floor; pass/fail
 tools/video.sh tools/scripts/collapse_video_face.txt build/videos/collapse.mp4  # a 12 s collapse as an MP4
 ```
 

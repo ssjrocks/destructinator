@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "DestructGameMode.h"
 
+#include "GameFramework/CharacterMovementComponent.h"
+
 #include "DestructBuilding.h"
 #include "DestructCrane.h"
 #include "DestructCharacter.h"
@@ -209,6 +211,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("cam") && A.Num() == 6 && Player && PC) {
         Player->SetFlying(true);
         Player->SetActorLocation(FVector(F(1), F(2), F(3)) * 100.0);
+        // Still, wherever it was going (a blast may have thrown it).
+        if (UCharacterMovementComponent* Move = Player->GetCharacterMovement()) Move->StopMovementImmediately();
         PC->SetControlRotation(FRotator(F(4), F(5), 0));
     } else if (Cmd == TEXT("shot") && A.Num() == 2) {
         const FString Path = FPaths::ProjectSavedDir() / TEXT("Screenshots") / (A[1] + TEXT(".png"));

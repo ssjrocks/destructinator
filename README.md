@@ -8,7 +8,7 @@ burning for as long as it really would, water flooding a hull until it capsizes.
 **Status: early: a test block, not a game yet.** Two steel-frame towers (10 and 30 storeys), a concrete tower and
 a brick walk-up stand in Unreal, their structure simulated live: cut a column and the frame finds new load paths,
 or the floors above it come down onto their own rubble. A first-person player has eight tools, held and worked in
-view: hammer, sledge, jackhammer, angle grinder, cutting torch, thermal lance, C4 that breaches brick and concrete
+view: hammer, sledge, jackhammer, angle grinder, cutting torch, thermal lance, C4 that breaches brick and concrete and blows holes in floors
 and blasts what is near, and a wrecking ball on a truck crane; with an inspect mode and time controls, all
 checked in scripted offscreen runs. In the packaged game (1080p, Lumen with hardware ray tracing, RTX 5080) the
 10-storey tower's collapse runs at 5.2 ms a frame at the median and 8.0 ms at the 99th percentile, so 120 fps; the

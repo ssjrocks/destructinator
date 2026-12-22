@@ -12,7 +12,7 @@
 # outriggers, slews, luffs, reels the ball in and lets it fall free, folds a steel column of the 10-storey tower, and
 # drops the ball through the walk-up's roof; then tools/scripts/stand.txt, that the player lands on a floor, is
 # stopped by a column and aims at it (the buildings' meshes have no collision: boxes stand in near the player); then
-# tools/scripts/held_c4_test.txt, that every tool is held and moves as it works, and that two blocks of C4 blow a pier
+# tools/scripts/held_c4_test.txt, that every tool is held and moves as it works, that C4 holes a floor slab, and that two blocks of C4 blow a pier
 # out of the walk-up's brick wall, the wall above standing.
 # Exit 0 if every check passes. Log: build/logs/game.log. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
@@ -169,5 +169,16 @@ check2 "the breach throws the pier's brick out" "$(echo "$blast" | awk '{print (
 check2 "nothing is thrown beyond 15 m"           "$([ "${far:-1}" -eq 0 ] && echo 1 || echo 0)" "${far:-?} pieces beyond 15 m"
 check2 "the wall above stands and comes to rest" "$(echo "$w3c" | awk '{for (i = 1; i < NF; ++i) if ($i == "highest") h = $(i + 1)} END {print (h >= 16.4)}')" "$w3c"
 check2 "the walk-up comes to rest after the blast" "$([ "$(grep -c 'DcScript: all buildings at rest' "$log")" -ge 2 ] && echo 1 || echo 0)" "$(grep -oE 'DcScript: all buildings at rest.*' "$log" | tail -1)"
+# C4 on a floor (0.5.1: charges went only on members): three blocks on the tower's first-floor slab blow a hole
+# through it as large as their breach, throw its concrete out, and the tower stands; set down over it, the player
+# falls through to the ground storey.
+expect "three C4 blocks on the floor slab hole it" 'Detonated 1\.71 kg of C4 on 0 members, 0 cut through, 1 slabs holed'
+expect "the hole is as large as the breach"      'slab [0-9]+ holed, 0\.9 x 0\.9 m'
+sb=$(grep -oE 'Blast of 1\.71 kg of C4 at .*: [0-9]+ fragments thrown' "$log" | grep -oE '[0-9]+ fragments' | grep -oE '^[0-9]+')
+check2 "the slab's concrete is thrown out"       "$([ "${sb:-0}" -ge 4 ] && echo 1 || echo 0)" "${sb:-?} fragments"
+w0=$(grep -oE 'building 0: .*highest [0-9.na-]+ m.*' "$log" | tail -1)
+check2 "the tower stands after the floor blast"  "$(echo "$w0" | awk '{for (i = 1; i < NF; ++i) if ($i == "highest") h = $(i + 1)} END {print (h >= 39.8)}')" "$w0"
+fz=$(grep -oE 'DcScript: target: eye \(-?[0-9.]+, -?[0-9.]+, -?[0-9.]+\)' "$log" | tail -1 | sed -E 's/.*, (-?[0-9.]+)\)$/\1/')
+check2 "the player falls through the hole"     "$(echo "${fz:-9}" | awk '{print ($1 <= 2.0)}')" "eye at ${fz:-?} m"
 errors
 exit $fail

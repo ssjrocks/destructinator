@@ -28,7 +28,7 @@ const FDestructToolSpec kTools[] = {
      {1.7e-4f, 0.f, 0.f, 2e-5f}, 0.f, 0.f},
     {TEXT("Thermal lance"), TEXT("Burning iron rod: through steel and concrete alike"), 1.5f,
      {3e-4f, 1.5e-4f, 2e-4f, 1e-4f}, 0.f, 0.f},
-    {TEXT("C4"), TEXT("0.57 kg blocks against a member; right-click detonates"), 2.0f, {0.f, 0.f, 0.f, 0.f}, 0.f, 0.f},
+    {TEXT("C4"), TEXT("0.57 kg blocks against a member or a floor; right-click detonates"), 2.0f, {0.f, 0.f, 0.f, 0.f}, 0.f, 0.f},
     // The crane and its ball are ADestructCrane; reach is how far away the crane can be called to.
     {TEXT("Wrecking ball"), TEXT("2.7 t ball on a truck crane: click the ground to bring it, a wall to rig it there; hold to haul the "
                                  "ball back, let go to swing; G gets in to drive it; right-click sends it away"),

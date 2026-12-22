@@ -125,6 +125,7 @@ struct Framing {
     std::function<std::uint32_t(double Pu, double Mu)> column;   // section for a column carrying Pu and Mu
     std::function<std::uint32_t(double wu, double& depth)> beam;  // section for a beam with factored load wu
     std::function<double(double depth)> slabLift;                 // slab mid-plane above the beam axis
+    std::function<std::uint32_t(double length)> brace;            // section for a diagonal; none: no bracing
 };
 
 std::pair<long, long> key(double a, double b) {
@@ -203,6 +204,39 @@ void layOut(const TowerSpec& spec, Tower& t, const Framing& f) {
                 m.panels.push_back({t.node(i, j, level), t.node(i + 1, j, level), t.node(i + 1, j + 1, level),
                                     t.node(i, j + 1, level)});
     }
+
+    // Diagonal bracing: an X of two pinned braces across a bay of a frame line, storey by storey.
+    if (!f.brace || spec.bracing == 0) return;
+    auto xBrace = [&](int i0, int j0, int i1, int j1, int storey) {
+        const std::uint32_t a0 = t.node(i0, j0, storey), b0 = t.node(i1, j1, storey);
+        const std::uint32_t a1 = t.node(i0, j0, storey + 1), b1 = t.node(i1, j1, storey + 1);
+        const std::uint32_t sec = f.brace((m.nodes[b1].pos - m.nodes[a0].pos).norm());
+        for (const auto [p, q] : {std::make_pair(a0, b1), std::make_pair(b0, a1)}) {
+            const std::uint32_t id = m.addMember(p, q, sec, f.material, MemberRole::Brace);
+            m.members[id].pinned = 3;
+            t.braces.push_back(id);
+        }
+    };
+    // The core: the middle bays (two by two on a grid of four or more), braced on its four sides.
+    const int c0x = spec.baysX >= 4 ? spec.baysX / 2 - 1 : 0, c1x = spec.baysX >= 4 ? spec.baysX / 2 + 1 : spec.baysX;
+    const int c0y = spec.baysY >= 4 ? spec.baysY / 2 - 1 : 0, c1y = spec.baysY >= 4 ? spec.baysY / 2 + 1 : spec.baysY;
+    for (int storey = 0; storey < spec.floors; ++storey) {
+        const bool hat = spec.bracing == 2 && storey == spec.floors - 1;
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i + 1 < nx; ++i) {
+                const bool face = j == 0 || j == ny - 1;
+                const bool core = (j == c0y || j == c1y) && i >= c0x && i < c1x;
+                if (hat || spec.bracing == 4 || (spec.bracing == 3 && face) || ((spec.bracing == 1 || spec.bracing == 2) && core))
+                    xBrace(i, j, i + 1, j, storey);
+            }
+        for (int i = 0; i < nx; ++i)
+            for (int j = 0; j + 1 < ny; ++j) {
+                const bool face = i == 0 || i == nx - 1;
+                const bool core = (i == c0x || i == c1x) && j >= c0y && j < c1y;
+                if (hat || spec.bracing == 4 || (spec.bracing == 3 && face) || ((spec.bracing == 1 || spec.bracing == 2) && core))
+                    xBrace(i, j, i, j + 1, storey);
+            }
+    }
 }
 
 }  // namespace
@@ -219,27 +253,36 @@ Tower designSteelTower(const TowerSpec& spec) {
     Model& m = t.model;
     m.panelThickness = spec.slabThickness;
     const Material steel = makeSteel(spec.fy);
+    const Material built = makeSteel(spec.expectedYield * spec.fy);
     auto boxes = std::make_shared<std::map<std::pair<long, long>, std::uint32_t>>();
     auto beams = std::make_shared<std::map<std::pair<long, long>, std::uint32_t>>();
     Framing f;
-    f.material = m.addMaterial(steel);
+    f.material = m.addMaterial(built);
     f.column = [&, boxes](double Pu, double) {  // moments are left to the column reserve
         double b = 0, wall = 0;
         sizeColumn(steel, Pu, spec.storeyHeight, spec.columnReserve, b, wall);
         auto [it, fresh] = boxes->try_emplace(key(b, wall), 0u);
-        if (fresh) it->second = m.addSection(makeSteelBox(steel, b, wall));
+        if (fresh) it->second = m.addSection(makeSteelBox(built, b, wall));
         return it->second;
     };
     f.beam = [&, beams](double wu, double& depth) {
         double h = 0, bf = 0, tw = 0, tf = 0;
-        sizeBeam(steel, spec.span, wu, h, bf, tw, tf);
+        sizeBeam(steel, spec.span, wu * spec.beamFactor, h, bf, tw, tf);
         depth = h;
         auto [it, fresh] = beams->try_emplace(key(h * 100 + bf, tw * 100 + tf), 0u);
-        if (fresh) it->second = m.addSection(makeSteelI(steel, h, bf, tw, tf));
+        if (fresh) it->second = m.addSection(makeSteelI(built, h, bf, tw, tf));
         return it->second;
     };
     // The slab bears on the beams' top flanges.
     f.slabLift = [&](double depth) { return 0.5 * depth + 0.5 * m.panelThickness; };
+    auto braceSecs = std::make_shared<std::map<std::pair<long, long>, std::uint32_t>>();
+    f.brace = [&, braceSecs](double length) {  // a square hollow section that carries braceForce over its length
+        double b = 0, wall = 0;
+        sizeColumn(steel, spec.braceForce, length, 1.0, b, wall);
+        auto [it, fresh] = braceSecs->try_emplace(key(b, wall), 0u);
+        if (fresh) it->second = m.addSection(makeSteelBox(built, b, wall));
+        return it->second;
+    };
     layOut(spec, t, f);
     return t;
 }

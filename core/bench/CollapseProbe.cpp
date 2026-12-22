@@ -5,11 +5,17 @@
 // so a collapse that throws parts of the frame about shows without the game.
 //
 // Usage: dc_collapse [seconds] [column i] [column j] [trace | follow N T] [concrete] [under=F] [walkup] [width=N]
-//                    [floors=N] [bays=N] [rows=N] [wedge=N]
+//                    [floors=N] [bays=N] [rows=N] [wedge=N] [brace=N] [braceforce=MN] [beam=F] [reserve=F] [live=F]
+//                    [ry=F] [nocut]
 // concrete: the concrete tower. floors=N, bays=N: the tower's size (10 and 4 by default; the game's tallest is 30
 // and 6). rows=N: cut every ground column in the first N rows (j < N) instead of one, and print each row line's
 // roof every second (how far it has dropped and leans), to tell a block toppling from one coming straight down.
-// wedge=N: a felling cut (row j's columns on storeys below N-j), with the same report. under=F: designed for F times its loads, then loaded fully (under-designed).
+// wedge=N: a felling cut (row j's columns on storeys below N-j), with the same report.
+// Trial lateral systems and strengths (TowerSpec): brace=N its bracing (1 core, 2 core and hat truss, 3 faces, 4 every
+// bay; rows=N cuts the ground braces over the cut too), braceforce=MN what each brace is sized to carry, beam=F beams
+// sized for F times their load, reserve=F the column reserve, live=F the live load present, ry=F the steel's expected
+// strength over its nominal; nocut: nothing cut. DC_EVENTS=1 prints failures every half second (by kind and role, and
+// ground columns by row); DC_GROUND=1 the ground storey's column forces by row every 0.1 s for 3 s. under=F: designed for F times its loads, then loaded fully (under-designed).
 // walkup: the brick walk-up instead; i is the wall (0 front, 1 right, 2 rear, 3 left), j the pier or strip, and
 // width=N takes out N of them side by side from there.
 // With trace, the first node to pass 30 m/s gets its last second printed frame by frame. With follow N T, node N
@@ -40,18 +46,26 @@ double mass(const Model& m) {
 int main(int argc, char** argv) {
     const double seconds = argc > 1 ? std::atof(argv[1]) : 20.0;
     const int ci = argc > 2 ? std::atoi(argv[2]) : 2, cj = argc > 3 ? std::atoi(argv[3]) : 2;
-    bool concrete = false, walkup = false;
+    bool concrete = false, walkup = false, nocut = false;
     double under = 1.0;
-    int width = 1, floors = 10, bays = 4, rows = 0, wedge = 0;
+    int width = 1, floors = 10, bays = 4, rows = 0, wedge = 0, bracing = 0;
+    double beamFactor = 1.0, braceForce = 2.0, reserve = 0.0, live = -1.0, ry = 0.0;
     for (int a = 4; a < argc; ++a) {
         if (std::strcmp(argv[a], "concrete") == 0) concrete = true;
         if (std::strcmp(argv[a], "walkup") == 0) walkup = true;
+        if (std::strcmp(argv[a], "nocut") == 0) nocut = true;
         if (std::strncmp(argv[a], "under=", 6) == 0) under = std::atof(argv[a] + 6);
         if (std::strncmp(argv[a], "width=", 6) == 0) width = std::atoi(argv[a] + 6);
         if (std::strncmp(argv[a], "floors=", 7) == 0) floors = std::atoi(argv[a] + 7);
         if (std::strncmp(argv[a], "bays=", 5) == 0) bays = std::atoi(argv[a] + 5);
         if (std::strncmp(argv[a], "rows=", 5) == 0) rows = std::atoi(argv[a] + 5);
         if (std::strncmp(argv[a], "wedge=", 6) == 0) wedge = std::atoi(argv[a] + 6);
+        if (std::strncmp(argv[a], "beam=", 5) == 0) beamFactor = std::atof(argv[a] + 5);
+        if (std::strncmp(argv[a], "reserve=", 8) == 0) reserve = std::atof(argv[a] + 8);
+        if (std::strncmp(argv[a], "live=", 5) == 0) live = std::atof(argv[a] + 5);
+        if (std::strncmp(argv[a], "ry=", 3) == 0) ry = std::atof(argv[a] + 3);
+        if (std::strncmp(argv[a], "brace=", 6) == 0) bracing = std::atoi(argv[a] + 6);
+        if (std::strncmp(argv[a], "braceforce=", 11) == 0) braceForce = std::atof(argv[a] + 11);
     }
     // Roof nodes by row line (rows=N): their indices, for the lean report.
     std::vector<std::vector<std::uint32_t>> roofRows;
@@ -71,6 +85,12 @@ int main(int argc, char** argv) {
         spec.floors = floors;
         spec.span = 9.0;
         spec.storeyHeight = 4.0;
+        spec.beamFactor = beamFactor;
+        if (reserve > 0) spec.columnReserve = reserve;
+        if (live >= 0) spec.liveFraction = live;
+        if (ry > 0) spec.expectedYield = ry;
+        spec.bracing = bracing;
+        spec.braceForce = braceForce * 1e6;
         TowerSpec designed = spec;
         designed.deadLoad *= under;
         designed.liveLoad *= under;
@@ -83,9 +103,22 @@ int main(int argc, char** argv) {
             mass += t.model.sections[mem.section].massPerLength * (t.model.nodes[mem.n1].pos - t.model.nodes[mem.n0].pos).norm();
         std::printf("%s tower: ground column %.2f x %.2f m, beam %.2f deep x %.2f m, frame %.0f t\n",
                     concrete ? "concrete" : "steel", col.depth, col.width, beam.depth, beam.width, mass / 1e3);
+        if (!t.braces.empty()) {
+            const Section& br = t.model.sections[t.model.members[t.braces[0]].section];
+            std::printf("  %zu braces, %.2f m boxes, %.0f mm wall\n", t.braces.size(), br.depth, br.web * 1e3);
+        }
         if (rows > 0 || wedge > 0) {
             for (int j = 0; j < rows; ++j)
                 for (int i = 0; i <= bays; ++i) cut.push_back(t.column(i, j, 0));
+            // Braces on the ground storey that stand on a cut row's ground nodes go too.
+            for (const std::uint32_t b : t.braces) {
+                const Member& mb = t.model.members[b];
+                for (const std::uint32_t n : {mb.n0, mb.n1})
+                    if (t.model.nodes[n].pos.z() < 0.1 && t.model.nodes[n].pos.y() < rows * t.spec.span - 1.0) {
+                        cut.push_back(b);
+                        break;
+                    }
+            }
             // A felling cut, as demolition crews make to tip a frame over: the front row's columns out on the first
             // N storeys, the next row's on N-1, and so on, so the front comes down first and the frame leans out.
             for (int j = 0; j < wedge; ++j)
@@ -108,10 +141,11 @@ int main(int argc, char** argv) {
     DynamicFrame f(model, ds);
     if (st.ok) f.startFromStatic(st);
     f.advance(0.2);
+    if (nocut) cut.clear();
     for (const std::uint32_t c : cut) f.setMemberRemaining(c, 0.0);
     if (std::getenv("DC_FIRST")) {
         // Step by step for the first moments after the cut, every event with the member's actions at that step.
-        static const char* kinds[] = {"released", "buckled", "crushed", "removed", "detached"};
+        static const char* kinds[] = {"released", "buckled", "crushed", "removed", "detached", "folded"};
         static const char* roles[] = {"column", "beam", "brace", "slab", "wall"};
         const double until = f.time() + std::atof(std::getenv("DC_FIRST"));
         int shown = 0;
@@ -193,15 +227,23 @@ int main(int argc, char** argv) {
     const double followFrom = follow ? std::atof(argv[6]) : 0.0;
     struct Snap { double z, vz, v, m; };
     std::vector<std::vector<Snap>> hist;
-    // Failure events per half second: [role 0 column / 1 beam][kind released ... detached][mode].
-    int counts[2][5][6] = {};
+    // Failure events per half second: [role 0 column / 1 beam / 2 brace][kind released ... folded][mode]; and
+    // the columns that fail on each storey up to the fourth, by row line (y / span).
+    int counts[3][6][6] = {};
+    int byRow[4][16] = {};
     const bool events = std::getenv("DC_EVENTS") != nullptr;
     double roofTop = 0;
     for (const Node& nd : model.nodes) roofTop = std::max(roofTop, nd.pos.z());
     for (int k = 1; k * frame <= seconds + 1e-9; ++k) {
         f.advance(frame);
         for (const DynamicEvent& ev : f.takeEvents()) {
-            ++counts[model.members[ev.member].role == MemberRole::Column ? 0 : 1][int(ev.kind)][int(ev.mode)];
+            const MemberRole role = model.members[ev.member].role;
+            ++counts[role == MemberRole::Column ? 0 : role == MemberRole::Brace ? 2 : 1][int(ev.kind)][int(ev.mode)];
+            if (role == MemberRole::Column && ev.kind != DynamicEvent::Kind::Detached && ev.kind != DynamicEvent::Kind::Removed) {
+                const Eigen::Vector3d p0 = model.nodes[model.members[ev.member].n0].pos;
+                const int storey = int(std::lround(p0.z() / 4.0)), row = int(std::lround(p0.y() / 9.0));
+                if (storey >= 0 && storey < 4 && row >= 0 && row < 16) ++byRow[storey][row];
+            }
             static int shown = 0;
             if (events && shown < 24 && ev.mode == FailureMode::Shear) {
                 ++shown;
@@ -218,17 +260,46 @@ int main(int argc, char** argv) {
                             std::abs(ms.my[0] + ms.my[1]) / l / 1e3, sec.Vy / 1e3, sec.Mz / 1e3);
             }
         }
+        // DC_GROUND: the ground storey's columns by row line every 0.1 s for the first 3 s: their summed axial
+        // force (MN, + tension) and the highest utilisation among them.
+        if (std::getenv("DC_GROUND") && k % 6 == 0 && k * frame <= 3.0 + 1e-9) {
+            double sum[16] = {}, worst[16] = {};
+            for (std::uint32_t mi = 0; mi < f.memberCount(); ++mi) {
+                const Member& mem = model.members[mi];
+                if (mem.role != MemberRole::Column || f.member(mi).failed) continue;
+                const Eigen::Vector3d p0 = model.nodes[mem.n0].pos;
+                if (p0.z() > 0.1) continue;
+                const int row = int(std::lround(p0.y() / 9.0));
+                if (row < 0 || row >= 16) continue;
+                sum[row] += f.member(mi).axial / 1e6;
+                worst[row] = std::max(worst[row], f.member(mi).utilisation);
+            }
+            std::printf("  %.1f s ground rows:", k * frame);
+            for (int r = 0; r < 16; ++r)
+                if (sum[r] != 0) std::printf("  %d: %.0f MN %.2f", r, sum[r], worst[r]);
+            std::printf("\n");
+        }
         if (events && k % 30 == 0) {
-            static const char* kinds[] = {"released", "buckled", "crushed", "removed", "detached"};
+            static const char* kinds[] = {"released", "buckled", "crushed", "removed", "detached", "folded"};
             std::printf("  events to %.1f s:", k * frame);
-            for (int r = 0; r < 2; ++r)
-                for (int kd = 0; kd < 5; ++kd)
+            static const char* roles[] = {"column", "beam", "brace"};
+            for (int r = 0; r < 3; ++r)
+                for (int kd = 0; kd < 6; ++kd)
                     for (int md = 0; md < 6; ++md)
                         if (counts[r][kd][md])
-                            std::printf("  %s %s %s %d", r ? "beam" : "column", kinds[kd], toString(FailureMode(md)),
-                                        counts[r][kd][md]);
+                            std::printf("  %s %s %s %d", roles[r], kinds[kd], toString(FailureMode(md)), counts[r][kd][md]);
             std::printf("\n");
+            for (int level = 0; level < 4; ++level) {
+                bool any = false;
+                for (int row = 0; row < 16; ++row) any |= byRow[level][row] != 0;
+                if (!any) continue;
+                std::printf("    columns failing on storey %d by row:", level);
+                for (int row = 0; row < 16; ++row)
+                    if (byRow[level][row]) std::printf("  %d: %d", row, byRow[level][row]);
+                std::printf("\n");
+            }
             std::memset(counts, 0, sizeof counts);
+            std::memset(byRow, 0, sizeof byRow);
         }
         if (follow && k * frame >= followFrom && k * frame < followFrom + 1.0 && followNode < f.nodeCount()) {
             const auto x = f.position(followNode), v = f.velocity(followNode);

@@ -435,13 +435,13 @@ void ADestructCharacter::LookAt(const FVector& World) {
 FString ADestructCharacter::DescribeTarget() const {
     const AActor* Hit = TargetHit.GetActor();
     const FVector Fwd = GetViewRotation().Vector();
-    return FString::Printf(TEXT("eye (%.1f, %.1f, %.1f) m looking (%.2f, %.2f, %.2f); hit %s %s at (%.1f, %.1f, %.1f) m, normal (%.2f, %.2f, %.2f); member %d of %s, %.1f m"),
+    return FString::Printf(TEXT("eye (%.1f, %.1f, %.1f) m looking (%.2f, %.2f, %.2f); hit %s %s at (%.1f, %.1f, %.1f) m, normal (%.2f, %.2f, %.2f); member %d, slab %d of %s, %.1f m"),
                            Camera->GetComponentLocation().X / 100, Camera->GetComponentLocation().Y / 100,
                            Camera->GetComponentLocation().Z / 100, Fwd.X, Fwd.Y, Fwd.Z, Hit ? *Hit->GetName() : TEXT("nothing"),
                            TargetHit.GetComponent() ? *TargetHit.GetComponent()->GetName() : TEXT(""),
                            TargetHit.ImpactPoint.X / 100, TargetHit.ImpactPoint.Y / 100, TargetHit.ImpactPoint.Z / 100,
                            TargetHit.ImpactNormal.X, TargetHit.ImpactNormal.Y, TargetHit.ImpactNormal.Z, TargetMember,
-                           TargetBuilding.IsValid() ? *TargetBuilding->GetName() : TEXT("none"), TargetDistance / 100);
+                           TargetSlab, TargetBuilding.IsValid() ? *TargetBuilding->GetName() : TEXT("none"), TargetDistance / 100);
 }
 
 void ADestructCharacter::AltStopped() {
@@ -474,6 +474,7 @@ bool ADestructCharacter::TraceView(FHitResult& Hit, const FVector& Start, const 
 void ADestructCharacter::UpdateTarget() {
     TargetBuilding.Reset();
     TargetMember = INDEX_NONE;
+    TargetSlab = INDEX_NONE;
     TargetDistance = 0.f;
     const FVector Start = Camera->GetComponentLocation();
     // Where the player looks (the controller's view), not the camera component's own rotation: that only follows
@@ -486,6 +487,10 @@ void ADestructCharacter::UpdateTarget() {
         if (M != INDEX_NONE && !B->IsMemberGone(M)) {
             TargetBuilding = B;
             TargetMember = M;
+            TargetDistance = TargetHit.Distance;
+        } else if (const int32 P = B->SlabFromHit(TargetHit); P != INDEX_NONE) {
+            TargetBuilding = B;
+            TargetSlab = P;
             TargetDistance = TargetHit.Distance;
         }
     }
@@ -597,8 +602,9 @@ void ADestructCharacter::ToolEffects(float DeltaSeconds, int32 Blows, EDestructM
 
 void ADestructCharacter::PlaceCharge() {
     ADestructBuilding* B = TargetBuilding.Get();
-    if (!B || TargetMember == INDEX_NONE || TargetDistance > DestructToolSpec(EDestructTool::C4).Reach * 100.f) {
-        ToolStatus = TEXT("no member in reach to place a charge on");
+    if (!B || (TargetMember == INDEX_NONE && TargetSlab == INDEX_NONE) ||
+        TargetDistance > DestructToolSpec(EDestructTool::C4).Reach * 100.f) {
+        ToolStatus = TEXT("no member or slab in reach to place a charge on");
         return;
     }
     // The block, 28 x 5 x 5 cm, against the member's face.
@@ -621,7 +627,21 @@ void ADestructCharacter::PlaceCharge() {
                 C->SetMaterial(0, Mat);
             }
     }
-    Charges.Add({B, TargetMember, Mesh});
+    if (TargetMember == INDEX_NONE) {
+        // On a floor slab: what it takes to blow a hole through it (the breach as deep as the slab is thick).
+        Charges.Add({B, INDEX_NONE, TargetSlab, Mesh});
+        double OnThis = 0;
+        for (const FCharge& Ch : Charges)
+            if (Ch.Building == TargetBuilding && Ch.Slab == TargetSlab) OnThis += kC4BlockKg;
+        const double Hole = C4BreachRadius(B->SlabMaterial(), OnThis);
+        ToolStatus = Hole >= B->SlabThickness()
+                         ? FString::Printf(TEXT("%.2f kg on this slab, blows a %.1f m hole through it; right-click to detonate"),
+                                           OnThis, 2.0 * Hole)
+                         : FString::Printf(TEXT("%.2f kg on this slab, too little to go through its %.2f m; right-click to detonate"),
+                                           OnThis, B->SlabThickness());
+        return;
+    }
+    Charges.Add({B, TargetMember, INDEX_NONE, Mesh});
     const double Need = C4ToCut(B->MemberMaterial(TargetMember), B->MemberArea(TargetMember), B->MemberDepth(TargetMember),
                                 B->MemberWidth(TargetMember));
     double OnThis = 0;
@@ -640,14 +660,14 @@ void ADestructCharacter::Detonate() {
         FVector At = FVector::ZeroVector, Normal = FVector::ZeroVector;
         double Kg = 0;
         int32 N = 0;
-        TMap<TPair<ADestructBuilding*, int32>, double> OnMember;
+        TMap<TPair<ADestructBuilding*, int32>, double> OnMember, OnSlab;
     };
     TArray<FGroup> Groups;
     for (const FCharge& Ch : Charges) {
         const AActor* Block = Ch.Mesh.Get();
         ADestructBuilding* B = Ch.Building.Get();
         if (!Block && !B) continue;
-        const FVector P = Block ? Block->GetActorLocation() : B->MemberCentre(Ch.Member);
+        const FVector P = Block ? Block->GetActorLocation() : Ch.Member != INDEX_NONE ? B->MemberCentre(Ch.Member) : B->GetActorLocation();
         const FVector Normal = Block ? Block->GetActorForwardVector() : FVector::UpVector;  // placed facing out
         FGroup* G = Groups.FindByPredicate([&](const FGroup& Gr) { return FVector::Dist(Gr.At / Gr.N, P) < 50.0; });
         if (!G) G = &Groups.AddDefaulted_GetRef();
@@ -655,7 +675,8 @@ void ADestructCharacter::Detonate() {
         G->Normal += Normal;
         G->Kg += kC4BlockKg;
         ++G->N;
-        if (B) G->OnMember.FindOrAdd({B, Ch.Member}) += kC4BlockKg;
+        if (B && Ch.Member != INDEX_NONE) G->OnMember.FindOrAdd({B, Ch.Member}) += kC4BlockKg;
+        if (B && Ch.Slab != INDEX_NONE) G->OnSlab.FindOrAdd({B, Ch.Slab}) += kC4BlockKg;
     }
     const double Total = PlacedC4Kg();
     for (const FCharge& Ch : Charges)
@@ -663,7 +684,7 @@ void ADestructCharacter::Detonate() {
     Charges.Reset();
     ADestructDebris* D = ADestructDebris::Get(GetWorld());
     ADestructEffects* FX = ADestructEffects::Get(GetWorld());
-    int32 Members = 0, Cut = 0;
+    int32 Members = 0, Cut = 0, Holed = 0;
     for (FGroup& G : Groups) {
         G.At /= G.N;
         G.Normal = G.Normal.GetSafeNormal(1e-6, FVector::UpVector);
@@ -684,6 +705,11 @@ void ADestructCharacter::Detonate() {
             else B->MarkDamage(M, G.At, G.Normal, float(FMath::Max(8.0, 200.0 * C4BreachRadius(Mat, Kg))));
             if (const double R = C4BreachRadius(Mat, G.Kg); R > Breach) Breach = R, BreachB = B, BreachMember = M;
         }
+        // On a slab the whole charge is against its face (a group's blocks lie within 50 cm of each other).
+        ADestructBuilding* SlabB = nullptr;
+        for (const auto& [Key, Kg] : G.OnSlab)
+            if (const double R = C4BreachRadius(Key.Key->SlabMaterial(), G.Kg); R > Breach)
+                Breach = R, BreachB = SlabB = Key.Key, BreachMember = INDEX_NONE;
         // Brick and concrete round it within the breach radius are broken too: as much of each as a charge that much
         // further off would cut (the charge a breach needs goes as the cube of its radius).
         FLinearColor Dust(0, 0, 0, 0);
@@ -703,9 +729,12 @@ void ADestructCharacter::Detonate() {
                 const FVector Toward = (G.At - BreachB->MemberCentre(M)).GetSafeNormal(1e-6, G.Normal);
                 BreachB->MarkDamage(M, G.At, Toward, float(FMath::Max(10.0, 200.0 * (Breach - Dist))));
             }
-            Dust = ADestructBuilding::MaterialColour(BreachB->MemberMaterial(BreachMember));
+            Dust = ADestructBuilding::MaterialColour(BreachMember != INDEX_NONE ? BreachB->MemberMaterial(BreachMember)
+                                                                                 : BreachB->SlabMaterial());
             BreachB->FlushCuts(G.At, Breach, G.Kg, &Fragments);
         }
+        for (const auto& [Key, Kg] : G.OnSlab)
+            Holed += Key.Key->BreachSlab(Key.Value, G.At, C4BreachRadius(Key.Key->SlabMaterial(), G.Kg), G.Kg, &Fragments);
         for (const auto& [Key, Kg] : G.OnMember) Key.Key->FlushCuts();
         // The blast: a charge against a surface acts on the open side as one of 1.8 times its mass in free air.
         const double KgTnt = G.Kg * dc::physics::kC4Tnt * dc::physics::kSurfaceBurst;
@@ -719,8 +748,10 @@ void ADestructCharacter::Detonate() {
                     "pushed, %.0f N s on the buildings"),
                G.Kg, G.At.X, G.At.Y, G.At.Z, Fragments.Num(), Breach, Thrown, Given);
     }
-    UE_LOG(LogDestructPlayer, Log, TEXT("Detonated %.2f kg of C4 on %d members, %d cut through"), Total, Members, Cut);
-    ToolStatus = FString::Printf(TEXT("detonated %.2f kg: %d of %d members cut through"), Total, Cut, Members);
+    UE_LOG(LogDestructPlayer, Log, TEXT("Detonated %.2f kg of C4 on %d members, %d cut through, %d slabs holed"), Total, Members,
+           Cut, Holed);
+    ToolStatus = Holed ? FString::Printf(TEXT("detonated %.2f kg: %d of %d members cut through, %d slabs holed"), Total, Cut, Members, Holed)
+                       : FString::Printf(TEXT("detonated %.2f kg: %d of %d members cut through"), Total, Cut, Members);
 }
 
 FString ADestructCharacter::ReportHeld() { return Held ? Held->Report() : FString(TEXT("no hands")); }

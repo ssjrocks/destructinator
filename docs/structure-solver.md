@@ -77,9 +77,13 @@ force), tension yield with plastic stretch.
 - A piece loose at both ends (falling free) still breaks when bent past its rotation capacity beyond what it
   carried when it came loose. Without that a loose column piece leaning on a slab edge kept folding, piled up
   2 rad of hinge rotation and threw a node at 198 m/s.
-- A column (or any member) pushed past its buckling load (Rankine-Gordon, from the storey length) buckles:
-  it keeps 30 % of its buckling load and shortens plastically at that load. Once shortened by 30 % it is
-  crushed and lets go of both ends. Beams under a live slab buckle about their strong axis only (the slab
+- A column (or any member) pushed past its buckling load (Rankine-Gordon, from the storey length) buckles and
+  shortens plastically. A steel member is then a mechanism of plastic hinges at its ends and middle, which
+  carries k Mp / sqrt(2 s L) at a shortening s since it buckled (virtual work; k = 4 with both ends fixed, one
+  less for each pinned end; Mp reduced for that load, the weaker axis), never more than its buckling load nor
+  less than 30 % of it: a stocky ground column keeps most of its load over the first centimetres and is down to
+  the 30 % after tens. Other materials keep 30 % at once. Once shortened by 30 % it is crushed and lets go of
+  both ends. Beams under a live slab buckle about their strong axis only (the slab
   braces them sideways).
 - Tools take section away (`setMemberRemaining`): stiffness and every capacity scale with what is left; at
   nothing left the member is removed.

@@ -77,6 +77,16 @@ public:
     // --- Used by tools, the HUD and test scripts -------------------------------------------------
     // The member a hit on this building landed on, or INDEX_NONE.
     int32 MemberFromHit(const FHitResult& Hit) const;
+    // The slab panel a hit landed on (a strip round a hole blown in it counts as the panel), or INDEX_NONE.
+    int32 SlabFromHit(const FHitResult& Hit) const;
+    EDestructMaterial SlabMaterial() const;
+    double SlabThickness() const;  // m
+    // C4 (ChargeKg) against slab panel Panel at a world location (cm), breaching RadiusM: a square hole as large as the
+    // round breach goes through the slab, its concrete thrown out as fragments (as FlushCuts' breach; their debris
+    // slots go to Fragments), and the panel is drawn as the strips round it. A breach smaller than the slab's
+    // thickness only craters it. A panel with more than 40 % of it gone no longer spans and falls. Returns whether
+    // the charge holed the slab.
+    bool BreachSlab(int32 Panel, const FVector& WorldAt, double RadiusM, double ChargeKg, TArray<uint32>* Fragments);
     // A hit on the solid the debris world holds for one of its instances (ADestructDebris::TraceStructure's tag),
     // as if traced against its mesh: component and instance filled in.
     FHitResult HitFromSolid(int32 Tag, const FVector& Start, const FVector& End, const FVector& Point, const FVector& Normal) const;
@@ -257,6 +267,20 @@ private:
     void RemoveSolids();
     TArray<int32> InstanceSolid;
     TArray<int32> SlabSolid;
+    // Holes blown through slab panels (BreachSlab): the hole in the panel's own axes (m from its centre), and the four
+    // strips round it, drawn as Slabs instances from the panels' count on (four a panel, from First) with solids of
+    // their own; the panel's own instance and solid go when it is first holed.
+    struct FSlabHole {
+        FBox2D Hole = FBox2D(ForceInit);
+        int32 First = INDEX_NONE;
+    };
+    TMap<int32, FSlabHole> SlabHoles;
+    TArray<int32> StripPanel;  // per strip instance (from the panels' count on): its panel
+    TArray<int32> StripSolid;  // and its solid
+    // The panel an instance of Slabs draws (a strip's panel), or INDEX_NONE.
+    int32 PanelOfInstance(int32 Instance) const;
+    void StripTransforms(const FTransform& Panel, const FBox2D& Hole, FTransform Out[4]) const;
+    void DrawStrips(int32 Panel, const FTransform& T);
     TArray<uint32> DebrisNodes;  // nodes carrying debris as added mass
     double DebrisMass = 0;       // kg, all of it
 

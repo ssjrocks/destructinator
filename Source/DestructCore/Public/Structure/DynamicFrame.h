@@ -154,6 +154,7 @@ struct DynamicMemberState {
     double foldAt = 0.5, foldDepth = 0;
     Eigen::Vector2d foldDir = Eigen::Vector2d::UnitX();
     double plasticStretch = 0;  // m of permanent elongation from yielding (or shortening, < 0)
+    double buckledAt = 0;       // plasticStretch when it buckled: how far it has crushed since
     // Latest internal actions (local, on the member): axial force (+ tension), end moments.
     double axial = 0, torsion = 0;
     double my[2] = {0, 0}, mz[2] = {0, 0};
@@ -447,6 +448,7 @@ private:
         double EA = 0, GJ = 0, EIy = 0, EIz = 0;
         double Nt = 0, NcEff = 0, Mpy = 0, Mpz = 0, Vy = 0, Vz = 0, Nsquash = 0;
         double rotCap = 0, ductility = 0, residual = 0, crush = 0;  // failure limits (material or settings)
+        double mechanism = 0;  // steel: k for the buckled mechanism's load k Mp / sqrt(2 s L) (4 fixed ends); 0 none
         double softRot = 0, softMoment = 1;                          // hinge softening (material)
         double Nby = 0, Mby = 0, Nbz = 0, Mbz = 0;                   // interaction balance points (concrete)
         double Vcy = 0, Vcz = 0, A = 0;                              // concrete's shear share, area (concrete)

@@ -1,0 +1,26 @@
+# Screenshots of C4 on a floor (tools/game.sh, offscreen): three blocks on the 10-storey tower's first-floor slab, the
+# bay at (1, 1), from above; the hole from above and from the storey below.
+wait 2
+tool 7
+cam -4.5 4.5 5.4 -90 0
+wait 0.3
+use 0.1
+use 0.1
+use 0.1
+shot c4_floor_placed
+cam -4.5 1.5 6.2 -40 90
+wait 0.5
+shot c4_floor_before
+cam -4.5 4.5 5.4 -90 0
+wait 0.3
+alt
+wait 0.1
+cam -4.5 1.5 6.2 -40 90
+wait 0.15
+shot c4_floor_blast
+wait 4
+shot c4_floor_above
+cam -4.5 1.0 1.6 35 90
+wait 0.5
+shot c4_floor_below
+quit

@@ -738,9 +738,12 @@ TEST(an_overloaded_column_buckles_then_crushes) {
     f.advance(0.2);
     CHECK(!f.member(col).buckled);
     CHECK(f.takeEvents().empty());
-    // Above it, it buckles, folds at its residual capacity, and once shortened by 30 % is crushed.
-    double tBuckle = -1, tCrush = -1;
+    // Above it, it buckles: a mechanism of plastic hinges at its ends and middle, which carries less the more it has
+    // shortened (k Mp / sqrt(2 s L), k = 4 with both ends fixed; at most that with the full Mp), down to its residual
+    // capacity, and once shortened by 30 % it is crushed.
+    double tBuckle = -1, tCrush = -1, most = 0, atEnd = 0;
     int releases = 0;
+    const double Mp = std::min(s.My, s.Mz);
     for (int k = 1; k <= 400 && tCrush < 0; ++k) {
         f.setNodeForce(top, {0, 0, -std::min(1.1, 0.9 + 0.2 * k / 20) * NcEff});
         f.advance(0.01);
@@ -749,9 +752,18 @@ TEST(an_overloaded_column_buckles_then_crushes) {
             if (ev.kind == DynamicEvent::Kind::Crushed) tCrush = ev.time;
             if (ev.kind == DynamicEvent::Kind::Released) ++releases;
         }
-        if (tBuckle >= 0 && tCrush < 0) CHECK(-f.member(col).axial <= 0.3 * NcEff * (1 + 1e-6));
+        if (tBuckle >= 0 && tCrush < 0) {
+            const double shortened = f.member(col).buckledAt - f.member(col).plasticStretch;
+            const double cap = shortened > 0 ? std::max(0.3 * NcEff, std::min(NcEff, 4 * Mp / std::sqrt(2 * shortened * 4.0))) : NcEff;
+            CHECK(-f.member(col).axial <= cap * (1 + 1e-6));
+            most = std::max(most, -f.member(col).axial / NcEff);
+            atEnd = -f.member(col).axial / NcEff;
+        }
     }
     CHECK(tBuckle >= 0 && tCrush > tBuckle);
+    CHECK(most > 0.5);                  // it keeps much of its load at first,
+    CHECK(atEnd <= 0.3 * (1 + 1e-6));   // and is down to the residual before it is crushed
+    std::printf("    after buckling: up to %.2f of its buckling load, %.2f at the end\n", most, atEnd);
     CHECK(releases == 2);
     CHECK(f.member(col).failure == FailureMode::Buckling);
     std::printf("    buckled at %.3f s, crushed at %.3f s\n", tBuckle, tCrush);
