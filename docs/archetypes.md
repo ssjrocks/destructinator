@@ -82,6 +82,8 @@ any footprint.
 **Supertall, 1990 on.**
 - A 70 MPa core of a quarter of the floor and perimeter mega-columns only, at the same stress as the core under
   service loads, so the two shorten alike.
+- A core two bays or more across has columns at the grid points inside it. (Left out until 2026-12-24, its floors
+  spanned 18 m with nothing under the middle: they sagged up to 15 cm there and bounced for 8 s at the start.)
 - Composite steel floors span from the core to the perimeter as gravity framing, every beam pinned at both ends.
 - Outrigger trusses on the core's lines to the perimeter, with belt trusses round it, are X braces in a storey,
   about every 17 storeys and spread evenly up the height. For 85 storeys that is at 14, 28, 43, 57 and 71.
@@ -171,13 +173,9 @@ in `DynamicFrame` started from it with no member released:
 | walk-up, 5 storeys, 1895 | 0.49 / 0.33 | 6 ms | 3.0 s | 0.25 ms |
 | riveted office, 12, 1925 | 0.98 / 0.50 | 0.69 s | 1.5 s | 2.25 ms |
 | steel office + core, 20, 1970 | 1.00 / 0.53 | 2.2 s | 1.5 s | 0.80 ms |
-| supertall, 56 (230 m), 2010 | 1.00 / 0.62 | 10.8 s | 8.0 s | 0.63 ms |
+| supertall, 56 (230 m), 2010 | 1.00 / 0.58 | 8.2 s | 1.5 s | 0.64 ms |
 | flat slab, 14, 1975 | 1.00 / 0.59 | 0.71 s | 1.5 s | 0.56 ms |
 | warehouse, 1980 | 0.93 / 0.40 | 1 ms | 1.5 s | 2.22 ms |
-
-The supertall sways first, about 14 mm at the roof in its first mode (about 4 s). That is a known start-up mismatch
-between the static and dynamic models, under investigation in `DynamicFrame`: a frame started from its static state
-should already be at rest. Until then the test allows it 15 s.
 
 Five Midtown footprints give sensible grids and members:
 

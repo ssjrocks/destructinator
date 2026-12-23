@@ -107,6 +107,11 @@ struct PhysicsSettings
 	/// Whether or not to use warm starting for constraints (initially applying previous frames impulses)
 	bool		mConstraintWarmStart = true;
 
+	/// (Destructinator) The most a contact point may keep of its impulse to warm start the next step with, as the velocity (m/s)
+	/// it gives the lighter of its bodies. Bodies jammed between immovable ones otherwise pile up ever larger opposing impulses,
+	/// let loose on them when one side goes. See docs/decisions.md.
+	float		mMaxWarmStartVelocity = FLT_MAX;
+
 	/// Whether or not to use the body pair cache, which removes the need for narrow phase collision detection when orientation between two bodies didn't change
 	bool		mUseBodyPairContactCache = true;
 

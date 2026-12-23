@@ -847,8 +847,10 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
     // What each grid point carries of the floor: each bay shared equally among its corners that stand on something (a
     // column or the core); on long-span floors the points round the core have no column, and their share goes to the
     // others.
+    // (Grid points inside the core have columns all the same. Without, a 56-storey tower's core floors spanned its 18 m
+    // both ways with nothing under the middle, and sagged up to 15 cm there.)
     auto hasColumn = [&](int i, int j) {
-        return point(i, j) && !onCore(i, j) && !(fs.perimeterColumns && !boundary(i, j) && ring(i, j) <= 1);
+        return point(i, j) && !onCore(i, j) && !(fs.perimeterColumns && !boundary(i, j) && ring(i, j) == 1);
     };
     auto supports = [&](int i, int j) { return point(i, j) && (onCore(i, j) || hasColumn(i, j)); };
     auto tributary = [&](int i, int j) {

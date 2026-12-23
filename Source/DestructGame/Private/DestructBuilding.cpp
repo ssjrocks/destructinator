@@ -894,6 +894,14 @@ int32 ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, con
     if (!D) return INDEX_NONE;
     const FLook& L = LookOf(Material);
     const float Look[kCustomFloats] = {L.R, L.G, L.B, L.Metallic, L.Roughness};
+    // Nothing in a building falls faster than about 30 m/s (a fall from its roof); a piece made faster had it from the
+    // frame's nodes.
+    if (Velocity.Size() > 2500.0) {
+        const FVector P = World.GetLocation() / 100.0, S = World.GetScale3D(), V = Velocity / 100.0;
+        UE_LOG(LogDestructBuilding, Warning,
+               TEXT("%s: a debris piece made moving %.1f m/s (%.1f, %.1f, %.1f) at (%.2f, %.2f, %.2f) m, %.2f x %.2f x %.2f m, %.0f kg"),
+               *GetName(), V.Size(), V.X, V.Y, V.Z, P.X, P.Y, P.Z, S.X, S.Y, S.Z, MassKg);
+    }
     return D->AddPiece(World, MassKg, Velocity, MakeArrayView(Look, kCustomFloats), Spin);
 }
 
@@ -952,7 +960,7 @@ void ADestructBuilding::SetDebrisLoads(TArrayView<const FDebrisLoad> Loads, doub
         DebrisNodes.Add(N);
         DebrisMass += Kg;
     }
-    for (const auto& [N, J] : Blows) Frame->applyImpulse(N, J);
+    for (const auto& [N, J] : Blows) Frame->applyLandingBlow(N, J);
 }
 
 void ADestructBuilding::SetRubble(const std::vector<dc::physics::FrozenBox>& Frozen, const std::vector<uint32>& Gone, bool bAll) {
@@ -991,7 +999,7 @@ void ADestructBuilding::SetRubble(const std::vector<dc::physics::FrozenBox>& Fro
     Frame->updateRubble(Added, Removed);
 }
 
-void ADestructBuilding::DropTestDebris(int32 N, const FVector& Where) {
+void ADestructBuilding::DropTestDebris(int32 N, const FVector& Where, double PieceKg) {
     ADestructDebris* D = Debris();
     if (!D) return;
     D->Clear();
@@ -1014,7 +1022,7 @@ void ADestructBuilding::DropTestDebris(int32 N, const FVector& Where) {
         const FVector P = Where + FVector((Col - 0.5 * (Cols - 1)) * 180.0, (Row - 0.5 * (Rows - 1)) * 60.0,
                                           200.0 + Layer * 60.0);
         const FRotator R(Rng.FRandRange(-10.0, 10.0), Rng.FRandRange(-10.0, 10.0), Rng.FRandRange(-10.0, 10.0));
-        SpawnDebris(FTransform(R, P, FVector(1.5, 0.3, 0.3)), 100.0, FVector::ZeroVector, EDestructMaterial::Steel);
+        SpawnDebris(FTransform(R, P, FVector(1.5, 0.3, 0.3)), PieceKg, FVector::ZeroVector, EDestructMaterial::Steel);
     }
 }
 

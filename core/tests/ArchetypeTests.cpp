@@ -31,7 +31,7 @@ BuildingRecord record(double w, double d, int floors, double height, int year, c
     BuildingRecord r;
     const double a = angle * kPi / 180.0, c = std::cos(a), s = std::sin(a);
     const Vector2d o(812.0, -1460.0);
-    for (const Vector2d p : {Vector2d(0, 0), Vector2d(w, 0), Vector2d(w, d), Vector2d(0, d)})
+    for (const Vector2d& p : {Vector2d(0, 0), Vector2d(w, 0), Vector2d(w, d), Vector2d(0, d)})
         r.outer.push_back(o + Vector2d(c * p.x() - s * p.y(), s * p.x() + c * p.y()));
     r.floors = floors;
     r.height = height;
@@ -147,7 +147,7 @@ TEST(a_footprint_is_fitted_to_its_smallest_rectangle) {
     CHECK(worst < 1e-9);
     // An L: the bays outside it are left out.
     BuildingRecord l;
-    for (const Vector2d p : {Vector2d(0, 0), Vector2d(36, 0), Vector2d(36, 18), Vector2d(18, 18), Vector2d(18, 36), Vector2d(0, 36)})
+    for (const Vector2d& p : {Vector2d(0, 0), Vector2d(36, 0), Vector2d(36, 18), Vector2d(18, 18), Vector2d(18, 36), Vector2d(0, 36)})
         l.outer.push_back(p);
     l.floors = 6;
     l.yearBuilt = 1975;
@@ -194,11 +194,7 @@ TEST(every_archetype_comes_to_rest_in_the_dynamic_solver) {
         f.startFromStatic(st);
         const auto t0 = std::chrono::steady_clock::now();
         double t = 0;
-        // 15 s, not the few seconds the others need, for the supertall: started from static it sways about 14 mm at the
-        // roof (its ~4 s first mode) and takes 8 s to rest. That is a known start-up mismatch between the static and
-        // dynamic models, under investigation in DynamicFrame (2026-12-24), not how it should behave: a frame started
-        // from its static state should already be at rest.
-        while (t < 15.0 && !(t >= 1.0 && f.atRest())) {
+        while (t < 5.0 && !(t >= 1.0 && f.atRest())) {
             f.advance(0.5), t += 0.5;
             if (std::getenv("DC_ARCHETYPE_DEBUG")) {
                 double v = 0;

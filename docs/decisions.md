@@ -20,6 +20,61 @@ Shift and the mouse wheel change the setting of the tool in hand (docs/tools.md 
 - **Wrecking balls up to 8,000 lb**, from OSHA's limits (half the crane's rated load, a quarter of its line's strength)
   and the crane's own measured tipping load.
 
+## 2026-12-24: debris jammed under fallen floors isn't thrown: a limit on what the contact solver carries over
+
+- **The fault.** In most fellings of the steel tower some piece of the heap left at 60 to 150 m/s, up to 190 m away or
+  onto the walk-up behind the tower, where a fall from the roof gives 28 m/s. Jolt starts each step from the last
+  step's contact forces (warm starting). A felled tower's floors lie inside one another (slabs don't meet slabs in the
+  frame), and a piece among ten of them and their beams is held from both sides by things that don't give: the
+  opposing forces grew step by step, to millions of times the piece's weight, and one side going let the other's loose
+  on it.
+- **Found by replaying the game's own runs.** `DC_DEBRIS_JOURNAL=PATH` writes every call that changes the debris world;
+  `DC_JOURNAL_FILE=PATH dc_tests debris_journal_from_the_game` makes them again in 16 s, and a nudge to the friction in
+  the seventh decimal (`DC_JOURNAL_SEED=N`) makes each replay another fall. Of 34 replays 13 threw a piece at over
+  about 40 m/s; with warm starting off, none did. No bounce, no swept motion and no island splitting didn't cure it.
+- **The limit (`DebrisSettings::warmStartCap`, 3 m/s).** A contact point carries over no more than would give the
+  lighter of its two bodies 3 m/s. It is a small patch to our copy of Jolt (`PhysicsSettings::mMaxWarmStartVelocity`,
+  marked "(Destructinator)"): Jolt can only have warm starting on or off. In the test's pressed heaps the fastest piece
+  goes from 17 to 3 m/s. A heap at rest is far below the limit and settles as it did (of about 450 pieces, 16 awake
+  after 90 s, 18 before; ten falls each).
+- **Not a share of the forces.** Carrying over 90 % of them (Bullet's way, 85 %) also stops the throws, but the tower's
+  heap then never came to rest: 270 pieces still awake after 90 s.
+- **A pinched piece passes every solid it is held deep in.** The pinch rule followed one solid a piece, and let it
+  through four at most; it now counts each by itself, with no limit.
+- **Debris landing on a loose part of the frame goes on with it (`DynamicFrame::applyLandingBlow`).** Most of those runs
+  also made one beam into debris at 30 to 190 m/s. The debris world stops a landing piece dead on a member, and the
+  blow is what it took to stop it; the frame gave that to the member's ends before the debris' mass was on them (it is
+  averaged in over half a second), so a loose 370 kg beam took the whole momentum of a 6.8 t slab by itself. On a part
+  that nothing holds up, the mass now joins first: a plastic impact. A part that is held up takes the blow as before:
+  the frame behind it takes it, and debris joining floors at once had changed how the 30-storey tower comes down.
+- **The result.** Six fellings of the tower with both changes: the fastest piece 24.7 to 32.6 m/s, and none made
+  already moving at over 25 m/s (`DC_DEBRIS_KICKS=1` and the game's warning report them). A light piece hit by a slab 20
+  times its mass can still leave at up to twice the slab's speed. `tools/test_game.sh` fails above 45 m/s.
+
+## 2026-12-24: heavy debris meets the player in Unreal's movement, through collision boxes
+
+- **Collision boxes on heavy pieces, not the player's capsule in Jolt.** The player walks by Unreal's character
+  movement, which only sees Unreal's collision, and its capsule in the debris world is a kinematic body: Jolt lets
+  nothing push a kinematic body, so every piece gave way to it. Making the player a Jolt character would mean moving
+  the whole of the player's movement out of Unreal (walking, stepping, the crane's seat). So pieces of
+  25 kg and more ignore that capsule (`DebrisWorld::setPushLimit`), and those within 4 m get collision-only boxes, as
+  members and slabs already do (`UDestructPlayerDebris`). Unreal then stops the player on them, steps and climbs onto
+  them, and carries the player on a moving one, with no new movement code. Under 25 kg the capsule still shoves:
+  wading through brick rubble is right, and a box on every small piece would be hundreds of boxes in a fallen
+  building's dust.
+- **What Unreal can't do is be pushed: a box teleported into the player only overlaps it.** `pushCapsule` takes the
+  player out of the pieces it is in, by their exact boxes, with the plastic impact's speed. A player on the ground is
+  taken out sideways, never down. Jolt's way out of a beam landing on the head is down, into the ground, and the
+  beam fell through the player.
+- **The player's weight and push go to the pieces (`DebrisWorld::bearOn`).** The weight bears as a force in Jolt, and
+  as mass in the load pass, so it reaches the structure under the pile as a piece's own mass does. Stepping onto a
+  piece, or 0.25 m along it, wakes it: asleep or frozen it would ignore the weight, and a beam balanced on an edge
+  wouldn't tip as the player walks out on it. Walking into a piece pushes it with 0.6 of the player's weight at most.
+  That's friction under shoes on rubble: 470 N, by the debris' friction (0.7) enough to slide up to about 70 kg
+  along the ground, not a 100 kg beam.
+- **What is left:** a piece that knocks the player aside isn't slowed by them, and nothing hurts the player yet.
+  Riding a moving piece is left to Unreal's based movement and isn't checked.
+
 ## 2026-12-24: road tankers carry the fuel models on the vehicle's lattice
 
 - **The tank follows the lattice, not a rigid body.** Each compartment's centre and axes come from its payload
