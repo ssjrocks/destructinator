@@ -30,6 +30,8 @@
 # save settings as the game does but in a Saved folder of their own (Saved_UiTest/), that settings take effect at once
 # and again after a restart.
 # Then tools/scripts/archetypes.txt: that buildings designed from map records (archetypes) stand and come to rest.
+# Then tools/scripts/city_test.txt on the Bryant Park map (docs/maps.md): that it loads and the player starts on a
+# sidewalk, 15 cm over the street, and walks along it.
 # Exit 0 if every check passes. Logs: build/logs/test_NAME.log, one a script. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -421,4 +423,18 @@ bc=$(grep -oE 'DcScript: archetype [^:]+: .*base centre at map \(-?[0-9.]+, -?[0
 check2 "each stands where its record is"        "$(echo "$bc" | awk 'BEGIN {split("-190.01 -103.59 -183.75 -50.25 -140.86 -56.19", e)} NF {n++; ok = 0; for (k = 1; k <= 3; ++k) {dx = $1 - e[2 * k - 1]; dy = $2 - e[2 * k]; if (dx * dx + dy * dy <= 0.25) ok = 1}; if (!ok) f = 1} END {print (n == 3 && !f)}')" "$(echo "$bc" | tr '\n' ';')"
 grep -oE 'DcScript: archetype [0-9]+: designed in [0-9.]+ s: [^,]+' "$log" | sed 's/^/info /'
 errors
+
+# A city map: a package staged without maps/ skips it.
+if [[ " $* " == *" --packaged "* && ! -f $root/build/package/Linux/Destructinator/maps/bryant-park.dcmap ]]; then
+    echo "skip the city map: the package has no maps/"
+else
+    run city_test "$@" --map "/Engine/Maps/Entry?DcMap=bryant-park" || { echo "test_game: the city run failed" >&2; exit 1; }
+    expect "the Bryant Park map loads"           'LogDestructCity: city bryant-park \(Bryant Park\): [0-9]+ buildings'
+    # Each "city" line: x y, m over the floor, the floor's m over the terrain, movement mode.
+    pl=$(grep -oE 'player at .*' "$log" | sed -E 's/player at x (-?[0-9.]+) y (-?[0-9.]+), feet -?[0-9.]+ m above the terrain, (-?[0-9.]+) m above the floor \([^,]*, (-?[0-9.]+) m above the terrain, normal z [0-9.]+\), ([A-Za-z]+).*/\1 \2 \3 \4 \5/')
+    first=$(echo "$pl" | head -1) last=$(echo "$pl" | tail -1)
+    check2 "the player starts on the sidewalk"   "$(echo "$first" | awk '{print ($4 >= 0.1 && $4 <= 0.2 && $3 <= 0.05 && $5 == "Walking")}')" "x y, m over the floor, floor over the terrain, movement: $first"
+    check2 "and walks 10 m along it"             "$(echo "$first $last" | awk '{print (sqrt(($6 - $1)^2 + ($7 - $2)^2) >= 10 && $9 >= 0.1 && $9 <= 0.2 && $10 == "Walking")}')" "from $first to $last"
+    errors
+fi
 exit $fail

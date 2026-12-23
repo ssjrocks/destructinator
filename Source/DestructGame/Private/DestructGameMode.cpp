@@ -5,6 +5,7 @@
 
 #include "DestructBoat.h"
 #include "DestructBuilding.h"
+#include "DestructCity.h"
 #include "DestructCrane.h"
 #include "DestructVehicle.h"
 #include "SoftBody/VehicleDesigns.h"
@@ -55,6 +56,11 @@ ADestructGameMode::ADestructGameMode() {
     HUDClass = ADestructHUD::StaticClass();
     PrimaryActorTick.bCanEverTick = true;
     PrimaryActorTick.bTickEvenWhenPaused = true;  // a script goes on in the pause menu (to press Resume)
+}
+
+void ADestructGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) {
+    Super::InitGame(MapName, Options, ErrorMessage);
+    ADestructCity::SpawnFromOptions(GetWorld(), Options);
 }
 
 void ADestructGameMode::BeginPlay() {
@@ -537,6 +543,12 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         return RunUi(A);
     } else if (Cmd.StartsWith(TEXT("archetype"))) {  // buildings from map records (DestructBuilding.h)
         if (!ADestructBuilding::RunCommand(GetWorld(), A)) return false;
+    } else if (Cmd == TEXT("city")) {
+        const ADestructCity* City = ADestructCity::Get(GetWorld());
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), City ? *City->Describe(Player) : TEXT("city none"));
+    } else if (Cmd == TEXT("floor") && A.Num() == 3) {
+        const ADestructCity* City = ADestructCity::Get(GetWorld());
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), City ? *City->FloorAt(F(1), F(2)) : TEXT("city none"));
     } else if (Cmd == TEXT("quit")) {
         if (PC) PC->ConsoleCommand(TEXT("quit"));
     } else {
