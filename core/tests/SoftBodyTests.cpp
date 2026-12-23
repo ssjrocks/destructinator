@@ -466,16 +466,53 @@ TEST(SoftBodyJoltStrikesStructure) {
     const double front = car.body().x(car.spec().front[0]).x();
     const std::uint32_t wall = w.addSolid(Vec3(front + 1.0, 0, 1.5), Quaterniond::Identity(), Vec3(0.5, 3, 1.5));
     car.setVelocity(Vec3(10, 0, 0));
-    Vec3 sum = Vec3::Zero(), elsewhere = Vec3::Zero();
-    for (int i = 0; i < 120; ++i) {
+    // Handed to the world between advances, they come out in its loads on the wall (as a Jolt vehicle's blows do).
+    Vec3 sum = Vec3::Zero(), elsewhere = Vec3::Zero(), loads = Vec3::Zero();
+    double handed = 0;
+    for (int i = 0; i < 121; ++i) {
         w.advance(kH);
+        for (const dc::physics::SolidLoad& l : w.solidLoads())
+            if (l.solid == wall) loads += l.blow;
+        if (i == 120) break;
         for (const Vehicle::Blow& b : car.blows()) (b.solid == wall ? sum : elsewhere) += b.impulse;
+        handed += car.deliver();
     }
     const double p = car.spec().mass() * 10;
-    std::printf("  wall took %.1f kN s (car had %.1f), the ground %.1f (its nose scraping)\n", sum.x() / 1e3, p / 1e3,
-                elsewhere.norm() / 1e3);
+    std::printf("  wall took %.1f kN s (car had %.1f; in the world's loads %.1f), the ground %.1f\n", sum.x() / 1e3,
+                p / 1e3, loads.x() / 1e3, elsewhere.norm() / 1e3);
     CHECK(sum.x() > 0.9 * p && sum.x() < 1.4 * p);
     CHECK(elsewhere.norm() < 0.2 * p);
+    CHECK_REL(loads.x(), sum.x(), 0.01);
+    CHECK(handed >= sum.norm() * 0.99);
+}
+
+TEST(SoftBodyJoltThawsFrozenDebris) {
+    // A 300 kg crate left to settle freezes (Jolt holds it kinematic, immovable to the car); delivering between
+    // advances thaws it as the car comes, and the car shoves it as it would a live one.
+    for (int thaw = 0; thaw < 2; ++thaw) {
+        DebrisSettings st = jolt();
+        st.sleepTime = 1e6;  // (frozen, not asleep)
+        DebrisWorld w(st);
+        w.addSolid(Vec3(0, 0, -1), Quaterniond::Identity(), Vec3(1000, 1000, 1), SolidKind::Ground);
+        Vehicle car(w, sedan(), Vec3::Zero(), 0.0);
+        const double front = car.body().x(car.spec().front[0]).x();
+        const std::uint32_t crate = w.addPiece(Vec3(front + 3, 0, 0.4), Quaterniond::Identity(), Vec3(0.4, 0.4, 0.4), 300.0);
+        for (int i = 0; i < 480; ++i) w.advance(kH);
+        CHECK(w.frozenPieces() == 1);
+        car.setVelocity(Vec3(8, 0, 0));
+        double crateV = 0;
+        for (int i = 0; i < 240; ++i) {
+            w.advance(kH);
+            if (thaw) car.deliver();
+            crateV = std::max(crateV, double(w.velocity(crate).x()));
+        }
+        std::printf("  %s: crate up to %.1f m/s, %u frozen, car %.1f m/s, front crushed %.2f m\n",
+                    thaw ? "thawed" : "left frozen", crateV, w.frozenPieces(), car.speed(), car.frontCrush());
+        if (thaw)
+            CHECK(crateV > 4.0);
+        else
+            CHECK(crateV < 0.1);
+    }
 }
 
 TEST(SoftBodyFrameTime) {

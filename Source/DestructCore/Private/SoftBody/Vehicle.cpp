@@ -518,10 +518,43 @@ void Vehicle::scatter() {
                 bi->AddImpulse(id, toJ(b.impulse));
                 bi->AddAngularImpulse(id, toJ(b.angular));
             }
-        } else if (b.pointWeight > 0) {  // only what the body struck it with: the tyres' rolling isn't a blow
-            blows_.push_back({sid != kNoSolid ? sid : std::uint32_t(i), b.struck, Vec3(b.pointSum / b.pointWeight)});
+        } else if (b.pointWeight > 0 && sid != kNoSolid) {  // only struck (not rolled on), and only a solid
+            const Blow blow{sid, b.struck, Vec3(b.pointSum / b.pointWeight)};
+            blows_.push_back(blow);
+            // Kept for the world, summed per solid (the point weighted by impulse).
+            auto it = std::find_if(pending_.begin(), pending_.end(), [&](const Blow& p) { return p.solid == sid; });
+            if (it == pending_.end()) {
+                pending_.push_back(blow);
+            } else {
+                const double a = it->impulse.norm(), c = blow.impulse.norm();
+                if (a + c > 0) it->point = (a * it->point + c * blow.point) / (a + c);
+                it->impulse += blow.impulse;
+            }
         }
     }
+}
+
+double Vehicle::deliver() {
+    if (!world_) return 0;
+    double sum = 0;
+    for (const Blow& b : pending_) {
+        world_->addBlow(b.solid, b.impulse, b.point);
+        sum += b.impulse.norm();
+    }
+    pending_.clear();
+    // Frozen debris is immovable to the body (Jolt holds it kinematic): thaw what the vehicle could reach in the next
+    // few steps while it moves, as a Jolt body thaws what it touches.
+    const double v = speed();
+    if (std::abs(v) > 0.3 || cabinVelocity().norm() > 0.3) {
+        Vec3 lo = body_.x(0), hi = lo;
+        for (int i = 1; i < body_.nodeCount(); ++i) lo = lo.cwiseMin(body_.x(i)), hi = hi.cwiseMax(body_.x(i));
+        double reach = 0;
+        for (const WheelSpec& s : spec_.wheels) reach = std::max(reach, s.radius);
+        lo.z() -= reach;
+        const double grow = 0.3 + std::max(std::abs(v), cabinVelocity().norm()) * 4 * world_->stepSeconds();
+        world_->thawNear(0.5 * (lo + hi), Eigen::Quaterniond::Identity(), 0.5 * (hi - lo) + Vec3::Constant(grow));
+    }
+    return sum;
 }
 
 void Vehicle::beforeStep(double h) {
