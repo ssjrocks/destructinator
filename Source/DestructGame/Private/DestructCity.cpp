@@ -246,6 +246,8 @@ bool ReadInfo(const FString& Path, const FString& HeaderJson, FDestructMapInfo& 
     Out.Name = J->GetStringField(TEXT("name"));
     Out.Area = J->GetStringField(TEXT("area"));
     Out.AreaKm2 = J->GetNumberField(TEXT("area_km2"));
+    const TSharedPtr<FJsonObject>* Counts = nullptr;
+    Out.Buildings = J->TryGetObjectField(TEXT("counts"), Counts) ? int32((*Counts)->GetNumberField(TEXT("buildings"))) : 0;
     Out.Credits.Reset();
     const TArray<TSharedPtr<FJsonValue>>* C = nullptr;
     if (J->TryGetArrayField(TEXT("credits"), C))
