@@ -20,6 +20,11 @@ atmosphere, real-time sky light, height fog, and five `ADestructBuilding` actors
 | Walkup5 | 5 | 7.6 x 18.3 m lot | load-bearing brick walls (piers, party-wall strips and bands), timber joists | 759 t |
 | Block12 | 12 (2.8 m) | 6 bays of 6 m, 12 m deep | concrete cross walls (strips and bands), front and back walls with windows, 0.18 m flat slabs | 5 404 t |
 
+Each wears the facade of its era (docs/kit.md): Walkup5 a 1900s tenement front in brick and brownstone, Tower30
+1930s limestone, brick and terracotta, Tower10 a 1960s bronze curtain wall, Concrete10 modern full-height glass,
+Block12 1970s precast with aluminium windows. Glass breaks and falls as shards when its storey racks or a blast
+reaches it.
+
 Block12, a block of flats with concrete cross walls (docs/structure-solver.md), stands past the concrete tower with
 its front to +Y. Its cross walls carry the part over a cut across to the rest, so cutting away the front of its
 ground storey (a third of its depth or more, best as a notch a few storeys high) makes the whole block lean over and come
@@ -34,7 +39,8 @@ that way (`tools/scripts/notch.txt`). Each pile comes to rest: the side cut's 27
 
 `ADestructBuilding` designs its frame (`System`: steel, concrete, brick walk-up or concrete block of flats;
 `designSteelTower`, `designConcreteTower`, `designWalkup` or `designBlock`), solves it statically, starts the dynamic solver from that state and draws every member
-and slab as instanced cubes that follow the solver's nodes each frame (an I-section is three plates). The
+and slab with the building kit (docs/kit.md: Nanite meshes made in code and one procedural material; an I-section is
+three plates) as instances that follow the solver's nodes each frame, and hangs the facade of its era on the frame. The
 solver runs only while something moves: a building at rest costs nothing. Members that are cut through turn
 into rigid-body debris in Jolt (two halves each), and members that come loose whole go on whole, moving and
 turning as they were; slabs that lose their support break into four pieces. Debris is cut to the members'
