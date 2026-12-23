@@ -440,6 +440,10 @@ void MakeGlassShard(FKitBuilder& B) {
     }
 }
 
+void MakeGlassPane(FKitBuilder& B) {
+    B.Quad(FVector3f(-50, 0, -50), FVector3f(50, 0, -50), FVector3f(50, 0, 50), FVector3f(-50, 0, 50), FVector3f(0, 1, 0), 0.f);
+}
+
 UStaticMesh* SaveMesh(const FString& Name, const FKitBuilder& B, UMaterialInterface* Material) {
     const FString PackageName = TEXT("/Game/Destruct/Kit/") + Name;
     UPackage* Package = CreatePackage(*PackageName);
@@ -521,6 +525,7 @@ void MakeKit() {
             case EKitMesh::SteelBox: MakeSteel(B, true); break;
             case EKitMesh::TimberEnd: MakeTimberEnd(B); break;
             case EKitMesh::GlassShard: MakeGlassShard(B); break;
+            case EKitMesh::GlassPane: MakeGlassPane(B); break;
             default: break;
         }
         SaveMesh(FString(TEXT("SM_Kit")) + DestructKit::MeshName(Kind), B, Material);

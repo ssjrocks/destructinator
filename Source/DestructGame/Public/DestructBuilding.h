@@ -6,6 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "DestructKit.h"
 #include "GameFramework/Actor.h"
 
 #include <vector>
@@ -16,6 +17,7 @@ class UBoxComponent;
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UStaticMesh;
+struct FDestructFacade;
 
 namespace dc::physics {
 struct FrozenBox;
@@ -44,6 +46,18 @@ enum class EDestructSystem : uint8 {
     ConcreteBlock,  // concrete cross walls and flat slabs: a long block of flats (Europe, 1960s-80s)
 };
 
+// The facade drawn on the frame (DestructFacade.cpp, docs/kit.md).
+UENUM(BlueprintType)
+enum class EDestructFacade : uint8 {
+    Auto,              // the system's own era (below)
+    None,              // the bare frame
+    Tenement1900,      // walk-up: sash windows with brownstone sills and lintels, a shopfront, a pressed-metal cornice
+    Masonry1930s,      // steel tower of 20 storeys or more: limestone piers, brick spandrels, steel windows, granite base
+    CurtainWall1960s,  // lower steel tower: bronze mullions, vision and spandrel glass
+    GlassModern,       // concrete tower: slab-edge bands and floor-to-ceiling glass
+    Precast1970s,      // block of flats: precast panels, aluminium windows
+};
+
 UCLASS()
 class DESTRUCTGAME_API ADestructBuilding : public AActor {
     GENERATED_BODY()
@@ -66,6 +80,8 @@ public:
     float Span = 9.f;
     UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 3, ClampMax = 6, Units = "m"))
     float StoreyHeight = 4.f;
+    UPROPERTY(EditAnywhere, Category = "Building")
+    EDestructFacade Facade = EDestructFacade::Auto;
 
     // Simulated time per frame is capped here: if the solver can't keep up, the building runs slow
     // rather than taking ever longer frames.
@@ -80,6 +96,11 @@ public:
     TObjectPtr<UInstancedStaticMeshComponent> Slabs;
     UPROPERTY(VisibleAnywhere, Category = "Building")
     TObjectPtr<UInstancedStaticMeshComponent> NotchParts;  // what is beyond and in each notch (MarkDamage)
+    // The facade's parts, one component for each kit mesh it uses (FDestructFacade::kMeshes).
+    UPROPERTY(VisibleAnywhere, Category = "Building")
+    TArray<TObjectPtr<UInstancedStaticMeshComponent>> FacadeParts;
+    EDestructFacade FacadeStyle() const;  // Facade, with Auto resolved
+    int32 NumFacadeParts() const;         // standing (tests)
 
     // --- Used by tools, the HUD and test scripts -------------------------------------------------
     // The member a hit on this building landed on, or INDEX_NONE.
@@ -212,10 +233,15 @@ private:
     void SpawnMemberDebris(int32 Member, const dc::structure::DynamicEvent& Ev);
     int32 SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, EDestructMaterial Material,
                       const FVector& Spin = FVector::ZeroVector);
+    // A piece drawn as one of the kit's meshes (DestructKit.h); World is still its box, which is what collides.
+    int32 SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, const FKitLook& Look, EKitMesh Shape,
+                      const FVector& Spin = FVector::ZeroVector);
     int32 HandleEvents();  // spawns debris for the members gone; returns how many
     // Splits a piece of a member (component space, its own scale in m) that the breach reaches into fragments, those
     // within the breach thrown out; false if the breach doesn't reach it.
-    bool SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat);
+    // Cells are drawn as Shape (brickwork as a few bricks with its courses across local axis UpIdx, the rest as broken
+    // chunks).
+    bool SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat, int32 UpIdx = 2);
     struct FBreach {
         FVector At = FVector::ZeroVector;  // component space, cm
         double RadiusCm = 0, ChargeKg = 0;
@@ -315,6 +341,16 @@ private:
     void DrawStrips(int32 Panel, const FTransform& T);
     TArray<uint32> DebrisNodes;  // nodes carrying debris as added mass
     double DebrisMass = 0;       // kg, all of it
+
+    // The kit's look of each member's instances as built (surface and pattern frame, DestructKit.h); the colour is
+    // MemberLook's.
+    TArray<FKitLook> InstanceLook;
+    void WriteLook(UInstancedStaticMeshComponent* C, int32 Instance, const FKitLook& Look) const;
+    // Frame's look with MemberLook's colour (and its plain surface when utilisation is shown).
+    static FKitLook WithColour(const FKitLook& Frame, const float* Colour);
+    EKitSurface MemberSurface(int32 Member) const;
+    friend struct FDestructFacade;
+    TSharedPtr<FDestructFacade> Facades;
 
     UPROPERTY()
     TObjectPtr<UStaticMesh> Cube;

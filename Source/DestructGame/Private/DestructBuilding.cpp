@@ -5,6 +5,8 @@
 #include "DcConvert.h"
 #include "DestructCrane.h"
 #include "DestructDebris.h"
+#include "DestructFacade.h"
+#include "DestructKit.h"
 #include "HAL/IConsoleManager.h"
 #include "Map/BuildingRecord.h"
 #include "Physics/DebrisWorld.h"
@@ -37,8 +39,9 @@ DEFINE_LOG_CATEGORY_STATIC(LogDestructBuilding, Log, All);
 
 namespace {
 
-// Per-instance data the structure material reads: base colour (linear RGB), metallic, roughness.
-constexpr int32 kCustomFloats = 5;
+// Per-instance data the kit's material reads (FKitLook, DestructKit.h): base colour (linear RGB), metallic, roughness,
+// surface and its pattern's frame. M_Structure, drawn when the kit hasn't been made, reads the first five.
+constexpr int32 kCustomFloats = kKitFloats;
 constexpr const TCHAR* kStructureMaterialPath = TEXT("/Game/Destruct/M_Structure.M_Structure");
 constexpr double kConcreteDensity = 2400.0;  // kg/m^3, normal-weight reinforced concrete
 
@@ -66,6 +69,25 @@ EDestructMaterial ToMaterial(MaterialKind K) {
         case MaterialKind::Timber: return EDestructMaterial::Timber;
     }
     return EDestructMaterial::Steel;
+}
+
+EKitSurface SurfaceOf(EDestructMaterial M) {
+    switch (M) {
+        case EDestructMaterial::Steel: return EKitSurface::Steel;
+        case EDestructMaterial::Concrete: return EKitSurface::Concrete;
+        case EDestructMaterial::Masonry: return EKitSurface::Brick;
+        case EDestructMaterial::Timber: return EKitSurface::Wood;
+    }
+    return EKitSurface::Plain;
+}
+
+// A look in the kit's terms: colour and surface, the pattern's frame from Box (component space; DestructKit::SetFrame).
+FKitLook KitLook(const FLook& L, EKitSurface Surface, const FTransform& Box) {
+    FKitLook K;
+    K.R = L.R, K.G = L.G, K.B = L.B, K.Metallic = L.Metallic, K.Roughness = L.Roughness;
+    K.Surface = Surface;
+    DestructKit::SetFrame(K, Box);
+    return K;
 }
 
 const FLook& LookOf(EDestructMaterial M) {
@@ -118,6 +140,7 @@ ADestructBuilding::ADestructBuilding() {
     RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
     RootComponent->SetMobility(EComponentMobility::Movable);
 
+    // The kit's box and material (docs/kit.md); the engine's cube and M_Structure until the kit is made.
     static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> MaterialFinder(
         kStructureMaterialPath);
@@ -125,6 +148,10 @@ ADestructBuilding::ADestructBuilding() {
         TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
     Cube = CubeFinder.Object;
     StructureMaterial = MaterialFinder.Succeeded() ? MaterialFinder.Object : FallbackFinder.Object;
+    if (DestructKit::IsMade()) {
+        Cube = DestructKit::Mesh(EKitMesh::Box);
+        StructureMaterial = DestructKit::Material();
+    }
 
     auto Make = [this](const TCHAR* Name) {
         UInstancedStaticMeshComponent* C = CreateDefaultSubobject<UInstancedStaticMeshComponent>(Name);
@@ -140,6 +167,11 @@ ADestructBuilding::ADestructBuilding() {
     Members = Make(TEXT("Members"));
     Slabs = Make(TEXT("Slabs"));
     NotchParts = Make(TEXT("NotchParts"));
+    for (int32 K = 0; K < UE_ARRAY_COUNT(FDestructFacade::kMeshes); ++K) {
+        UInstancedStaticMeshComponent* C = Make(*FString::Printf(TEXT("Facade%s"), DestructKit::MeshName(FDestructFacade::kMeshes[K])));
+        if (DestructKit::IsMade()) C->SetStaticMesh(DestructKit::Mesh(FDestructFacade::kMeshes[K]));
+        FacadeParts.Add(C);
+    }
 }
 
 void ADestructBuilding::OnConstruction(const FTransform& Transform) {
@@ -441,11 +473,16 @@ void ADestructBuilding::CreateInstances() {
     }
     // The material reads each instance's colour from its custom data. Set it here as well as in the
     // constructor: a level saved while the class couldn't find the material would otherwise keep none.
-    if (!StructureMaterial || StructureMaterial->GetPathName() != kStructureMaterialPath)
+    if (DestructKit::IsMade()) {
+        StructureMaterial = DestructKit::Material();
+        Cube = DestructKit::Mesh(EKitMesh::Box);
+    } else if (!StructureMaterial || StructureMaterial->GetPathName() != kStructureMaterialPath) {
         if (UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, kStructureMaterialPath)) StructureMaterial = M;
-    Members->SetMaterial(0, StructureMaterial);
-    Slabs->SetMaterial(0, StructureMaterial);
-    NotchParts->SetMaterial(0, StructureMaterial);
+    }
+    for (UInstancedStaticMeshComponent* C : {Members.Get(), Slabs.Get(), NotchParts.Get()}) {
+        if (Cube && C->GetStaticMesh() != Cube) C->SetStaticMesh(Cube);
+        C->SetMaterial(0, StructureMaterial);
+    }
     Members->ClearInstances();
     Slabs->ClearInstances();
     NotchParts->ClearInstances();
@@ -477,6 +514,8 @@ void ADestructBuilding::CreateInstances() {
     }
     Members->PreAllocateInstancesMemory(All.Num());
     Members->AddInstances(All, false, false, false);
+    InstanceLook.SetNum(All.Num());
+    for (int32 K = 0; K < All.Num(); ++K) InstanceLook[K] = KitLook(FLook{}, MemberSurface(InstanceMember[K]), All[K]);
 
     const int32 NP = static_cast<int32>(M.panels.size());
     SlabShown.Init(1, NP);
@@ -489,12 +528,14 @@ void ADestructBuilding::CreateInstances() {
         SlabSynced[P] = FVector3f(T.GetLocation());
     }
     Slabs->AddInstances(SlabXf, false, false, false);
-    const FLook& SL = LookOf(ToMaterial(M.panelMaterial));
-    const float Data[kCustomFloats] = {SL.R, SL.G, SL.B, SL.Metallic, SL.Roughness};
-    for (int32 P = 0; P < NP; ++P) Slabs->SetCustomData(P, MakeArrayView(Data, kCustomFloats), false);
+    const EDestructMaterial SM = ToMaterial(M.panelMaterial);
+    for (int32 P = 0; P < NP; ++P) WriteLook(Slabs, P, KitLook(LookOf(SM), SurfaceOf(SM), SlabXf[P]));
     Slabs->MarkRenderStateDirty();
     bColoursDirty = true;
     UpdateColours();
+    // The facade, on the frame as it now stands.
+    Facades = MakeShared<FDestructFacade>(*this);
+    Facades->Create();
 
     // Every member plate and slab becomes a box that falling debris lands on.
     if (ADestructDebris* D = Debris()) {
@@ -546,6 +587,7 @@ void ADestructBuilding::DrawLate() {
     LateMembers.Reset();
     LateSlabs.Reset();
     LateNotchParts.Reset();
+    if (Facades) Facades->DrawLate();
 }
 
 void ADestructBuilding::SyncInstances(bool bAll) {
@@ -573,6 +615,7 @@ void ADestructBuilding::SyncInstances(bool bAll) {
                 }
             }
             MemberHidden[I] = 1;
+            if (Facades) Facades->MemberGone(I);  // the glass and cladding it carried come down
             continue;
         }
         const FVector3f A(NodeLocal(Frame->memberNode(I, 0))), B(NodeLocal(Frame->memberNode(I, 1)));
@@ -586,6 +629,7 @@ void ADestructBuilding::SyncInstances(bool bAll) {
             for (int32 K = MemberCount[I]; K < X.Num(); ++K) {
                 const int32 In = Members->AddInstance(X[K], false);
                 InstanceMember.Add(I);
+                InstanceLook.Add(KitLook(FLook{}, MemberSurface(I), X[K]));
                 if (InstanceSolid.Num()) InstanceSolid.Add(D ? D->AddSolid(X[K] * MW, this, In) : INDEX_NONE);
             }
             bColoursDirty = true;
@@ -619,6 +663,7 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         }
         SlabSynced[P] = L;
     }
+    if (Facades) Facades->Sync(bAll);
     bDrawLate = false;
     bNotchesDirty = false;
     // (No MarkRenderStateDirty: the instance updates go to the renderer as they are, at the end of the frame. Making
@@ -660,8 +705,9 @@ void ADestructBuilding::BreakSlab(int32 Panel) {
         for (const FTransform& Piece : Strips) {
             if (Piece.Equals(kHidden)) continue;
             const FVector S = Piece.GetScale3D();
+            const EDestructMaterial SM = ToMaterial(M.panelMaterial);
             SpawnDebris(Piece * ToWorld, S.X * S.Y * S.Z * (M.panelDensity > 0 ? M.panelDensity : kConcreteDensity), Vel,
-                        ToMaterial(M.panelMaterial));
+                        KitLook(LookOf(SM), SurfaceOf(SM), Piece), EKitMesh::SlabEdge);
         }
         return;
     }
@@ -684,8 +730,13 @@ void ADestructBuilding::BreakSlab(int32 Panel) {
     for (int DX : {-1, 1})
         for (int DY : {-1, 1}) {
             const FVector Off = Q.RotateVector(FVector(DX * PX * 50.0, DY * PY * 50.0, 0));
-            const FTransform Piece(Q, T.GetLocation() + Off, FVector(PX, PY, S.Z));
-            SpawnDebris(Piece * ToWorld, Mass, Vel, ToMaterial(M.panelMaterial));
+            // The kit's slab piece is broken along +X and +Y: turned so that its broken edges are the crack's.
+            FTransform Piece(Q, T.GetLocation() + Off, FVector(PX, PY, S.Z));
+            if (DX > 0 && DY > 0) Piece = DestructKit::HalfTurn(Piece, 2);
+            else if (DX > 0) Piece = DestructKit::HalfTurn(Piece, 1);
+            else if (DY > 0) Piece = DestructKit::HalfTurn(Piece, 0);
+            const EDestructMaterial SM = ToMaterial(M.panelMaterial);
+            SpawnDebris(Piece * ToWorld, Mass, Vel, KitLook(LookOf(SM), SurfaceOf(SM), Piece), EKitMesh::SlabEdge);
         }
 }
 
@@ -741,6 +792,7 @@ double ADestructBuilding::ApplyBlast(const FVector& WorldLocation, double KgTnt)
     const FTransform& ToWorld = Members->GetComponentTransform();
     const Eigen::Vector3d P =
         dc::ue::ToCore(ToWorld.InverseTransformPosition(WorldLocation)) + Eigen::Vector3d(Centre.X, Centre.Y, Centre.Z);
+    if (Facades) Facades->ApplyBlast(WorldLocation, KgTnt);
     return Frame->applyBlast(P, KgTnt);
 }
 
@@ -755,7 +807,7 @@ void ADestructBuilding::MembersNear(const FVector& WorldLocation, double RadiusM
     for (const auto& [M, D] : Near) Out.Add({static_cast<int32>(M), D});
 }
 
-bool ADestructBuilding::SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat) {
+bool ADestructBuilding::SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat, int32 UpIdx) {
     // The piece (component space, its scale its size in m) in cells of about 25 cm; those whose centre lies within
     // the breach fly out from the charge, the rest lie loose where they were (for the blast to push).
     if (Breach.RadiusCm <= 0) return false;
@@ -791,7 +843,11 @@ bool ADestructBuilding::SpawnBreached(const FTransform& Piece, double Kg, const 
                     Spin = FVector(double(H % 13) - 6.0, double((H / 13) % 13) - 6.0, double((H / 169) % 13) - 6.0);
                 }
                 const FTransform Frag(Q, Piece.GetLocation() + Q.RotateVector(C), Cell);
-                const int32 Slot = SpawnDebris(Frag * ToWorld, CellKg, V, Mat, Spin);
+                // Brickwork comes away as a few bricks still bedded together, concrete as broken lumps.
+                const bool bBrick = Mat == EDestructMaterial::Masonry;
+                const FTransform Drawn = bBrick ? DestructKit::WithUpAxis(Frag, UpIdx) : Frag;
+                const int32 Slot = SpawnDebris(Drawn * ToWorld, CellKg, V, KitLook(LookOf(Mat), SurfaceOf(Mat), Drawn),
+                                               bBrick ? EKitMesh::BrickFew : EKitMesh::Chunk, Spin);
                 if (bOut && Slot != INDEX_NONE && Breach.Fragments) Breach.Fragments->Add(static_cast<uint32>(Slot));
             }
     return true;
@@ -832,7 +888,9 @@ void ADestructBuilding::SpawnMemberDebris(int32 Member, const DynamicEvent& Ev) 
     const FVector Vel = ToWorld.TransformVectorNoScale(0.5 * (VA + VB));
     const FVector Mid = 0.5 * (UA + UB) + dc::ue::DirToUE(Eigen::Vector3d(Axes.col(1) * S.offset)) * 100.0;
     if (Mat == EDestructMaterial::Masonry) {
-        // Each piece moves as its part of the wall did (the ends' speeds, shared out along it).
+        // Each piece moves as its part of the wall did (the ends' speeds, shared out along it). Its courses run across
+        // the member's axis in a pier, along it in a band (whose depth, local y, is its height).
+        const int32 Up = Upright(M, Mem) ? 0 : 1;
         const int32 NL = FMath::Max(1, FMath::RoundToInt(L / 0.8)), ND = FMath::Max(1, FMath::RoundToInt(S.depth / 0.8));
         const double PL = L / NL, PD = S.depth / ND;
         for (int32 I = 0; I < NL; ++I) {
@@ -841,7 +899,10 @@ void ADestructBuilding::SpawnMemberDebris(int32 Member, const DynamicEvent& Ev) 
             for (int32 J = 0; J < ND; ++J) {
                 const FVector Off = Q.RotateVector(FVector((T - 0.5) * L * 100.0, ((J + 0.5) / ND - 0.5) * S.depth * 100.0, 0));
                 const FTransform Piece(Q, Mid + Off, FVector(PL, PD, S.width));
-                if (!SpawnBreached(Piece, Kg / (NL * ND), V, Mat)) SpawnDebris(Piece * ToWorld, Kg / (NL * ND), V, Mat);
+                if (SpawnBreached(Piece, Kg / (NL * ND), V, Mat, Up)) continue;
+                // Bricks still bedded together, with their courses level as the wall was built.
+                const FTransform Drawn = DestructKit::WithUpAxis(Piece, Up);
+                SpawnDebris(Drawn * ToWorld, Kg / (NL * ND), V, KitLook(LookOf(Mat), EKitSurface::Brick, Drawn), EKitMesh::BrickCluster);
             }
         }
         return;
@@ -853,10 +914,22 @@ void ADestructBuilding::SpawnMemberDebris(int32 Member, const DynamicEvent& Ev) 
         for (int32 I = 0; I < NL; ++I) {
             const FTransform Piece(Q, Mid + Q.RotateVector(FVector(((I + 0.5) / NL - 0.5) * L * 100.0, 0, 0)),
                                    FVector(L / NL, S.depth, S.width));
-            if (!SpawnBreached(Piece, PieceKg, Vel, Mat)) SpawnDebris(Piece * ToWorld, PieceKg, Vel, Mat);
+            if (SpawnBreached(Piece, PieceKg, Vel, Mat)) continue;
+            // Broken off at both ends: one end shown broken with its bars, which one by the piece's place.
+            const FTransform Drawn = I % 2 ? DestructKit::HalfTurn(Piece, 2) : Piece;
+            SpawnDebris(Drawn * ToWorld, PieceKg, Vel, KitLook(LookOf(Mat), SurfaceOf(Mat), Drawn), EKitMesh::ConcreteEnd);
         }
         return;
     }
+    // What a broken end looks like: torn steel (an I or a box), concrete broken round its bars, splintered timber.
+    const EKitMesh Shape = Mat == EDestructMaterial::Steel ? (S.shape == SectionShape::I     ? EKitMesh::SteelI
+                                                              : S.shape == SectionShape::Box ? EKitMesh::SteelBox
+                                                                                             : EKitMesh::Box)
+                           : Mat == EDestructMaterial::Concrete ? EKitMesh::ConcreteEnd
+                           : Mat == EDestructMaterial::Timber   ? EKitMesh::TimberEnd
+                                                                : EKitMesh::Box;
+    const FLook& ML = LookOf(Mat);
+    const EKitSurface MS = MemberSurface(Member);
     // Joists side by side go as separate pieces.
     const int32 NP = FMath::Max(1, S.pieces);
     const double PieceKg = (Mat == EDestructMaterial::Timber ? Kg : S.massPerLength * L) / NP;
@@ -866,24 +939,32 @@ void ADestructBuilding::SpawnMemberDebris(int32 Member, const DynamicEvent& Ev) 
             // Spin across its length from the ends' velocities (v = w x r), in the same axes as the positions.
             const FVector Along = UB - UA;
             const FVector Spin = ToWorld.TransformVectorNoScale(FVector::CrossProduct(Along, VB - VA) / Along.SizeSquared());
-            SpawnDebris(FTransform(Q, Mid + Side, FVector(L, S.depth, S.width)) * ToWorld, PieceKg, Vel, Mat, Spin);
+            const FTransform Piece(Q, Mid + Side, FVector(L, S.depth, S.width));
+            SpawnDebris(Piece * ToWorld, PieceKg, Vel, KitLook(ML, MS, Piece), Shape, Spin);
             continue;
         }
         const FVector Off = Q.RotateVector(FVector(L * 25.0, 0, 0));
         for (int Dir : {-1, 1}) {
+            // The kit's broken ends are at local +X: the half beyond the cut is turned to show its end at the cut.
             const FTransform Piece(Q, Mid + Side + Dir * Off, FVector(0.5 * L, S.depth, S.width));
-            SpawnDebris(Piece * ToWorld, 0.5 * PieceKg, Vel, Mat);
+            const FTransform Drawn = Dir > 0 ? DestructKit::HalfTurn(Piece, 2) : Piece;
+            SpawnDebris(Drawn * ToWorld, 0.5 * PieceKg, Vel, KitLook(ML, MS, Drawn), Shape);
         }
     }
 }
 
 int32 ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity,
                                      EDestructMaterial Material, const FVector& Spin) {
+    return SpawnDebris(World, MassKg, Velocity, KitLook(LookOf(Material), SurfaceOf(Material), World), EKitMesh::Box, Spin);
+}
+
+int32 ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, const FKitLook& Look,
+                                     EKitMesh Shape, const FVector& Spin) {
     ADestructDebris* D = Debris();
     if (!D) return INDEX_NONE;
-    const FLook& L = LookOf(Material);
-    const float Look[kCustomFloats] = {L.R, L.G, L.B, L.Metallic, L.Roughness};
-    return D->AddPiece(World, MassKg, Velocity, MakeArrayView(Look, kCustomFloats), Spin);
+    float Data[kCustomFloats];
+    Look.Write(Data);
+    return D->AddPiece(World, MassKg, Velocity, MakeArrayView(Data, kCustomFloats), Spin, static_cast<int32>(Shape));
 }
 
 void ADestructBuilding::SetDebrisLoads(TArrayView<const FDebrisLoad> Loads, double Seconds) {
@@ -1014,8 +1095,10 @@ void ADestructBuilding::UpdateColours() {
     for (int32 I = 0; I < MemberFirst.Num(); ++I) {
         float Data[kCustomFloats];
         MemberLook(I, false, Data);
-        for (int32 K = 0; K < DrawnCount(I); ++K)
-            Members->SetCustomData(InstanceOf(I, K), MakeArrayView(Data, kCustomFloats), false);
+        for (int32 K = 0; K < DrawnCount(I); ++K) {
+            const int32 In = InstanceOf(I, K);
+            WriteLook(Members, In, WithColour(InstanceLook.IsValidIndex(In) ? InstanceLook[In] : FKitLook(), Data));
+        }
     }
     bNotchesDirty |= Notches.Num() > 0;  // (their parts take the same colours)
     // (Sent as instance changes, without making the render state again: see SyncInstances.)
@@ -1031,7 +1114,43 @@ void ADestructBuilding::MemberLook(int32 I, bool bFresh, float* Out) const {
                          : Mat == EDestructMaterial::Masonry ? kFreshBrick : kFreshTimber;
     else L = Mat == EDestructMaterial::Steel ? Lerp(kSteel, kCutSteel, static_cast<float>(1.0 - St.remaining)) : LookOf(Mat);
     Out[0] = L.R, Out[1] = L.G, Out[2] = L.B, Out[3] = L.Metallic, Out[4] = L.Roughness;
+    Out[5] = bShowUtilisation ? 0.f : -1.f;  // (WithColour: a plain surface, or the instance's own)
 }
+
+FKitLook ADestructBuilding::WithColour(const FKitLook& Frame, const float* Colour) {
+    FKitLook K = Frame;
+    K.R = Colour[0], K.G = Colour[1], K.B = Colour[2], K.Metallic = Colour[3], K.Roughness = Colour[4];
+    if (Colour[5] >= 0.f) K.Surface = static_cast<EKitSurface>(FMath::RoundToInt(Colour[5]));
+    return K;
+}
+
+void ADestructBuilding::WriteLook(UInstancedStaticMeshComponent* C, int32 Instance, const FKitLook& Look) const {
+    float Data[kCustomFloats];
+    Look.Write(Data);
+    C->SetCustomData(Instance, MakeArrayView(Data, kCustomFloats), false);
+}
+
+EKitSurface ADestructBuilding::MemberSurface(int32 Member) const {
+    const Model& M = Frame->model();
+    // A block of flats' front and back walls are precast panels of exposed aggregate (docs/kit.md).
+    if (BlockDesign && BlockDesign->facade.size() > size_t(Member) && BlockDesign->facade[Member] &&
+        FacadeStyle() == EDestructFacade::Precast1970s)
+        return EKitSurface::Precast;
+    return SurfaceOf(ToMaterial(M.materials[M.members[Member].material].kind));
+}
+
+EDestructFacade ADestructBuilding::FacadeStyle() const {
+    if (Facade != EDestructFacade::Auto) return Facade;
+    switch (System) {
+        case EDestructSystem::BrickWalkup: return EDestructFacade::Tenement1900;
+        case EDestructSystem::SteelFrame: return Floors >= 20 ? EDestructFacade::Masonry1930s : EDestructFacade::CurtainWall1960s;
+        case EDestructSystem::ConcreteFrame: return EDestructFacade::GlassModern;
+        case EDestructSystem::ConcreteBlock: return EDestructFacade::Precast1970s;
+    }
+    return EDestructFacade::None;
+}
+
+int32 ADestructBuilding::NumFacadeParts() const { return Facades ? Facades->Standing() : 0; }
 
 void ADestructBuilding::MarkDamage(int32 Member, const FVector& WorldPoint, const FVector& WorldNormal, float WidthCm) {
     if (!Frame || Member < 0 || Member >= NumMembers() || Frame->member(static_cast<uint32>(Member)).failed) return;
@@ -1092,7 +1211,7 @@ bool ADestructBuilding::DrawNotched(int32 I, const TArray<FTransform, TInlineAll
     for (const FTransform& T : X)
         Half = FMath::Max(Half, FMath::Abs(FVector::DotProduct(T.GetLocation() - Mid, AxisDir)) + 50.0 * T.GetScale3D()[Axis]);
     const double Plane = Sign * (Half - Cut * 2.0 * Half);
-    float Look[kCustomFloats], Fresh[kCustomFloats];
+    float Look[kCustomFloats], Fresh[kCustomFloats];  // (colours: MemberLook)
     MemberLook(I, false, Look);
     MemberLook(I, true, Fresh);
     for (int32 K = 0; K < NP; ++K) {
@@ -1126,8 +1245,14 @@ bool ADestructBuilding::DrawNotched(int32 I, const TArray<FTransform, TInlineAll
         NotchFull.Add(In, T);
         DrawNotchPart(N.First + 2 * K, After);
         DrawNotchPart(N.First + 2 * K + 1, Neck);
-        NotchParts->SetCustomData(N.First + 2 * K, MakeArrayView(Look, kCustomFloats), false);
-        NotchParts->SetCustomData(N.First + 2 * K + 1, MakeArrayView(Fresh, kCustomFloats), false);
+        // The parts carry on the piece's pattern: the frame it was built with, moved to where each part starts.
+        const FKitLook Built = InstanceLook.IsValidIndex(In) ? InstanceLook[In] : FKitLook();
+        FKitLook AfterLook = WithColour(Built, Look), NeckLook = WithColour(Built, Fresh);
+        DestructKit::Shift(AfterLook, 0, static_cast<float>((N1 + 0.5 * L) / 100.0));
+        DestructKit::Shift(NeckLook, 0, static_cast<float>((N0 + 0.5 * L) / 100.0));
+        DestructKit::Shift(NeckLook, Axis, static_cast<float>((Lo - (Off - 0.5 * E)) / 100.0));
+        WriteLook(NotchParts, N.First + 2 * K, AfterLook);
+        WriteLook(NotchParts, N.First + 2 * K + 1, NeckLook);
     }
     return true;
 }
@@ -1222,6 +1347,7 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     if (!Frame) return;
     DrawLate();  // last frame's moves, drawn with the debris as last frame's step left it
+    if (Facades) Facades->Tick();  // panes a blast's wave reaches now, and breaks last frame had no debris left for
     ColourTimer += DeltaSeconds;
     const double TC = FPlatformTime::Seconds();
     if (bColoursDirty || (bShowUtilisation && ColourTimer > 0.1)) UpdateColours();
@@ -1439,10 +1565,11 @@ bool ADestructBuilding::BreachSlab(int32 Panel, const FVector& WorldAt, double R
         TArray<FTransform> Hidden;
         Hidden.Init(kHidden, 4);
         Slabs->AddInstances(Hidden, false, false, false);
-        const FLook& SL = LookOf(ToMaterial(M.panelMaterial));
-        const float Data[kCustomFloats] = {SL.R, SL.G, SL.B, SL.Metallic, SL.Roughness};
+        const EDestructMaterial SM = ToMaterial(M.panelMaterial);
+        FTransform Strips[4];
+        StripTransforms(T, New, Strips);
         for (int K = 0; K < 4; ++K) {
-            Slabs->SetCustomData(H.First + K, MakeArrayView(Data, kCustomFloats), false);
+            WriteLook(Slabs, H.First + K, KitLook(LookOf(SM), SurfaceOf(SM), Strips[K].Equals(kHidden) ? T : Strips[K]));
             StripPanel.Add(Panel);
             StripSolid.Add(INDEX_NONE);
         }

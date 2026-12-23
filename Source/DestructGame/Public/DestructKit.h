@@ -29,6 +29,7 @@ enum class EKitMesh : uint8 {
     SteelBox,      // a hollow box section torn at +X
     TimberEnd,     // a joist or board splintered at +X, grain along X
     GlassShard,    // a broken piece of a pane, thickness along Z
+    GlassPane,     // a pane in its frame: one face, looking out along +Y (from inside its back is culled: the room sees out)
     Count
 };
 
@@ -77,6 +78,8 @@ const TCHAR* MeshName(EKitMesh Kind);
 // on across neighbouring boxes whichever way each was made); Look.Offset where the box's lower corner is along its
 // axes, signed the same way (m). Box: component space (Z up), its scale its size in m (the 1 m unit).
 void SetFrame(FKitLook& Look, const FTransform& Box);
+// The pattern of a part that starts Metres further along local axis Axis than the box Look's frame was made for.
+void Shift(FKitLook& Look, int32 Axis, float Metres);
 // The same box with its axes renamed so that local Z is its axis UpIdx (pointing the same way) and local X the longer
 // of the other two: what the debris world sees doesn't change, only which way the mesh in it faces.
 FTransform WithUpAxis(const FTransform& Box, int32 UpIdx);
