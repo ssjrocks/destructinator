@@ -21,10 +21,13 @@ Art and data: see docs/ASSETS.md.
 
 The city maps (`maps/*.dcmap`, built by `tools/map/build_map.py`; docs/maps.md) are made from:
 
-| Data | Source | Terms |
-|---|---|---|
-| Streets, parks, building tags and parts, street furniture | Map data © OpenStreetMap contributors, https://www.openstreetmap.org/copyright | Open Database License 1.0. Each map file is a Derivative Database of OpenStreetMap and is offered under the ODbL 1.0. |
-| Building footprints, MapPLUTO tax lots, planimetric roadbed, sidewalks and curbs, 2015 street tree census | NYC Open Data, City of New York, https://opendata.cityofnewyork.us | NYC Open Data terms of use: free to use, no endorsement by the City implied |
-| Elevation | U.S. Geological Survey, 3D Elevation Program, https://www.usgs.gov/3d-elevation-program | Public domain (US Government work); USGS asks for credit |
+- **Streets, parks, building tags and parts, street furniture:** map data © OpenStreetMap contributors,
+  https://www.openstreetmap.org/copyright. Open Database License 1.0. Each map file is a Derivative Database of
+  OpenStreetMap and is offered under the ODbL 1.0.
+- **Building footprints, MapPLUTO tax lots, planimetric roadbed, sidewalks and curbs, 2015 street tree census:** NYC
+  Open Data, City of New York, https://opendata.cityofnewyork.us. NYC Open Data terms of use: free to use, no
+  endorsement by the City implied.
+- **Elevation:** U.S. Geological Survey, 3D Elevation Program, https://www.usgs.gov/3d-elevation-program. Public
+  domain (US Government work); USGS asks for credit.
 
 Each map's header carries these credits, which the game shows with the map.
