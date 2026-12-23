@@ -156,7 +156,7 @@ TEST(a_footprint_is_fitted_to_its_smallest_rectangle) {
     for (const auto v : lb.bays) bays += v;
     std::printf("    L: %s\n", lb.summary.c_str());
     CHECK(bays == 27 && lb.floorArea > 0.74 * 36 * 36 && lb.floorArea < 0.76 * 36 * 36);
-    CHECK(lb.designUtilisation <= 1.0 && lb.serviceUtilisation < 1.0);
+    CHECK(lb.designUtilisation > 0.3 && lb.designUtilisation <= 1.0 && lb.serviceUtilisation < 1.0);
 }
 
 TEST(every_archetype_stands_under_its_design_loads) {
@@ -224,7 +224,7 @@ TEST(midtown_footprints_get_sensible_grids_and_members) {
         CHECK(largest(b, Part::Column, true, true) >= 0.4 && largest(b, Part::Column, true, true) <= 1.2);
         CHECK(largest(b, Part::Beam, true) >= 0.3 && largest(b, Part::Beam, true) <= 1.2);
         CHECK(largest(b, Part::CoreWall, false, true) >= 0.25 && largest(b, Part::CoreWall, false, true) <= 1.2);
-        CHECK(b.designUtilisation <= 1.0);
+        CHECK(b.designUtilisation > 0.3 && b.designUtilisation <= 1.0);
     }
     // Lever House (1952): a slab about 53 by 18 m, 24 storeys, 94 m; two bays deep, too shallow for a core.
     {
@@ -232,7 +232,7 @@ TEST(midtown_footprints_get_sensible_grids_and_members) {
         std::printf("    Lever House: %s\n", b.summary.c_str());
         CHECK(b.choice.archetype == Archetype::SteelCoreOffice);
         CHECK(b.gridX.size() == 7 && b.gridY.size() == 3 && b.coreI1 == 0);
-        CHECK(b.designUtilisation <= 1.0);
+        CHECK(b.designUtilisation > 0.3 && b.designUtilisation <= 1.0);
     }
     // 432 Park Avenue (2015): 28.5 m square, 85 storeys, 426 m. (Its own core is about 9 m square inside a perimeter tube;
     // the archetype's is half the floor's width, with outriggers about every 17 storeys.)
@@ -248,7 +248,7 @@ TEST(midtown_footprints_get_sensible_grids_and_members) {
         CHECK(b.outriggerLevels.size() == 5);
         CHECK(largest(b, Part::Column, true, true) >= 1.0 && largest(b, Part::Column, true, true) <= 3.0);
         CHECK(largest(b, Part::CoreWall, false, true) >= 0.5 && largest(b, Part::CoreWall, false, true) <= 2.0);
-        CHECK(b.designUtilisation <= 1.0);
+        CHECK(b.designUtilisation > 0.3 && b.designUtilisation <= 1.0);
     }
     // A walk-up on a 25 by 100 ft lot (80 ft deep), five storeys, 1890, party walls both sides: 16 strips, joists across.
     {
@@ -270,6 +270,6 @@ TEST(midtown_footprints_get_sensible_grids_and_members) {
         CHECK(b.choice.archetype == Archetype::SteelPortal);
         CHECK(b.gridX.size() == 13 && b.gridY.size() == 3);
         CHECK(largest(b, Part::Rafter, true) >= 0.3 && largest(b, Part::Rafter, true) <= 1.2);
-        CHECK(b.designUtilisation <= 1.0);
+        CHECK(b.designUtilisation > 0.3 && b.designUtilisation <= 1.0);
     }
 }

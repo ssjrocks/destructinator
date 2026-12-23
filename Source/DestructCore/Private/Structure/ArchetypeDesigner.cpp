@@ -398,14 +398,23 @@ void setLoads(Ctx& c, double gD, double gL, int dir, double gW) {
         }
 }
 
-double phiOf(const Ctx& c, std::size_t i, FailureMode mode) {
+double phiOf(const Ctx& c, std::size_t i, const MemberResult& mr) {
+    const FailureMode mode = mr.governing;
     const Member& mem = c.m.members[i];
     switch (c.m.materials[mem.material].kind) {
         case MaterialKind::Steel: return mode == FailureMode::Shear ? c.code.steelShear : c.code.steel;
         case MaterialKind::ReinforcedConcrete:
             if (mode == FailureMode::Compression || mode == FailureMode::Buckling) return c.code.concAxial;
             if (mode == FailureMode::Shear) return c.code.concShear;
-            return mem.role == MemberRole::Column || mem.role == MemberRole::Wall ? c.code.concBend : c.code.concFlex;
+            if (mem.role != MemberRole::Column && mem.role != MemberRole::Wall) return c.code.concFlex;
+            {
+                // A column or wall bent under little thrust is tension-controlled: phi rises from the compression value
+                // to the flexural one as the load falls from 0.1 f'c Ag to none (ACI 318-95 9.3.2.2; 318-19 Table
+                // 21.2.2 does the same by the bars' strain).
+                const double P = mr.maxTension > 0 ? 0.0 : mr.maxCompression;
+                const double P0 = 0.1 * c.m.materials[mem.material].fc * c.m.sections[mem.section].A;
+                return c.code.concFlex - (c.code.concFlex - c.code.concBend) * std::clamp(P / P0, 0.0, 1.0);
+            }
         default: return 1.0;  // masonry and timber: their code's own rules hold the margin
     }
 }
@@ -472,7 +481,7 @@ bool design(Ctx& c) {
             }
             for (std::size_t i = 0; i < r.members.size(); ++i) {
                 const MemberResult& mr = r.members[i];
-                const double x = mr.active ? mr.utilisation / phiOf(c, i, mr.governing) : 0.0;
+                const double x = mr.active ? mr.utilisation / phiOf(c, i, mr) : 0.0;
                 if (x <= ratio[i]) continue;
                 ratio[i] = x, mode[i] = mr.governing;
             }
@@ -481,7 +490,7 @@ bool design(Ctx& c) {
         describeWorst(c, ratio, mode);
         if (pass > c.opt.designPasses) break;
         if (std::getenv("DC_ARCHETYPE_DEBUG")) std::fprintf(stderr, "    pass %d: %.2f %s\n", pass, c.out.designUtilisation, c.out.governing.c_str());
-        if (std::getenv("DC_ARCHETYPE_DEBUG2") && pass == 1) {
+        if (std::getenv("DC_ARCHETYPE_DEBUG2") && pass == std::atoi(std::getenv("DC_ARCHETYPE_DEBUG2"))) {
             // Which case: re-run them to find the one that gives the worst member its ratio, and print its forces.
             std::size_t w = 0;
             for (std::size_t i = 1; i < ratio.size(); ++i)
@@ -511,8 +520,9 @@ bool design(Ctx& c) {
                     worst = std::max(worst, ratio[i]);
             if (worst <= 1.0 || g.step + 1 >= g.steps) continue;
             // A member whose demand grows with its size is forced (by its neighbours' shortening), not loaded: more
-            // of it doesn't help.
-            if (g.bumps >= 3 && worst > 0.97 * g.lastWorst) continue;
+            // of it doesn't help. (Within 3 % it still gets the next step: a member only partly forced, as an outrigger's
+            // chord is, closes the gap that way.)
+            if (g.bumps >= 3 && worst > 0.97 * g.lastWorst && worst > 1.03) continue;
             // As if strength went with the metric, at most half as much again in one pass: a member near its tension
             // strength shows a ratio far beyond what it needs.
             const double target = g.metric(g.step) * std::min(worst, 1.5) * 1.04;
@@ -526,7 +536,16 @@ bool design(Ctx& c) {
         }
         if (!changed) break;
     }
-    if (std::getenv("DC_ARCHETYPE_DEBUG")) dumpWorst(c, ratio, mode);
+    if (std::getenv("DC_ARCHETYPE_DEBUG")) {
+        dumpWorst(c, ratio, mode);
+        std::size_t w = 0;
+        for (std::size_t i = 1; i < ratio.size(); ++i)
+            if (ratio[i] > ratio[w]) w = i;
+        for (const Group& g : c.groups)
+            if (std::find(g.members.begin(), g.members.end(), static_cast<std::uint32_t>(w)) != g.members.end())
+                std::fprintf(stderr, "      group kind %d step %d/%d bumps %d lastWorst %.3f metric %.4g\n", g.kind, g.step, g.steps, g.bumps,
+                             g.lastWorst, g.metric(g.step));
+    }
     return true;
 }
 
@@ -659,6 +678,7 @@ struct FrameSpec {
     double coreShare = 0.15;      // of the floor area
     bool perimeterColumns = false;  // no columns in the ring of grid points round the core: floors span core to edge
     bool balancedColumns = false;   // concrete columns at the core's stress (equal shortening under the outriggers)
+    bool simpleBeams = false;       // steel floor beams on shear tabs, pinned at both ends: gravity framing only
     std::vector<int> outriggers;    // levels whose storey below holds outrigger and belt trusses
 };
 
@@ -991,7 +1011,10 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
                                        : ((i0 == ci0 || i0 == ci1) && (j1 <= cj0 || j0 >= cj1)) || out.bay(i0 - 1, j0) != out.bay(i0, j0));
             Ladder& L = chord ? c.ladder(9, span, [&] { return steelChordLadder(fs.steel, span); })
                               : c.ladder(3, span, [&] { return steelBeamLadder(fs.steel, span); });
-            const double wu = c.code.gD * deadLine + c.code.gL * liveLine, Mu = wu * span * span / 10.0 / c.code.steel;
+            // Chords are pinned at both ends, as an outrigger's truss is at its mega-columns (a fixed chord bends the column with
+            // every turn of the core): a simple span for their floor. So are gravity beams.
+            const bool simple = chord || fs.simpleBeams;
+            const double wu = c.code.gD * deadLine + c.code.gL * liveLine, Mu = wu * span * span / (simple ? 8.0 : 10.0) / c.code.steel;
             double need = Mu;
             if (chord)
                 for (std::size_t k = 0; k < L.sections.size(); ++k)
@@ -1002,7 +1025,9 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
             const std::uint32_t id = c.laddered(L, need, a, b, floorMat, MemberRole::Beam, Vec3::UnitZ(), Part::Beam, deadLine, liveLine);
             // Beams frame into a core on shear plates (pinned): otherwise they couple the core's turning to the columns, and
             // take its share of the wind.
-            m.members[id].pinned = (onCore(i0, j0) ? 1 : 0) | (onCore(i1, j1) ? 2 : 0);
+            // (Pinned only where they sit on a column or the core: a node hung between beams alone would be free to turn.)
+            auto seat = [&](int i, int j) { return onCore(i, j) || (simple && hasColumn(i, j)); };
+            m.members[id].pinned = (seat(i0, j0) ? 1 : 0) | (seat(i1, j1) ? 2 : 0);
             return;
         }
         // Each strip takes one side of the critical perimeter round a column, (c + d) long; bars to start with for the
@@ -1666,6 +1691,8 @@ ArchetypeBuilding designArchetype(const map::BuildingRecord& record, const Arche
                     fs.coreShare = 0.25;
                     fs.perimeterColumns = true;
                     fs.balancedColumns = true;
+                    // The wind goes to the core, the outriggers and the belts; the floors only hang on the columns.
+                    fs.simpleBeams = true;
                     fs.concrete = makeConcrete(70e6, 420e6);
                     fs.wallConcrete = makeConcrete(70e6, 420e6);
                     fs.maxColumn = 3.0;
