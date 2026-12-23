@@ -59,6 +59,8 @@ public:
     FString UpdateNotice() const;  // empty when there is nothing newer (or the check hasn't answered)
 
 protected:
+    // Loads a city map (ADestructCity) when the level URL or the command line says DcMap=<id>, before the player spawns.
+    virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     virtual void Tick(float DeltaSeconds) override;

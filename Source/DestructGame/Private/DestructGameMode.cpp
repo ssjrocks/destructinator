@@ -5,6 +5,7 @@
 
 #include "DestructBoat.h"
 #include "DestructBuilding.h"
+#include "DestructCity.h"
 #include "DestructCrane.h"
 #include "DestructVehicle.h"
 #include "SoftBody/VehicleDesigns.h"
@@ -40,6 +41,11 @@ ADestructGameMode::ADestructGameMode() {
     DefaultPawnClass = ADestructCharacter::StaticClass();
     HUDClass = ADestructHUD::StaticClass();
     PrimaryActorTick.bCanEverTick = true;
+}
+
+void ADestructGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) {
+    Super::InitGame(MapName, Options, ErrorMessage);
+    ADestructCity::SpawnFromOptions(GetWorld(), Options);
 }
 
 void ADestructGameMode::BeginPlay() {
@@ -487,6 +493,9 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         if (!ADestructBoat::RunCommand(GetWorld(), A)) return false;
     } else if (Cmd.StartsWith(TEXT("fuel")) || Cmd == TEXT("lpgtank") || Cmd == TEXT("aimtank")) {
         return RunFuel(A, Player);
+    } else if (Cmd == TEXT("city")) {
+        const ADestructCity* City = ADestructCity::Get(GetWorld());
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), City ? *City->Describe(Player) : TEXT("city none"));
     } else if (Cmd == TEXT("quit")) {
         if (PC) PC->ConsoleCommand(TEXT("quit"));
     } else {

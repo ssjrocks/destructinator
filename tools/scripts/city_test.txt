@@ -1,0 +1,12 @@
+# Headless check of the Bryant Park map (tools/test_game.sh): it loads, the player stands on the sidewalk of 42nd
+# Street at the map's start, and walks west along it (bearing 299 degrees, the street grid's west).
+wait 3
+city
+walk -0.875 -0.485 1
+city
+walk -0.875 -0.485 1
+city
+walk -0.875 -0.485 1
+wait 1
+city
+quit
