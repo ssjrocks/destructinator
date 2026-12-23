@@ -22,6 +22,7 @@ struct FrozenBox;
 }  // namespace dc::physics
 namespace dc::structure {
 class DynamicFrame;
+struct DynamicSettings;
 struct DynamicEvent;
 struct Tower;
 struct Walkup;
@@ -152,8 +153,13 @@ public:
     // once, which takes from milliseconds (a walk-up) to tens of seconds (a supertall). Returns false, with the
     // reason logged, if the building couldn't be designed.
     bool SetBuildingRecord(const dc::map::BuildingRecord& Record);
-    // The same with a design made elsewhere (the city designs on worker threads, docs/maps.md).
-    bool SetArchetypeDesign(TSharedPtr<dc::structure::ArchetypeBuilding> Design);
+    // The same with a design made elsewhere (the city designs on worker threads, docs/maps.md), and optionally its
+    // frame already set up by PrepareFrame, which BeginPlay then takes as it is.
+    bool SetArchetypeDesign(TSharedPtr<dc::structure::ArchetypeBuilding> Design,
+                            TSharedPtr<dc::structure::DynamicFrame> Prepared = nullptr);
+    // The frame BeginPlay makes of a design (its static equilibrium, then 0.2 s settled), on any thread: the slow part
+    // of spawning one (a brick building's stiff walls take the 0.2 s in small steps, 80-130 ms).
+    static TSharedPtr<dc::structure::DynamicFrame> PrepareFrame(const dc::structure::ArchetypeBuilding& Design);
     // Where the design stands: its grid's corner in map metres as DcConvert's ToUE takes them (x east, y north, the
     // record's groundZ), turned by the grid's yaw. Identity without a record.
     FTransform ArchetypeTransform() const;
@@ -241,6 +247,9 @@ private:
     TSharedPtr<dc::structure::Block> BlockDesign;
     TSharedPtr<dc::structure::ArchetypeBuilding> ArchetypeDesign;  // from a map record: kept through Design()
     TSharedPtr<dc::structure::DynamicFrame> Frame;
+    TSharedPtr<dc::structure::DynamicFrame> PreparedFrame;  // SetArchetypeDesign's, until BeginPlay
+    static dc::structure::DynamicSettings FrameSettings();
+    static void Settle(dc::structure::DynamicFrame& F);
     FVector Centre = FVector::ZeroVector;  // core coordinates of the building's centre, m
 
     TArray<int32> MemberFirst;     // first instance of each member

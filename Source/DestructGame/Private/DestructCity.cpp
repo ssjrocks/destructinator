@@ -260,10 +260,16 @@ struct FCityMeshes {
 // entry, or one with State Massing that keeps a design made earlier and the debris solid of their massing.
 struct FCityLive {
     enum class EState : uint8 { Massing, Queued, Designing, Ready, Live };
+    // What a design thread makes: the structure, and its frame set up as BeginPlay would (used once).
+    struct FMade {
+        TSharedPtr<dc::structure::ArchetypeBuilding> Design;
+        TSharedPtr<dc::structure::DynamicFrame> Frame;
+    };
     struct FEntry {
         EState State = EState::Massing;
-        TFuture<TSharedPtr<dc::structure::ArchetypeBuilding>> Future;
+        TFuture<FMade> Future;
         TSharedPtr<dc::structure::ArchetypeBuilding> Design;  // kept once made, for the next time it goes live
+        TSharedPtr<dc::structure::DynamicFrame> Frame;        // ready for the next time it goes live
         bool bFailed = false;   // the designer made nothing of it: it stays massing
         bool bHeld = false;     // a script asked for it: it stays live
         bool bUrgent = false;   // a collapsing building's debris may reach it: past the live limit
@@ -1206,12 +1212,13 @@ void ADestructCity::UpdateLive(double Now) {
     for (auto& KV : L.Entries) {
         FCityLive::FEntry& E = KV.Value;
         if (E.State != EState::Designing || !E.Future.IsReady()) continue;
-        E.Design = E.Future.Get();
+        E.Design = E.Future.Get().Design;
+        E.Frame = E.Future.Get().Frame;
         E.Future = {};
         --L.InFlight;
         E.DesignSeconds = FPlatformTime::Seconds() - E.QueuedAt;
         const BuildingRecord& R = Map->buildings[KV.Key];
-        if (!E.Design || E.Design->model.members.empty() || E.Design->designUtilisation <= 0) {
+        if (!E.Design || !E.Frame || E.Design->model.members.empty() || E.Design->designUtilisation <= 0) {
             UE_LOG(LogDestructCity, Warning, TEXT("city: building %d (record %u) has no archetype structure, it stays massing: %s"),
                    KV.Key, R.id, E.Design ? UTF8_TO_TCHAR(E.Design->summary.c_str()) : TEXT("no design"));
             E.Design.Reset();
@@ -1320,7 +1327,7 @@ void ADestructCity::UpdateLive(double Now) {
         FCityLive::FEntry& E = KV.Value;
         const bool bWanted = E.bHeld || Now - E.LastWanted < 0.01;
         if (E.State == EState::Massing && bWanted && !E.bFailed) {
-            E.State = E.Design ? EState::Ready : EState::Queued;
+            E.State = E.Design && E.Frame ? EState::Ready : EState::Queued;
             E.QueuedAt = FPlatformTime::Seconds();
         } else if (E.State == EState::Queued && !bWanted && Now - E.LastWanted > 2.0) {
             E.State = EState::Massing;
@@ -1355,8 +1362,13 @@ void ADestructCity::UpdateLive(double Now) {
         if (Busy >= MaxLive && !E.bHeld && !(E.bUrgent && Busy < 2 * MaxLive)) break;
         BuildingRecord R = Map->buildings[Best];
         R.groundZ -= OriginZ;  // the designer's origin is where ToUE puts it: world z = 0 at OriginZ
-        E.Future = Async(EAsyncExecution::Thread, [R]() -> TSharedPtr<ArchetypeBuilding> {
-            return MakeShared<ArchetypeBuilding>(dc::structure::designArchetype(R));
+        // The design (unless one was made before) and its frame set up, both off the game thread: the frame's static
+        // solve and first 0.2 s are most of what spawning a building costs.
+        E.Future = Async(EAsyncExecution::Thread, [R, Made = E.Design]() -> FCityLive::FMade {
+            FCityLive::FMade Out;
+            Out.Design = Made ? Made : MakeShared<ArchetypeBuilding>(dc::structure::designArchetype(R));
+            Out.Frame = ADestructBuilding::PrepareFrame(*Out.Design);
+            return Out;
         });
         E.State = EState::Designing;
         E.QueuedAt = FPlatformTime::Seconds();
@@ -1370,13 +1382,14 @@ void ADestructCity::GoLive(int32 I) {
     const double T0 = FPlatformTime::Seconds();
     ADestructBuilding* B = GetWorld()->SpawnActorDeferred<ADestructBuilding>(
         ADestructBuilding::StaticClass(), FTransform::Identity, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
-    if (!B || !B->SetArchetypeDesign(E.Design)) {
+    if (!B || !B->SetArchetypeDesign(E.Design, E.Frame)) {
         if (B) B->Destroy();
         E.bFailed = true;
         E.State = EState::Massing;
         return;
     }
     B->FinishSpawning(B->ArchetypeTransform());
+    E.Frame.Reset();  // the building's own now
     E.Actor = B;
     E.State = EState::Live;
     FVector Centre;

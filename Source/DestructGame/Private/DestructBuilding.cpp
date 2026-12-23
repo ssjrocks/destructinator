@@ -157,13 +157,39 @@ void ADestructBuilding::OnConstruction(const FTransform& Transform) {
 void ADestructBuilding::BeginPlay() {
     Super::BeginPlay();
     Design();
+    if (PreparedFrame) {
+        Frame = PreparedFrame;  // set up on the city's design thread (PrepareFrame)
+        PreparedFrame.Reset();
+    } else {
+        Settle(*Frame);
+    }
+    CreateInstances();
+}
+
+void ADestructBuilding::Settle(DynamicFrame& F) {
     // Start from the static equilibrium under its own weight and floor loads, then let the small
     // difference between the static and dynamic load models settle.
-    const SolveResult Static = solveStatic(Frame->model());
-    if (Static.ok) Frame->startFromStatic(Static);
-    Frame->advance(0.2);
-    Frame->takeEvents();
-    CreateInstances();
+    const SolveResult Static = solveStatic(F.model());
+    if (Static.ok) F.startFromStatic(Static);
+    F.advance(0.2);
+    F.takeEvents();
+}
+
+DynamicSettings ADestructBuilding::FrameSettings() {
+    DynamicSettings Settings;
+    Settings.groundZ = 0.0;
+    Settings.detachLoosePieces = true;  // loose members go on as Jolt debris
+    if (const char* V = std::getenv("DC_ADDED_MASS_TIME")) Settings.addedMassTime = std::atof(V);  // diagnostics
+    if (const char* V = std::getenv("DC_MASS_SCALING")) Settings.massScaling = std::atof(V);
+    if (const char* V = std::getenv("DC_MASS_SCALING_BUDGET")) Settings.massScalingBudget = std::atof(V);
+    return Settings;
+}
+
+TSharedPtr<DynamicFrame> ADestructBuilding::PrepareFrame(const dc::structure::ArchetypeBuilding& Design) {
+    if (Design.model.members.empty()) return nullptr;
+    TSharedPtr<DynamicFrame> F = MakeShared<DynamicFrame>(Design.model, FrameSettings());
+    Settle(*F);
+    return F;
 }
 
 bool ADestructBuilding::SetBuildingRecord(const dc::map::BuildingRecord& Record) {
@@ -176,9 +202,11 @@ bool ADestructBuilding::SetBuildingRecord(const dc::map::BuildingRecord& Record)
     return true;
 }
 
-bool ADestructBuilding::SetArchetypeDesign(TSharedPtr<dc::structure::ArchetypeBuilding> Design) {
+bool ADestructBuilding::SetArchetypeDesign(TSharedPtr<dc::structure::ArchetypeBuilding> Design,
+                                           TSharedPtr<DynamicFrame> Prepared) {
     if (!Design || Design->model.members.empty() || Design->designUtilisation <= 0) return false;
     ArchetypeDesign = Design;
+    PreparedFrame = Prepared;
     return true;
 }
 
@@ -285,13 +313,8 @@ void ADestructBuilding::Design() {
         Centre = FVector(BaysX * Span * 0.5, BaysY * Span * 0.5, 0.0);
         Designed = &Tower->model;
     }
-    DynamicSettings Settings;
-    Settings.groundZ = 0.0;
-    Settings.detachLoosePieces = true;  // loose members go on as Jolt debris
-    if (const char* V = std::getenv("DC_ADDED_MASS_TIME")) Settings.addedMassTime = std::atof(V);  // diagnostics
-    if (const char* V = std::getenv("DC_MASS_SCALING")) Settings.massScaling = std::atof(V);
-    if (const char* V = std::getenv("DC_MASS_SCALING_BUDGET")) Settings.massScalingBudget = std::atof(V);
-    Frame = MakeShared<DynamicFrame>(*Designed, Settings);
+    // A frame set up on another thread takes this one's place in BeginPlay.
+    if (!PreparedFrame) Frame = MakeShared<DynamicFrame>(*Designed, FrameSettings());
 }
 
 FVector ADestructBuilding::NodeLocal(uint32 Node) const {

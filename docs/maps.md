@@ -193,19 +193,18 @@ falls, that its neighbours stand and that its pile comes to rest on the street. 
 Midtown's frame time with buildings live round the player.
 
 Measured on Bryant Park (headless, from the map's start on 42nd Street): 8 buildings go live round the player, each
-designed in 0.03-0.83 s (a 4-storey brick building 0.03 s, the 23-storey hotel 0.83 s, a 33-storey flat slab of 2018
-8.7 s) and spawned in 9-150 ms (390 ms for the 33-storey one, 4455 members); rebuilding a tile's massing and the
-debris solids takes 1-6 ms. Cut through its two lowest storeys, the 6-storey building's frame comes down 13 m, its 8
+designed in 0.03-0.9 s (a 4-storey brick building 0.13 s, the 23-storey hotel 0.9 s, a 33-storey flat slab of 2018
+8.7 s). The design thread also sets up the building's frame as `ADestructBuilding::BeginPlay` would
+(`PrepareFrame`: its static equilibrium, then 0.2 s settled), which was most of the spawn: before, spawning took
+6-40 ms for steel frames (half the static solve, half the 0.2 s) and 90-140 ms for brick buildings (80-130 ms of it
+the 0.2 s, whose stiff walls take small steps); now 1-11 ms. Rebuilding a tile's massing and the debris solids
+takes 1-6 ms more. Cut through its two lowest storeys, the 6-storey building's frame comes down 13 m, its 8
 neighbours stand untouched, and 140 of its 152 t of debris lies within 40 m of it. A live building at rest costs no
 simulation time (0.00 ms a frame for all 8).
 
 Not yet: the structure is the archetype's, a rectangular grid fitted to the footprint's main axis, so a building with
 setbacks or an odd footprint changes shape when it goes live, and live buildings look like the test block's frames
-until the era facades of the building look (PR #9) are on them. The spawn itself runs on the game thread and is a hitch of 10-40 ms for
-steel frames of up to 23 storeys, 90-150 ms for brick buildings and 390 ms for the 33-storey flat slab. Measured:
-`ADestructBuilding::BeginPlay`'s static solve is 40-50 % of a steel frame's spawn (15 of 37 ms for the hotel) and 4-5
-ms of a brick building's; the rest of a brick building's is probably its first 0.2 s of dynamics, which stiff walls
-take in small steps (not measured). Both could run on the design's worker. Designs are made on demand; storing them with the map
+until the era facades of the building look (PR #9) are on them. Designs are made on demand; storing them with the map
 (which needs a way to save archetype models) would make big towers ready at once.
 
 ## Licence
