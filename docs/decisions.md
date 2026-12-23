@@ -111,7 +111,6 @@ Briggs and van Ulden for clouds.
   load floors and be thrown by blasts, so props needed no physics of their own.
 
 ## 2026-12-23: the building kit draws, the boxes stay the solids
-
 Buildings were engine cubes in one material. They are now drawn with a kit of Nanite meshes made in code and one
 procedural material (docs/kit.md), with each era's facade hung on the frame.
 
