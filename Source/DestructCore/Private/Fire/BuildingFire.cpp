@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 
 namespace dc::fire {
 
@@ -285,7 +286,9 @@ BuildingFire::BuildingFire(const Model& model, const BuildingFireSpec& spec)
         panels_[p].above = compartmentAt({panels_[p].x, panels_[p].y, z});
     }
 
-    // Members: what they are, and which compartment each face looks into.
+    // Members: what they are, and which compartment each face looks into. Protection is sized once per section and
+    // rating (each sizing heats the section through its whole rating).
+    std::map<std::pair<double, double>, double> sized;
     members_.resize(model.members.size());
     for (std::size_t i = 0; i < model.members.size(); ++i) {
         const auto& mem = model.members[i];
@@ -332,8 +335,12 @@ BuildingFire::BuildingFire(const Model& model, const BuildingFireSpec& spec)
             h.coated.sectionFactor = steelProtectedFactor(sec, threeSided, false);
             h.coated.lambdaP = kSprayLambda, h.coated.rhoP = kSprayRho, h.coated.cP = kSprayC;
             const double rating = vertical ? spec_.columnRating : spec_.beamRating;
-            h.coated.dp = std::max(0.0, protectionThickness(h.coated.sectionFactor, kSprayLambda, kSprayRho, kSprayC,
-                                                            rating, kCriticalC));
+            const auto key = std::make_pair(h.coated.sectionFactor, rating);
+            auto it = sized.find(key);
+            if (it == sized.end())
+                it = sized.emplace(key, std::max(0.0, protectionThickness(h.coated.sectionFactor, kSprayLambda, kSprayRho,
+                                                                          kSprayC, rating, kCriticalC))).first;
+            h.coated.dp = it->second;
         }
         if (h.kind == Heat::Concrete && sec.Nc > 0)
             h.share = std::clamp(0.85 * mat.fc * sec.A / sec.Nc, 0.2, 1.0);
