@@ -60,7 +60,10 @@ u32 n followed by n pairs of f32 x, y. `polygon` is u16 ring count followed by i
 
 ### Building record
 
-These are the fields the archetype designer takes.
+These are the fields the archetype designer takes, as `dc::map::BuildingRecord`
+(`Source/DestructCore/Public/Map/BuildingRecord.h`, agreed with the archetypes stream). Values are what the sources
+say: 0 or empty means no source had it, and nothing is derived from the other fields (the designer fills gaps, and
+the massing drawn until then uses the same rule).
 
 | Field | Type | |
 |---|---|---|
@@ -69,10 +72,11 @@ These are the fields the archetype designer takes.
 | bin | u32 | NYC Building Identification Number (0 if none) |
 | bbl | u64 | NYC borough-block-lot (0 if none) |
 | ground elevation | f32 | m above NAVD88: the lowest terrain under the footprint |
-| roof height | f32 | m above the ground elevation (NYC footprints' roof height; else OSM `height`; else floors x 3.5 m) |
-| height source | u8 | 0 NYC footprints, 1 OSM `height`, 2 from floors, 3 a default |
-| floors | u16 | storeys above ground (MapPLUTO `NumFloors`, else OSM `building:levels`; 0 unknown) |
-| year built | u16 | NYC footprints' construction year, else MapPLUTO `YearBuilt` (0 unknown) |
+| height | f32 | roof, m above the ground elevation (NYC footprints' roof height, else OSM `height`); 0 unknown |
+| height source | u8 | 0 unknown, 1 NYC footprints, 2 OSM `height` |
+| floors | u16 | storeys above ground (MapPLUTO `NumFloors`, else OSM `building:levels`); 0 unknown |
+| year built | u16 | NYC footprints' construction year, else MapPLUTO `YearBuilt`; 0 unknown |
 | building class | str | MapPLUTO `BldgClass`, e.g. `O4` (office tower) or `C7` (walk-up with stores) |
-| use | str | OSM `building` tag, e.g. `commercial`, `apartments` |
+| OSM building | str | OSM `building` tag, e.g. `office`, `apartments`, `yes` |
 | footprint | polygon | local metres: outer ring counter-clockwise, holes clockwise |
+| party walls | u8 per outer-ring edge | 1 where another building's footprint stands against edge i (outer[i] to outer[i+1]), else 0 |
