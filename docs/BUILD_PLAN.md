@@ -67,7 +67,14 @@ The core loop: walk up to a building, damage its structure, watch it respond.
   *`tools/map/build_map.py` (docs/maps.md, docs/decisions.md 2026-12-23), adding NYC's planimetric sidewalks,
   roadbed and curbs and the street tree census. Bryant Park: 397 buildings, 824 parts, 2451 props in 0.62 MB, built
   in under a second from cached downloads; the game loads it in 0.21 s and the player walks its sidewalks.*
-- [ ] Archetype structures for every building (DESIGN.md section 3.3), sized by load.
+- [x] Archetype structures for every building (DESIGN.md section 3.3), sized by load.
+  *2026-12-24 (docs/archetypes.md, docs/decisions.md): `ArchetypeDesigner` turns a map building record into one of six
+  systems by year, use and height (brick and joists, riveted steel, steel frame with a concrete core, supertall with
+  outriggers, concrete flat slab, steel portals), fitted to its footprint and designed by analysis to its era's code.
+  All six stand in `FrameSolver` and come to rest in `DynamicFrame`. Seagram, Lever House, 432 Park, a walk-up and a
+  warehouse get sensible grids and members (core/tests/ArchetypeTests.cpp). The game builds one from a record
+  (`ADestructBuilding::SetBuildingRecord`, tools/scripts/archetypes.txt). Not yet: setbacks, podiums and transfer
+  floors, foundations, and the speed to design a whole map at load time.*
 - [x] A building that falls over the way it is cut, as one piece (directed felling).
   *0.6.0: a 12-storey concrete cross-wall block of flats in the test block (docs/decisions.md, 2026-12-22). Cut
   away the front of its ground storey and the whole block leans over and comes down that way; a notch three
@@ -81,7 +88,12 @@ The core loop: walk up to a building, damage its structure, watch it respond.
   with collision. Midtown (Penn Station to Central Park South, 3574 buildings, 81 000 prop instances) loads in
   1.5 s and draws in 11-12 ms at street level on the RTX 5080. The buildings are massing only, without structure.*
 - [ ] Map streaming and simulation sleep at city scale; benchmark the whole map.
-- [ ] Map picker, credits screen.
+- [x] Map picker, credits screen. *2026-12-23: Slate menus built in code (docs/ui.md): a main menu over a slow orbit of
+  the map, the map picker (the test block, then whatever city maps the registry lists, docs/maps.md), credits from
+  THIRD_PARTY_NOTICES and the maps' own credits, a pause menu (Esc), settings that apply at once and persist
+  (graphics, display, mouse, tool power, the simulation ceilings of DESIGN.md section 11, the key list), the tool
+  wheel, a cleaner HUD and a spawn menu (props now, the rest greyed out until it exists). tools/test_game.sh checks
+  the flow and the settings by effect, headless; keys can't be rebound yet.*
 
 ## M3: Fire and fuel
 

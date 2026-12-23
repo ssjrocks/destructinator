@@ -1,11 +1,69 @@
-# Screens: the HUD with the inspect readout, and the "Report a problem" dialog.
+# Screenshots of every screen (docs/ui.md), rendered offscreen, started at the main menu as the game starts:
+#   tools/game.sh -DcMenu -DcScriptFile=$PWD/tools/scripts/ui.txt
+# Buttons are clicked through Slate ("ui click"), as a mouse clicks them. Screenshots go to Saved/Screenshots.
 waitshaders 600
+wait 4
+shot ui_main
+ui click Choose a map
+wait 1
+shot ui_maps
+ui click Back
+wait 0.5
+ui press Settings
+wait 1
+shot ui_settings_graphics
+ui click Display
+wait 0.5
+shot ui_settings_display
+ui press Controls
+wait 0.5
+shot ui_settings_controls
+ui press Keys
+wait 0.5
+shot ui_settings_keys
+ui press Tools
+wait 0.5
+shot ui_settings_tools
+ui press Simulation
+wait 0.5
+shot ui_settings_simulation
+ui press Back
+wait 0.5
+ui click Credits
+wait 1
+shot ui_credits
+ui press Back
+wait 0.5
+ui click Play
+# The HUD: the tool, the inspect readout on a column with its colour key, slow motion.
 cam -30 -30 6 -5 45
+aim 0 0 0 1
 inspect 1
-wait 2
-shot ui_inspect
-report 1
+slomo 0.25
+wait 3
+shot ui_hud_inspect
+inspect 0
+slomo 1
+ui wheel open
+ui wheel aim 3 -3
+wait 0.5
+shot ui_wheel
+ui wheel close
+cam -30 -30 6 -35 45
+ui key B
+wait 1
+shot ui_spawn
+ui click Concrete block
+wait 3
+shot ui_prop
+ui key Escape
+wait 1
+shot ui_pause
+ui press Report a problem
 wait 1
 shot ui_report
 report 0
+wait 0.5
+ui click Resume
+wait 1
 quit

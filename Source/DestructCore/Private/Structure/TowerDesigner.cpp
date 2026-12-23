@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "Structure/TowerDesigner.h"
 
+#include "Structure/MemberSizing.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,97 +15,8 @@ namespace dc::structure {
 
 namespace {
 
-constexpr double kPhi = 0.9;  // LRFD resistance factor for flexure, shear and compression
 constexpr double kPi = 3.14159265358979323846;
-
-// Smallest member of a proportioned I-section family that carries Mu and Vu.
-std::pair<double, double> sizeBeam(const Material& steel, double span, double wu, double& hOut,
-                                   double& bOut, double& twOut, double& tfOut) {
-    const double Mu = wu * span * span / 10.0;  // continuous beam over several spans
-    const double Vu = 0.6 * wu * span;
-    const double h = std::max(span / 18.0, 0.30);
-    const double b = 0.45 * h;
-    for (double k = 0.3; k < 4.0; k += 0.02) {
-        const double tf = k * h / 25.0, tw = k * h / 40.0;
-        const Section s = makeSteelI(steel, h, b, tw, tf);
-        if (kPhi * s.Mz >= Mu && kPhi * s.Vy >= Vu) {
-            hOut = h; bOut = b; twOut = tw; tfOut = tf;
-            return {Mu, Vu};
-        }
-    }
-    hOut = h; bOut = b; twOut = h / 10.0; tfOut = h / 6.0;
-    return {Mu, Vu};
-}
-
-// Smallest square box column (width from a size ladder, wall in 2 mm steps) carrying Pu.
-void sizeColumn(const Material& steel, double Pu, double length, double reserve, double& bOut,
-                double& tOut) {
-    for (double b = 0.30; b <= 1.60 + 1e-9; b += 0.05) {
-        for (double t = 0.010; t <= b / 4.0; t += 0.002) {
-            const Section s = makeSteelBox(steel, b, t);
-            const double Ncr = kPi * kPi * steel.E * s.Iy / (length * length);
-            const double NcEff = 1.0 / (1.0 / s.Nc + 1.0 / Ncr);
-            if (kPhi * NcEff * reserve >= Pu) {
-                bOut = b;
-                tOut = t;
-                return;
-            }
-        }
-    }
-    bOut = 1.6;
-    tOut = 0.4;
-}
-
-constexpr double kCover = 0.06;  // m, concrete face to the main bars' centres
-
-// Smallest square tied RC column (width on a 50 mm ladder, rebar 1-4 %) carrying Pu with the moment Mu (both
-// axes together): ACI 318-19 22.4.2.1, axial strength capped at 0.80 of the squash load, buckling with the
-// cracked stiffness, the moment within the interaction curve at Pu, phi 0.65.
-void sizeConcreteColumn(const Material& c, double Pu, double Mu, double length, double reserve, double& bOut,
-                        double& rhoOut) {
-    for (double b = 0.30; b <= 1.50 + 1e-9; b += 0.05) {
-        for (double rho : {0.01, 0.015, 0.02, 0.03, 0.04}) {
-            const Section s = makeConcreteRect(c, b, b, rho, kCover);
-            const double Ncr = kPi * kPi * c.E * s.Iy / (length * length);
-            const double NcEff = 1.0 / (1.0 / s.Nc + 1.0 / Ncr);
-            const double Mcap = momentCapacity(s.Mz, s.Mbz, s.Nbz, s.Nc, s.Nt, -Pu);
-            if (0.65 * 0.80 * NcEff * reserve >= Pu && 0.65 * Mcap >= Mu) {
-                bOut = b;
-                rhoOut = rho;
-                return;
-            }
-        }
-    }
-    bOut = 1.5;
-    rhoOut = 0.04;
-}
-
-// RC beam: depth from span / 16 (at least 450 mm, ACI 318-19 Table 9.3.1.1 asks span / 21 for deflection),
-// width half the depth (at least 300 mm), the least rebar that carries Mu at phi 0.9 and stirrups for Vu at
-// phi 0.75; deeper and wider until it does. wu is the factored floor load; the beam's own weight below the
-// slab (the slab's share is in the floor load) is added.
-void sizeConcreteBeam(const Material& c, double span, double wu, double slab, double& hOut, double& bOut,
-                      double& rhoOut) {
-    const double h0 = std::max(0.45, std::ceil(span / 16.0 / 0.05 - 1e-9) * 0.05);
-    for (double h = h0; h <= 1.5 + 1e-9; h += 0.05) {
-        for (double b = std::max(0.30, 0.5 * h); b <= h + 1e-9; b += 0.05) {
-            const double w = wu + 1.2 * b * std::max(0.0, h - slab) * c.density * 9.81;
-            const double Mu = w * span * span / 10.0, Vu = 0.6 * w * span;
-            for (double rho = 0.01; rho <= 0.04 + 1e-9; rho += 0.0025) {
-                const Section s = makeConcreteRect(c, b, h, rho, kCover, 0.35);
-                if (0.9 * s.Mz >= Mu && 0.75 * s.Vy >= Vu) {
-                    hOut = h;
-                    bOut = b;
-                    rhoOut = rho;
-                    return;
-                }
-            }
-        }
-    }
-    hOut = 1.5;
-    bOut = 1.5;
-    rhoOut = 0.04;
-}
+constexpr double kCover = kConcreteCover;  // m, concrete face to the main bars' centres
 
 }  // namespace
 
@@ -432,14 +345,14 @@ Tower designSteelTower(const TowerSpec& spec) {
     f.beamMaterial = m.addMaterial(connected);
     f.column = [&, boxes](double Pu, double) {  // moments are left to the column reserve
         double b = 0, wall = 0;
-        sizeColumn(steel, Pu, spec.storeyHeight, spec.columnReserve, b, wall);
+        sizeSteelColumn(steel, Pu, spec.storeyHeight, spec.columnReserve, b, wall);
         auto [it, fresh] = boxes->try_emplace(key(b, wall), 0u);
         if (fresh) it->second = m.addSection(makeSteelBox(built, b, wall));
         return it->second;
     };
     f.beam = [&, beams](double wu, double& depth) {
         double h = 0, bf = 0, tw = 0, tf = 0;
-        sizeBeam(steel, spec.span, wu * spec.beamFactor, h, bf, tw, tf);
+        sizeSteelBeam(steel, spec.span, wu * spec.beamFactor, h, bf, tw, tf);
         depth = h;
         auto [it, fresh] = beams->try_emplace(key(h * 100 + bf, tw * 100 + tf), 0u);
         if (fresh) it->second = m.addSection(makeSteelI(built, h, bf, tw, tf));
@@ -455,7 +368,7 @@ Tower designSteelTower(const TowerSpec& spec) {
     auto braceSecs = std::make_shared<std::map<std::pair<long, long>, std::uint32_t>>();
     f.brace = [&, braceSecs](double length) {  // a square hollow section that carries braceForce over its length
         double b = 0, wall = 0;
-        sizeColumn(steel, spec.braceForce, length, 1.0, b, wall);
+        sizeSteelColumn(steel, spec.braceForce, length, 1.0, b, wall);
         auto [it, fresh] = braceSecs->try_emplace(key(b, wall), 0u);
         if (fresh) it->second = m.addSection(makeSteelBox(built, b, wall));
         return it->second;

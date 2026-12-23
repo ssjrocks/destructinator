@@ -2,6 +2,35 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-24: every building gets the structure of its era and use, designed by analysis
+
+DESIGN.md section 3.3 asks for a structure under every map building, sized by load. `ArchetypeDesigner` makes one
+from the map's building record (docs/archetypes.md).
+
+- **Six systems, chosen from year, use and height.** Brick walls and timber joists, a riveted steel frame, a steel
+  frame with a concrete core, a supertall (core, mega-columns, outriggers), a concrete flat slab, steel portal frames.
+  MapPLUTO's class gives the use, else OSM's `building=*`. A building with no year is taken as 1910 up to six
+  storeys and 1965 above. What a city of records needs is a plausible structure for each building, not its drawings.
+- **Fitted to the footprint, then designed by analysis.** A grid of whole bays goes on the footprint's smallest
+  rectangle, and members start from hand sizing. Then up to ten passes analyse every load case and raise what fails.
+  The codes are those of the building's year: AISC allowable stress before 1986, LRFD after, ACI 318-63, -71 or
+  current, the 1901 New York code for brick. Hand sizing alone left the tall ones failing under wind and
+  overturning: first-pass ratios of 3 to over 100, at core walls and outrigger columns. Analysis is what finds the outriggers' chords, the
+  mega-columns' shear and the walls' bars.
+- **Cores are walls as the block of flats' are, strips and bands**, with L-section corners. Each tier's thickness
+  and bars are designed apart: thickness for compression and shear, bars for bending and the overturning's tension.
+  Floor beams meet a core on pinned connections, as on shear tabs.
+- **Supertalls are gravity framing on a core.** The perimeter has mega-columns only, at the core's stress so they
+  shorten alike. Outriggers come about every 17 storeys, their chords and every floor beam pinned at both ends. Rigid
+  beams there, and chords fixed into the columns, made forced members that grew without end: their demand rose with
+  their stiffness.
+- **Lightly loaded concrete columns and walls get the flexural φ.** ACI's φ rises from 0.65 to 0.9 as the thrust
+  falls below 0.1 f'c Ag. Without it, 432 Park's perimeter columns under wind uplift stayed 2 % over at the bars'
+  limit.
+- **What it changes in the game.** City maps can build any record (`ADestructBuilding::SetBuildingRecord`). Design
+  takes from milliseconds to tens of seconds (432 Park), so maps should design when they are built, not at play
+  time. A core building still can't be felled as one piece (BUILD_PLAN M2, 0.6.0 note).
+
 ## 2026-12-23: city maps are our own files built from open data, loaded at run time
 
 Midtown (M2) and later any place a player picks (M8) need maps made from real data by a tool, not by hand.
@@ -80,6 +109,26 @@ Briggs and van Ulden for clouds.
 - **Burning spills don't feed clouds.** Vapour from the wet edge of a burning pool burns at the flame spreading
   over it (gasoline's flash point is far below the ground's temperature), rather than being released as a cloud
   that the fire then lights as a flash fire every second.
+
+## 2026-12-23: the UI is Slate in code; scripted runs start in play with default settings
+
+- **Slate, built in C++, no UMG assets.** The repository builds from code and CC0 art only (no hand-made binary
+  assets), and a UMG widget blueprint is a binary asset. Slate widgets in C++ need none, can be read and reviewed as
+  text, and are what the report dialog already used. docs/ui.md has the screens.
+- **The game starts at the main menu, over a slow orbit of the test block; scripted runs start in play.** Tests and
+  benchmarks start straight in the map, as they always have; `-DcMenu` starts a scripted run at the menu to test it.
+  Only "Back to the menu" opens a map at the menu: a city map opened from the picker (or by its loader) goes straight
+  to play, so the map registry needs no option for it.
+- **Only the pause menu pauses.** The main menu shows the map's buildings standing in the real simulation, and the
+  spawn menu doesn't stop debris falling: pausing them would hide what the game is.
+- **Scripted runs use the default settings and save nothing** (unless `-DcUserSettings`): a player's settings would
+  otherwise change tests and benchmarks (tool power alone changes every cut), and a test's changes would end up in
+  the player's file. The settings test loads and saves in a Saved folder of its own (`-saveddirsuffix`).
+- **The simulation ceilings are the knobs the game already has:** debris pieces kept, Jolt's threads, and building
+  motion per frame. Each changes how much is simulated, not how it is simulated, so a lower ceiling makes things
+  stop sooner or run slower, never behave less realistically.
+- **Spawned props are debris pieces** with real sizes and masses: the debris world already makes them fall, pile,
+  load floors and be thrown by blasts, so props needed no physics of their own.
 
 ## 2026-12-23: friction and resting faces on slabs; equal steps; rigid ground when asleep; debris rests where it touches
 
