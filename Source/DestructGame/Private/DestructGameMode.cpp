@@ -9,6 +9,12 @@
 #include "DestructVehicle.h"
 #include "SoftBody/VehicleDesigns.h"
 #include "DestructCharacter.h"
+#include "DestructCity.h"
+#include "DestructProps.h"
+#include "DestructUserSettings.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "DestructHUD.h"
 #include "DestructReportDialog.h"
 #include "DestructReports.h"
@@ -34,12 +40,21 @@ DEFINE_LOG_CATEGORY_STATIC(LogDestructScript, Log, All);
 
 namespace {
 TWeakObjectPtr<ADestructVehicle> LastCar;  // the car script commands drive when the player isn't in one
-}
+// Kept across a change of map (the game mode is made again for each).
+enum class EDcStart : uint8 { Unset, Menu, Play };
+EDcStart GDcNextStart = EDcStart::Unset;  // how the next map starts; the first by the command line
+int32 GDcScriptResumeAt = 0;              // the script's next command when the map changed under it
+bool GDcUpdateAsked = false;              // the update check runs once a game, not once a map
+FString GDcUpdateVersion, GDcUpdateUrl;
+const TCHAR* const kTestBlock = TEXT("/Game/Maps/TestBlock");
+const TCHAR* const kTestBlockId = TEXT("TestBlock");
+}  // namespace
 
 ADestructGameMode::ADestructGameMode() {
     DefaultPawnClass = ADestructCharacter::StaticClass();
     HUDClass = ADestructHUD::StaticClass();
     PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bTickEvenWhenPaused = true;  // a script goes on in the pause menu (to press Resume)
 }
 
 void ADestructGameMode::BeginPlay() {
@@ -65,10 +80,21 @@ void ADestructGameMode::BeginPlay() {
         }
     }
     if (Script.Num()) UE_LOG(LogDestructScript, Log, TEXT("DcScript: %d commands"), Script.Num());
+    if (GDcScriptResumeAt > 0 && Script.Num()) {
+        Next = FMath::Min(GDcScriptResumeAt, Script.Num());
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: carrying on from command %d on %s"), Next + 1,
+               *UWorld::RemovePIEPrefix(GetWorld()->GetMapName()));
+    }
+    GDcScriptResumeAt = 0;
     LastRealTime = FPlatformTime::Seconds();
+    // The settings' ceilings reach buildings spawned later too (a city map's, as it loads).
+    SpawnedHandle = GetWorld()->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateWeakLambda(this, [](AActor* A) {
+        if (ADestructBuilding* B = Cast<ADestructBuilding>(A)) B->MaxSimPerFrame = UDestructUserSettings::Get()->StructureBudget;
+    }));
     // Scripted (test) runs don't ask GitHub for updates.
-    if ((Script.Num() == 0 || FParse::Param(FCommandLine::Get(), TEXT("DcUpdateCheck"))) &&
+    if (!GDcUpdateAsked && (Script.Num() == 0 || FParse::Param(FCommandLine::Get(), TEXT("DcUpdateCheck"))) &&
         !FParse::Param(FCommandLine::Get(), TEXT("NoUpdateCheck"))) {
+        GDcUpdateAsked = true;
         UpdateCheck = MakeShared<FDestructUpdateCheck>();
         UpdateCheck->Start(Version());
     }
@@ -76,6 +102,14 @@ void ADestructGameMode::BeginPlay() {
 
 void ADestructGameMode::EndPlay(const EEndPlayReason::Type Reason) {
     CloseReportDialog();
+    if (GetWorld()) GetWorld()->RemoveOnActorSpawnedHandler(SpawnedHandle);
+    if (Reason == EEndPlayReason::LevelTransition && Script.Num()) GDcScriptResumeAt = Next;
+    if (UpdateCheck && !UpdateCheck->NewVersion.IsEmpty()) {
+        GDcUpdateVersion = UpdateCheck->NewVersion;
+        GDcUpdateUrl = UpdateCheck->PageUrl;
+    } else if (UpdateCheck) {
+        GDcUpdateAsked = false;  // no answer yet (or nothing newer): the next map may ask
+    }
     UpdateCheck.Reset();
     Super::EndPlay(Reason);
 }
@@ -83,12 +117,14 @@ void ADestructGameMode::EndPlay(const EEndPlayReason::Type Reason) {
 FString ADestructGameMode::Version() { return GetDefault<UGeneralProjectSettings>()->ProjectVersion; }
 
 FString ADestructGameMode::UpdateNotice() const {
-    if (!UpdateCheck || UpdateCheck->NewVersion.IsEmpty()) return FString();
-    return FString::Printf(TEXT("Destructinator %s is out: F9 opens its download page"), *UpdateCheck->NewVersion);
+    const FString New = UpdateCheck && !UpdateCheck->NewVersion.IsEmpty() ? UpdateCheck->NewVersion : GDcUpdateVersion;
+    if (New.IsEmpty()) return FString();
+    return FString::Printf(TEXT("Destructinator %s is out: F9 opens its download page"), *New);
 }
 
 void ADestructGameMode::OpenUpdatePage() {
-    if (UpdateCheck && !UpdateCheck->PageUrl.IsEmpty()) FPlatformProcess::LaunchURL(*UpdateCheck->PageUrl, nullptr, nullptr);
+    const FString Url = UpdateCheck && !UpdateCheck->PageUrl.IsEmpty() ? UpdateCheck->PageUrl : GDcUpdateUrl;
+    if (!Url.IsEmpty()) FPlatformProcess::LaunchURL(*Url, nullptr, nullptr);
 }
 
 TMap<FString, FString> ADestructGameMode::GameStateForReport() const {
@@ -126,7 +162,9 @@ void ADestructGameMode::CloseReportDialog() {
     if (UGameViewportClient* VP = GetWorld() ? GetWorld()->GetGameViewport() : nullptr)
         VP->RemoveViewportWidgetContent(ReportDialog.ToSharedRef());
     ReportDialog.Reset();
-    if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr) {
+    if (ADestructHUD* H = GetWorld() ? Hud() : nullptr) {
+        H->ApplyInputMode();  // back to the menu it was opened from, or to the game
+    } else if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr) {
         PC->SetInputMode(FInputModeGameOnly());
         PC->SetShowMouseCursor(false);
     }
@@ -141,6 +179,13 @@ TArray<ADestructBuilding*> ADestructGameMode::Buildings() const {
 
 void ADestructGameMode::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
+    if (!bStarted) {  // after every actor's BeginPlay
+        bStarted = true;
+        StartLevel();
+    }
+    if (bAttract) TickAttract(DeltaSeconds);
+    if (TActorIterator<ADestructDebris> It(GetWorld()); It)  // the debris world starts with the first building
+        It->MaxPieces = UDestructUserSettings::Get()->MaxDebrisPieces;
     const double Now = FPlatformTime::Seconds();
     if (bBench) {
         BenchFrameMs.Add(static_cast<float>((Now - LastRealTime) * 1e3));
@@ -159,6 +204,7 @@ void ADestructGameMode::Tick(float DeltaSeconds) {
 void ADestructGameMode::RunCommands() {
     const double Now = FPlatformTime::Seconds();
     while (Next < Script.Num()) {
+        if (bTravelling) return;  // the rest runs on the next map
         if (bBench && !bBenchAsync) return;
         if (Now < WaitUntil) {
             if (WaitFor == EWait::Time) return;
@@ -487,6 +533,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         if (!ADestructBoat::RunCommand(GetWorld(), A)) return false;
     } else if (Cmd.StartsWith(TEXT("fuel")) || Cmd == TEXT("lpgtank") || Cmd == TEXT("aimtank")) {
         return RunFuel(A, Player);
+    } else if (Cmd == TEXT("ui") && A.Num() >= 2) {
+        return RunUi(A);
     } else if (Cmd == TEXT("quit")) {
         if (PC) PC->ConsoleCommand(TEXT("quit"));
     } else {
@@ -560,4 +608,268 @@ void ADestructGameMode::FinishBench() {
            TEXT("DcBench %s: %d frames, frame ms p50 %.2f p99 %.2f max %.2f; structure ms p50 %.2f p99 %.2f max %.2f; %s"),
            *BenchName, BenchFrameMs.Num(), Pct(Sorted, 0.5), Pct(Sorted, 0.99), Sorted.Last(), Pct(SimSorted, 0.5),
            Pct(SimSorted, 0.99), SimSorted.Last(), *Path);
+}
+
+// ---- The menu flow (docs/ui.md)
+
+ADestructHUD* ADestructGameMode::Hud() const {
+    const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+    return PC ? Cast<ADestructHUD>(PC->GetHUD()) : nullptr;
+}
+
+TArray<FDestructMapEntry> ADestructGameMode::Maps() {
+    TArray<FDestructMapEntry> Out;
+    Out.Add({kTestBlockId, TEXT("Test block"),
+             TEXT("The proving ground: test buildings in steel, concrete and masonry on an open lot, made in code."), false});
+    for (const FDestructMapInfo& M : ADestructCity::ListMaps())
+        Out.Add({M.Id, M.Name,
+                 FString::Printf(TEXT("%s: %.2f km\u00B2, %d buildings, made from open map data."), *M.Area, M.AreaKm2,
+                                 M.Buildings),
+                 true});
+    return Out;
+}
+
+void ADestructGameMode::StartLevel() {
+    const bool bMenu = GDcNextStart == EDcStart::Unset ? Script.Num() == 0 || FParse::Param(FCommandLine::Get(), TEXT("DcMenu"))
+                                                       : GDcNextStart == EDcStart::Menu;
+    GDcNextStart = EDcStart::Play;  // any later change of map (a map card, a city map opening) goes straight to play
+    UDestructUserSettings::Get()->ApplyToGame(GetWorld());
+    ADestructHUD* H = Hud();
+    if (bMenu) {
+        StartAttract();
+        if (H) H->ShowScreen(EDestructScreen::Main);
+    } else if (H) {
+        H->ShowScreen(EDestructScreen::None);
+    }
+    UE_LOG(LogDestructScript, Log, TEXT("DcUI: %s starts %s"), *UWorld::RemovePIEPrefix(GetWorld()->GetMapName()),
+           bMenu ? TEXT("at the main menu") : TEXT("in play"));
+}
+
+void ADestructGameMode::StartAttract() {
+    APlayerController* PC = GetWorld()->GetFirstPlayerController();
+    if (!PC) return;
+    // A slow orbit round the buildings, from about their roofs.
+    FBox Box(ForceInit);
+    double Tallest = 0;
+    for (const ADestructBuilding* B : Buildings()) {
+        Box += B->GetActorLocation();
+        Tallest = FMath::Max(Tallest, B->Floors * 350.0);
+    }
+    if (!Box.IsValid) Box = FBox(FVector(-3000, -3000, 0), FVector(3000, 3000, 0));
+    AttractCentre = Box.GetCenter() + FVector(0, 0, Tallest * 0.35);
+    AttractRadius = FMath::Clamp(Box.GetExtent().Size2D() + 6000.0, 6000.0, 50000.0);
+    AttractHeight = FMath::Max(Tallest * 0.9, 2500.0);
+    AttractAngle = FMath::DegreesToRadians(-135.0);
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    ACameraActor* Cam = GetWorld()->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), FTransform::Identity, Params);
+    if (!Cam) return;
+    Cam->GetCameraComponent()->SetFieldOfView(60.f);
+    Cam->GetCameraComponent()->SetConstraintAspectRatio(false);
+    AttractCamera = Cam;
+    bAttract = true;
+    TickAttract(0.f);
+    PC->SetViewTarget(Cam);
+}
+
+void ADestructGameMode::TickAttract(float DeltaSeconds) {
+    ACameraActor* Cam = AttractCamera.Get();
+    if (!Cam) return;
+    AttractAngle += DeltaSeconds * 0.04;  // a turn in about two and a half minutes
+    const FVector At =
+        AttractCentre + FVector(FMath::Cos(AttractAngle) * AttractRadius, FMath::Sin(AttractAngle) * AttractRadius, AttractHeight);
+    Cam->SetActorLocationAndRotation(At, (AttractCentre - At).Rotation());
+}
+
+void ADestructGameMode::StartPlaying() {
+    bAttract = false;
+    if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+        if (APawn* P = PC->GetPawn()) PC->SetViewTarget(P);
+    if (ACameraActor* Cam = AttractCamera.Get()) Cam->Destroy();
+    AttractCamera.Reset();
+    if (ADestructHUD* H = Hud()) H->ShowScreen(EDestructScreen::None);
+    UE_LOG(LogDestructScript, Log, TEXT("DcUI: playing %s"), *UWorld::RemovePIEPrefix(GetWorld()->GetMapName()));
+}
+
+void ADestructGameMode::Play() {
+    if (ADestructCity::Get(GetWorld())) {  // a city behind the menu (the game started with -DcMap=): that one
+        StartPlaying();
+        return;
+    }
+    const FString Last = UDestructUserSettings::Get()->LastMap;
+    for (const FDestructMapEntry& M : Maps())
+        if (M.bCity && M.Id == Last) {
+            PlayMap(Last);
+            return;
+        }
+    StartPlaying();  // the map on screen
+}
+
+void ADestructGameMode::PlayMap(const FString& Id) {
+    UDestructUserSettings* S = UDestructUserSettings::Get();
+    if (S->LastMap != Id) {
+        S->LastMap = Id;
+        S->SaveSettings();
+    }
+    const ADestructCity* City = ADestructCity::Get(GetWorld());
+    const bool bHere = City ? City->Info.Id == Id : Id == kTestBlockId && UWorld::RemovePIEPrefix(GetWorld()->GetMapName()) == kTestBlockId;
+    if (bHere && bAttract) {  // on screen behind the menu and untouched: no need to load it again
+        StartPlaying();
+        return;
+    }
+    GDcNextStart = EDcStart::Play;
+    if (Id == kTestBlockId) {
+        Travel(kTestBlock);
+        return;
+    }
+    for (const FDestructMapInfo& M : ADestructCity::ListMaps())
+        if (M.Id == Id) {
+            UGameplayStatics::SetGamePaused(this, false);
+            UE_LOG(LogDestructScript, Log, TEXT("DcUI: opening city map %s"), *Id);
+            ADestructCity::OpenMap(this, Id);
+            StartPlaying();  // if its loader builds it in this world rather than opening a level
+            return;
+        }
+    if (ADestructHUD* H = Hud()) H->Notice(FString::Printf(TEXT("There's no map called %s"), *Id));
+}
+
+void ADestructGameMode::BackToMenu() {
+    GDcNextStart = EDcStart::Menu;
+    Travel(kTestBlock);
+}
+
+void ADestructGameMode::Travel(const FString& Map) {
+    UGameplayStatics::SetGamePaused(this, false);
+    bTravelling = true;
+    UE_LOG(LogDestructScript, Log, TEXT("DcUI: opening %s"), *Map);
+    UGameplayStatics::OpenLevel(this, FName(*Map));
+}
+
+void ADestructGameMode::QuitGame() {
+    UKismetSystemLibrary::QuitGame(this, GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false);
+}
+
+bool ADestructGameMode::SpawnProp(int32 Index, FString& What) {
+    const TConstArrayView<FDestructProp> Props = DestructProps();
+    if (!Props.IsValidIndex(Index)) {
+        What = TEXT("no such prop");
+        return false;
+    }
+    const FDestructProp& Prop = Props[Index];
+    APlayerController* PC = GetWorld()->GetFirstPlayerController();
+    ADestructDebris* Debris = ADestructDebris::Get(GetWorld());
+    if (!PC || !Debris) {
+        What = TEXT("no player or no debris world");
+        return false;
+    }
+    FVector Eye;
+    FRotator View;
+    PC->GetPlayerViewPoint(Eye, View);
+    const FVector Dir = View.Vector();
+    constexpr double Reach = 800.0;  // cm
+    // The first thing in the way: the ground and other actors, or a building's structure.
+    FVector Hit = Eye + Dir * Reach, Normal = -Dir;
+    double Dist = Reach;
+    FHitResult WorldHit;
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(DcSpawnProp), false, PC->GetPawn());
+    if (GetWorld()->LineTraceSingleByChannel(WorldHit, Eye, Eye + Dir * Reach, ECC_Visibility, Query)) {
+        Dist = WorldHit.Distance;
+        Hit = WorldHit.ImpactPoint;
+        Normal = WorldHit.ImpactNormal;
+    }
+    ADestructDebris::FStructureHit StructureHit;
+    if (Debris->TraceStructure(Eye, Eye + Dir * Reach, StructureHit) && StructureHit.Distance < Dist) {
+        Dist = StructureHit.Distance;
+        Hit = StructureHit.Point;
+        Normal = StructureHit.Normal;
+    }
+    // Out from what it hit by half its size, so it starts clear; if that's on top of the player, a step ahead instead.
+    const FVector Half = Prop.SizeM * 50.0;  // cm
+    FVector At = Dist < Reach ? Hit + Normal * ((Normal.Z > 0.7 ? Half.Z : Half.GetMax()) + 5.0) : Hit;
+    const double Clear = Half.Size() + 80.0;
+    if (FVector::Dist(At, Eye) < Clear) {
+        FVector Ahead(Dir.X, Dir.Y, 0.0);
+        if (!Ahead.Normalize()) Ahead = FRotator(0.0, View.Yaw, 0.0).Vector();
+        At = Eye + Ahead * Clear;
+        At.Z = FMath::Max(At.Z, Hit.Z + Half.Z + 5.0);
+    }
+    const FTransform Pose(FRotator(0.0, View.Yaw, 0.0), At, Prop.SizeM);  // the debris world's scale is the size in m
+    if (Debris->AddPiece(Pose, Prop.MassKg, FVector::ZeroVector, TArrayView<const float>(Prop.Look, 5)) == INDEX_NONE) {
+        What = TEXT("the debris world is full");
+        return false;
+    }
+    What = FString::Printf(TEXT("%s, %.0f kg, at (%.1f, %.1f, %.1f) m"), *Prop.Name.ToString(), Prop.MassKg, At.X / 100,
+                           At.Y / 100, At.Z / 100);
+    return true;
+}
+
+bool ADestructGameMode::RunUi(const TArray<FString>& A) {
+    ADestructHUD* H = Hud();
+    APlayerController* PC = GetWorld()->GetFirstPlayerController();
+    ADestructCharacter* Player = PC ? Cast<ADestructCharacter>(PC->GetPawn()) : nullptr;
+    UDestructUserSettings* Settings = UDestructUserSettings::Get();
+    const FString& Sub = A[1];
+    const FString Rest = FString::Join(TArrayView<const FString>(A).RightChop(2), TEXT(" "));
+    auto Num = [&A](int32 I) { return A.IsValidIndex(I) ? FCString::Atod(*A[I]) : 0.0; };
+    auto Fail = [](const FString& Why) {
+        UE_LOG(LogDestructScript, Warning, TEXT("DcUI: %s"), *Why);
+        return false;
+    };
+    if (!H) return Fail(TEXT("no HUD"));
+    FString Why;
+    if (Sub == TEXT("state")) {
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: %s"), *H->Describe());
+    } else if (Sub == TEXT("menu") && A.Num() == 3) {
+        EDestructScreen S;
+        if (!ADestructHUD::ScreenFromName(A[2], S)) return Fail(FString::Printf(TEXT("no screen called %s"), *A[2]));
+        H->ShowScreen(S);
+    } else if ((Sub == TEXT("press") || Sub == TEXT("click")) && !Rest.IsEmpty()) {
+        const bool bPress = Sub == TEXT("press");
+        if (!(bPress ? H->Press(Rest, Why) : H->Click(Rest, Why)))
+            return Fail(FString::Printf(TEXT("can't %s '%s': %s"), *Sub, *Rest, *Why));
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: %s '%s'"), bPress ? TEXT("pressed") : TEXT("clicked"), *Rest);
+    } else if (Sub == TEXT("key") && A.Num() == 3) {
+        if (!H->Key(FKey(*A[2]), Why)) return Fail(FString::Printf(TEXT("can't send key %s: %s"), *A[2], *Why));
+    } else if (Sub == TEXT("lines")) {
+        for (const FString& L : H->ScreenLines()) UE_LOG(LogDestructScript, Log, TEXT("DcUI: line %s"), *L);
+    } else if (Sub == TEXT("wheel") && A.Num() >= 3) {
+        if (A[2] == TEXT("open")) {
+            H->OpenWheel();
+        } else if (A[2] == TEXT("aim") && A.Num() == 5) {
+            H->AimWheel(FVector2D(Num(3), Num(4)));
+            const int32 S = H->WheelHover();
+            UE_LOG(LogDestructScript, Log, TEXT("DcUI: wheel points at %s"),
+                   S == INDEX_NONE ? TEXT("nothing") : DestructToolSpec(static_cast<EDestructTool>(S)).Name);
+        } else if (A[2] == TEXT("close")) {
+            H->CloseWheel(true);
+        } else {
+            return false;
+        }
+    } else if (Sub == TEXT("set") && A.Num() == 4) {
+        if (!Settings->SetValue(A[2], Num(3), GetWorld())) return Fail(FString::Printf(TEXT("no setting called %s"), *A[2]));
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: %s is now %s"), *A[2], *Settings->ValueText(A[2]).ToString());
+    } else if (Sub == TEXT("reset")) {
+        Settings->ResetAll(GetWorld());
+    } else if (Sub == TEXT("settings")) {
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: settings file %s (%s)"), *Settings->FilePath(),
+               UDestructUserSettings::UsesSavedSettings() ? TEXT("loaded and saved") : TEXT("defaults, not saved"));
+        for (const FString& L : Settings->Describe(GetWorld())) UE_LOG(LogDestructScript, Log, TEXT("DcUI: setting %s"), *L);
+    } else if (Sub == TEXT("look") && A.Num() == 4 && Player && PC) {
+        LookFrom = PC->GetControlRotation();
+        const FVector2D Turn = Player->ApplyLook(FVector2D(Num(2), Num(3)));
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: look %.2f %.2f went to the view as %.3f %.3f"), Num(2), Num(3), Turn.X, Turn.Y);
+    } else if (Sub == TEXT("turned") && PC) {
+        const FRotator R = PC->GetControlRotation();
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: turned yaw %.3f pitch %.3f"), FRotator::NormalizeAxis(R.Yaw - LookFrom.Yaw),
+               FRotator::NormalizeAxis(R.Pitch - LookFrom.Pitch));
+    } else if (Sub == TEXT("notice") && !Rest.IsEmpty()) {
+        H->Notice(Rest);
+    } else if (Sub == TEXT("spawn") && A.Num() == 3) {
+        FString What;
+        if (!SpawnProp(FCString::Atoi(*A[2]), What)) return Fail(FString::Printf(TEXT("can't spawn prop %s: %s"), *A[2], *What));
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: spawned %s"), *What);
+    } else {
+        return false;
+    }
+    return true;
 }

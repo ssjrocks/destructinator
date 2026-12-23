@@ -11,7 +11,8 @@ Unreal Engine (LICENSE, LICENSE-EXCEPTION.md). It uses:
 | libcurl, zlib, OpenSSL | crash and problem reports, through Unreal Engine's own copies | curl licence (MIT style), zlib licence, Apache 2.0; licence texts ship with Unreal Engine (Engine/Source/ThirdParty) |
 | app-reports client | Source/DestructReports/Private/appreports.* | by this project's author, from github.com/ssjrocks/app-reports |
 
-Engine content used by the game: `/Engine/BasicShapes/Cube` (Epic Games, under the Unreal Engine EULA).
+Engine content used by the game: `/Engine/BasicShapes/Cube` (Epic Games, under the Unreal Engine EULA), and the
+Roboto font the menus and HUD are drawn in (Google, Apache 2.0; it comes with the engine's Slate).
 
 Art and data: see docs/ASSETS.md. Map data, when maps arrive: © OpenStreetMap contributors (ODbL) and NYC Open
 Data (their terms).

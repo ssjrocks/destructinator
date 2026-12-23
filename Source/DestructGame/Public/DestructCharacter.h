@@ -54,6 +54,10 @@ public:
     void LookAt(const FVector& World);
     FString DescribeTarget() const;  // what the crosshair is on, for logs
     FString ReportHeld();            // the tool in the hands and how it has moved (UDestructHeldTool::Report)
+    // The look input as the mouse gives it: it aims the tool wheel while the wheel is open, else it turns the view,
+    // scaled and flipped as the mouse settings say. Returns what went to the view.
+    FVector2D ApplyLook(const FVector2D& LookInput);
+    const UInputMappingContext* InputMapping() const { return Mapping; }  // the settings screen's key list
     // In the crane's cab (G near it): the movement keys drive it and the rest work it (DestructHUD lists them).
     bool bInCrane = false;
     bool EnterCrane();
@@ -91,6 +95,11 @@ private:
     void ToggleFreeze();
     void ReportProblem();
     void OpenUpdatePage();
+    void PauseMenu();
+    void WheelOpen();
+    void WheelClose();
+    void SpawnMenu();
+    class ADestructHUD* HUD() const;
     void AltStopped();
     void JumpStarted();
     void JumpStopped();

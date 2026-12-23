@@ -1,0 +1,12 @@
+# The second half of the settings test (tools/scripts/ui_settings_save.txt): the settings, read back in a new game, are
+# in effect. The grinder at tool power 10 on the column of tools/scripts/tools.txt takes ten times its 0.8 % in 3 s.
+ui settings
+cam -19.1 18 1.0 0 0
+ui look 10 0
+wait 0.3
+ui turned
+aim 0 0 0 0
+tool 4
+use 3
+ui reset
+quit

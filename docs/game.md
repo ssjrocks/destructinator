@@ -79,12 +79,15 @@ comes in. Script commands `boatinfo`, `boathole`, `boataim`, `boatrun` and `boat
 | Space | jump |
 | F | free camera (fly, no collision); E / Q up and down |
 | 1-8, mouse wheel | pick a tool |
+| T or middle mouse, held | the tool wheel: point at a tool with the mouse, let go to take it (let go in the middle to keep yours) |
 | Left mouse | use the tool on what the crosshair is on (C4: place a block; wrecking ball: on the ground, bring the crane there; on a wall or column, bring it in rigged there; then hold to haul the ball back, let go to swing) |
 | Right mouse | detonate the placed C4; send the crane away |
 | G | get into the nearest car (within 5 m) or the crane's cab (within 8 m), or out; at a car's wheel W/S throttle and brake (S backs up once stopped), A/D steer, Space hand brake (docs/vehicles.md) |
 | I or Tab | inspect: the member's role, section, grade, axial force, moment, utilisation, damage; members coloured by utilisation (blue -> green -> yellow -> red, magenta buckled or released) |
 | `,` / `.` / `/` | slower / faster / real time (0.01x to 4x) |
 | P | freeze all structures |
+| B | spawn menu: props (a concrete block, a floor slab, a steel plate, a timber beam, a pallet of bricks) dropped where you look |
+| Esc | pause menu: resume, settings, report a problem, back to the main menu, quit |
 
 In the crane's cab:
 
@@ -188,13 +191,17 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/test_block.txt              # scr
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # every tool, by effect
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
-tools/test_game.sh [--packaged]                                            # headless: tools, held tools, C4 on brick and on a floor, debris, a lost column carried, concrete and walk-up collapses, a steel tower cut along one side and felled with a notch, the block of flats felled, wrecking ball, crane, standing on a floor; pass/fail
+tools/test_game.sh [--packaged]                                            # headless: tools, held tools, C4 on brick and on a floor, debris, a lost column carried, concrete and walk-up collapses, a steel tower cut along one side and felled with a notch, the block of flats felled, wrecking ball, crane, standing on a floor, the menus and settings; pass/fail
 tools/game.sh --nullrhi -DcScriptFile=$PWD/tools/scripts/fuel_bleve.txt  # an LPG tank in a fire BLEVEs (docs/fuel.md)
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/block_shots.txt             # screenshots of the block of flats falling
+tools/game.sh -DcMenu -DcScriptFile=$PWD/tools/scripts/ui.txt              # screenshots of every menu and the HUD
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/notch_shots.txt             # screenshots of the steel tower felled with a notch
 tools/video.sh tools/scripts/collapse_video_face.txt build/videos/collapse.mp4  # a 12 s collapse as an MP4
 ```
 
+Scripted runs start in play with the default settings and save none; `-DcMenu` starts them at the main menu, and
+`-DcUserSettings` makes them load and save settings as the game does. The `ui` commands drive the menus, the tool
+wheel and the settings (docs/ui.md).
 `tools/game.sh` runs the game from the editor build on an invisible display (`tools/offscreen.sh`: capped,
 low priority, stopped if a game appears on the GPU). Screenshots go to `Saved/Screenshots`, frame times to
 `Saved/Bench`. The commands are listed in `Source/DestructGame/Public/DestructGameMode.h`; a script has one

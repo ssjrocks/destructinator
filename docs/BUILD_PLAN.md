@@ -74,7 +74,12 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 - [ ] The skyline scene (DESIGN.md section 1): several towers brought down at once, benchmarked.
 - [ ] Roads, sidewalks, street furniture, trees, parked cars as props.
 - [ ] Map streaming and simulation sleep at city scale; benchmark the whole map.
-- [ ] Map picker, credits screen.
+- [x] Map picker, credits screen. *2026-12-23: Slate menus built in code (docs/ui.md): a main menu over a slow orbit of
+  the map, the map picker (the test block, then whatever city maps the registry lists, docs/maps.md), credits from
+  THIRD_PARTY_NOTICES and the maps' own credits, a pause menu (Esc), settings that apply at once and persist
+  (graphics, display, mouse, tool power, the simulation ceilings of DESIGN.md section 11, the key list), the tool
+  wheel, a cleaner HUD and a spawn menu (props now, the rest greyed out until it exists). tools/test_game.sh checks
+  the flow and the settings by effect, headless; keys can't be rebound yet.*
 
 ## M3: Fire and fuel
 

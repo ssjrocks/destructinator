@@ -11,6 +11,8 @@
 #include "DestructHeldTool.h"
 #include "Physics/Blast.h"
 #include "DestructGameMode.h"
+#include "DestructHUD.h"
+#include "DestructUserSettings.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/BoxComponent.h"
@@ -130,6 +132,13 @@ void ADestructCharacter::EnsureInput() {
     Mapping->MapKey(Action(TEXT("Crane"), EInputActionValueType::Boolean), EKeys::G);
     Mapping->MapKey(Action(TEXT("Report"), EInputActionValueType::Boolean), EKeys::F8);
     Mapping->MapKey(Action(TEXT("Update"), EInputActionValueType::Boolean), EKeys::F9);
+    UInputAction* PauseA = Action(TEXT("Pause"), EInputActionValueType::Boolean);
+    PauseA->bTriggerWhenPaused = true;
+    Mapping->MapKey(PauseA, EKeys::Escape);
+    UInputAction* WheelA = Action(TEXT("Wheel"), EInputActionValueType::Boolean);  // held: the tool wheel
+    Mapping->MapKey(WheelA, EKeys::T);
+    Mapping->MapKey(WheelA, EKeys::MiddleMouseButton);
+    Mapping->MapKey(Action(TEXT("Spawn"), EInputActionValueType::Boolean), EKeys::B);
     const FKey Digits[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven,
                            EKeys::Eight};
     for (int32 K = 0; K < UE_ARRAY_COUNT(Digits); ++K) {
@@ -181,6 +190,10 @@ void ADestructCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
     In->BindAction(A(TEXT("Freeze")), ETriggerEvent::Started, this, &ADestructCharacter::ToggleFreeze);
     In->BindAction(A(TEXT("Report")), ETriggerEvent::Started, this, &ADestructCharacter::ReportProblem);
     In->BindAction(A(TEXT("Update")), ETriggerEvent::Started, this, &ADestructCharacter::OpenUpdatePage);
+    In->BindAction(A(TEXT("Pause")), ETriggerEvent::Started, this, &ADestructCharacter::PauseMenu);
+    In->BindAction(A(TEXT("Wheel")), ETriggerEvent::Started, this, &ADestructCharacter::WheelOpen);
+    In->BindAction(A(TEXT("Wheel")), ETriggerEvent::Completed, this, &ADestructCharacter::WheelClose);
+    In->BindAction(A(TEXT("Spawn")), ETriggerEvent::Started, this, &ADestructCharacter::SpawnMenu);
     for (int32 K = 0; K < ToolKeys.Num(); ++K)
         In->BindAction(ToolKeys[K].Get(), ETriggerEvent::Started, this, &ADestructCharacter::SelectTool, K);
 }
@@ -203,10 +216,39 @@ void ADestructCharacter::Move(const FInputActionValue& Value) {
     }
 }
 
-void ADestructCharacter::Look(const FInputActionValue& Value) {
-    const FVector2D V = Value.Get<FVector2D>();
-    AddControllerYawInput(V.X);
-    AddControllerPitchInput(V.Y);
+void ADestructCharacter::Look(const FInputActionValue& Value) { ApplyLook(Value.Get<FVector2D>()); }
+
+FVector2D ADestructCharacter::ApplyLook(const FVector2D& V) {
+    if (ADestructHUD* H = HUD(); H && H->IsWheelOpen()) {
+        H->AimWheel(V);
+        return FVector2D::ZeroVector;
+    }
+    const UDestructUserSettings* S = UDestructUserSettings::Get();
+    const FVector2D Turn(V.X * S->MouseSensitivity, V.Y * S->MouseSensitivity * (S->bInvertMouseY ? -1.0 : 1.0));
+    AddControllerYawInput(Turn.X);
+    AddControllerPitchInput(Turn.Y);
+    return Turn;
+}
+
+ADestructHUD* ADestructCharacter::HUD() const {
+    const APlayerController* PC = Cast<APlayerController>(Controller);
+    return PC ? Cast<ADestructHUD>(PC->GetHUD()) : nullptr;
+}
+
+void ADestructCharacter::PauseMenu() {
+    if (ADestructHUD* H = HUD()) H->TogglePauseMenu();
+}
+
+void ADestructCharacter::WheelOpen() {
+    if (ADestructHUD* H = HUD()) H->OpenWheel();
+}
+
+void ADestructCharacter::WheelClose() {
+    if (ADestructHUD* H = HUD()) H->CloseWheel(true);
+}
+
+void ADestructCharacter::SpawnMenu() {
+    if (ADestructHUD* H = HUD()) H->ShowScreen(EDestructScreen::Spawn);
 }
 
 void ADestructCharacter::UpDown(const FInputActionValue& Value) {

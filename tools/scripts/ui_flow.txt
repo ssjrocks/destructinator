@@ -1,0 +1,71 @@
+# The menus as a player goes through them, headless. tools/test_game.sh runs it with -DcMenu, so it starts at the main
+# menu as the game does. "ui state" logs the screen, the tool, the mouse cursor and the view for the checks.
+ui state
+ui settings
+ui lines
+ui press Choose a map
+ui lines
+# The test block is on screen behind the menu and untouched: playing it must not load it again.
+ui press Test block
+ui state
+# Esc pauses; Esc in the pause menu resumes.
+ui key Escape
+wait 0.3
+ui state
+ui lines
+ui key Escape
+wait 0.3
+ui state
+# The tool wheel: pointing up picks tool 1, right tool 3; letting go in the middle keeps the tool.
+ui wheel open
+ui wheel aim 0 -4
+ui lines
+ui wheel close
+ui state
+ui wheel open
+ui wheel aim 4 0
+ui wheel close
+ui state
+ui wheel open
+ui wheel aim 0.5 0.5
+ui wheel close
+ui state
+# The HUD: the inspect readout on a column, and time scale.
+cam -19.1 18 1.0 0 0
+aim 0 0 0 0
+inspect 1
+slomo 0.25
+wait 0.5
+ui lines
+inspect 0
+slomo 1
+# Settings from the pause menu stay paused; the keys tab lists the player's own keys; Back returns to the pause menu.
+ui key Escape
+wait 0.3
+ui press Settings
+ui press Keys
+ui lines
+ui press Back
+ui state
+ui press Resume
+# The spawn menu: B opens it, a prop card drops the prop where the camera looks and closes it.
+cam -30 -30 6 -5 45
+ui key B
+wait 0.3
+ui lines
+ui press Concrete block
+wait 2
+debrisinfo
+ui lines
+# Back to the menu opens the test block again at the main menu, and the script carries on there.
+ui key Escape
+wait 0.3
+ui press Back to the menu
+wait 1
+ui state
+ui press Credits
+ui lines
+ui press Back
+ui press Play
+ui state
+quit

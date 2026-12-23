@@ -61,6 +61,26 @@ Briggs and van Ulden for clouds.
   over it (gasoline's flash point is far below the ground's temperature), rather than being released as a cloud
   that the fire then lights as a flash fire every second.
 
+## 2026-12-23: the UI is Slate in code; scripted runs start in play with default settings
+
+- **Slate, built in C++, no UMG assets.** The repository builds from code and CC0 art only (no hand-made binary
+  assets), and a UMG widget blueprint is a binary asset. Slate widgets in C++ need none, can be read and reviewed as
+  text, and are what the report dialog already used. docs/ui.md has the screens.
+- **The game starts at the main menu, over a slow orbit of the test block; scripted runs start in play.** Tests and
+  benchmarks start straight in the map, as they always have; `-DcMenu` starts a scripted run at the menu to test it.
+  Only "Back to the menu" opens a map at the menu: a city map opened from the picker (or by its loader) goes straight
+  to play, so the map registry needs no option for it.
+- **Only the pause menu pauses.** The main menu shows the map's buildings standing in the real simulation, and the
+  spawn menu doesn't stop debris falling: pausing them would hide what the game is.
+- **Scripted runs use the default settings and save nothing** (unless `-DcUserSettings`): a player's settings would
+  otherwise change tests and benchmarks (tool power alone changes every cut), and a test's changes would end up in
+  the player's file. The settings test loads and saves in a Saved folder of its own (`-saveddirsuffix`).
+- **The simulation ceilings are the knobs the game already has:** debris pieces kept, Jolt's threads, and building
+  motion per frame. Each changes how much is simulated, not how it is simulated, so a lower ceiling makes things
+  stop sooner or run slower, never behave less realistically.
+- **Spawned props are debris pieces** with real sizes and masses: the debris world already makes them fall, pile,
+  load floors and be thrown by blasts, so props needed no physics of their own.
+
 ## 2026-12-23: friction and resting faces on slabs; equal steps; rigid ground when asleep; debris rests where it touches
 
 The steel tower cut along one side, or felled with a notch, didn't come to rest: in the game `waitrest` timed out
