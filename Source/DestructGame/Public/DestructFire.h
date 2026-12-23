@@ -55,8 +55,13 @@ public:
     // Heat from a fire outside the building's rooms (fuel's pool fires and fireballs) on one member: incident
     // radiation (W/m^2, including sigma T_amb^4 for the view the flames leave), the gas round it (K) and its h_c
     // (W/m^2 K). It holds until the next call for that member, for at most 2 s: call it each tick or each second.
-    // Several fires: combine them first (dc::fire::combine), or call more than once in the same tick.
+    // Several fires: combine them first (dc::fire::combine), or call more than once in the same tick. It counts in
+    // game time (the fuel world's), not in the building fire's dc.Fire.Speed.
     void AddExposure(int32 Member, double QInc, double GasT, double Hc);
+    // The building's fire Seconds further now, the exposures held all that time: for a world jumped ahead at once
+    // (fuelstep, firestep).
+    void StepWith(double Seconds);
+    double MemberTemperatureC(int32 Member) const;  // as heated here (20 C before any fire)
 
     // A fire starting at a world point (cm), false outside the rooms; bThroughWindow: it came in through the room's
     // nearest window, which breaks (an incendiary thrown in).
@@ -95,6 +100,7 @@ private:
         uint64 Tick = 0;  // and the tick
     };
     TUniquePtr<dc::fire::BuildingFire> Fire;
+    const dc::structure::DynamicFrame* MadeFor = nullptr;  // the frame it was laid out from
     dc::fire::Occupancy Use = dc::fire::Occupancy::Office;
     bool bUseSet = false, bProtect = true, bProtectSet = false;
     TMap<int32, FHeld> Held;

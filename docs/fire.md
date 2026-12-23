@@ -232,6 +232,13 @@ Rules:
   once per fire.
 - **What it heats.** The exposure heats steel members, and concrete, brick and timber through their own face
   profiles. This is on top of any room fire round them.
+- **Clock.** It counts in game time, the fuel world's. With `dc.Fire.Speed` above 1 the building fire runs faster
+  than the fuel world, and an exposure's heat is spread over the fire time that passes with it: about the right
+  heat, at a lower flux. Fuel's fires and the buildings' are only in step at speed 1.
+- **Jumps.** When the fuel world jumps ahead (`fuelstep`), `ADestructFuel` calls `StepWith(seconds)` on each building
+  it heated, so their fires keep up.
+- **Read-back.** `MemberTemperatureC(Member)` reads the member's temperature back; `fuelinfo`'s watched member is
+  this.
 
 ## Not modelled
 

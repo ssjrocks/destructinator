@@ -10,6 +10,7 @@
 #include "DestructCharacter.h"
 #include "DestructDebris.h"
 #include "DestructEffects.h"
+#include "DestructFire.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -558,6 +559,7 @@ void ADestructFuel::HeatMembers(double Dt) {
             for (const FFireballView& F : FireballList) Gather(F.Centre(), 1.5 * F.DiameterM);
         }
     }
+    TSet<UDestructFire*> Stepped;
     for (auto It = Heated.CreateIterator(); It; ++It) {
         FHeated& H = It.Value();
         ADestructBuilding* B = H.Building.Get();
@@ -578,10 +580,20 @@ void ADestructFuel::HeatMembers(double Dt) {
                             fireballIrradiance(F.DiameterM, F.EmissivePowerWm2, ToCore(F.Centre()), Mid, S);
         }
         H.Last = E;
-        // Until the fire stream's member heating takes this exposure, a stand-in: unprotected steel by EN 1993-1-2
-        // 4.2.5.1, k_sh A_m/V taken as the box value 2 (d + b) / A.
-        const double AmV = 2.0 * (Depth + Width) / FMath::Max(B->MemberArea(H.Member), 1e-6);
-        H.TempC += AmV * netHeatFlux(E, H.TempC, kSteelEmissivity) * Dt / (kSteelDensity * steelHeatCapacity(H.TempC));
+        // The fire stream's member heating takes the exposure (DestructFire.h, docs/fire.md): steel by EN 1993-1-2
+        // (its fire protection too), concrete, brick and timber through their faces, and the member weakens in the frame.
+        if (UDestructFire* Fi = UDestructFire::For(B)) {
+            Fi->AddExposure(H.Member, E.irradiance, E.gasTempC + 273.15, E.hc);
+            Stepped.Add(Fi);
+        }
+    }
+    if (bJumping)
+        for (UDestructFire* Fi : Stepped) Fi->StepWith(Dt);  // fuelstep: the buildings' fires keep up
+    for (auto It = Heated.CreateIterator(); It; ++It) {
+        FHeated& H = It.Value();
+        ADestructBuilding* B = H.Building.Get();
+        const UDestructFire* Fi = UDestructFire::Find(B);
+        H.TempC = Fi ? Fi->MemberTemperatureC(H.Member) : 20.0;
         if (!bHot && H.TempC < 25.0 && !(Watched.Key.Get() == B && Watched.Value == H.Member)) It.RemoveCurrent();
     }
 }
@@ -643,7 +655,9 @@ void ADestructFuel::StepWorld(double Dt) {
 
 void ADestructFuel::Advance(double Seconds) {
     const int32 N = FMath::Max(1, FMath::CeilToInt(Seconds / kStep));
+    bJumping = true;
     for (int32 K = 0; K < N; ++K) StepWorld(Seconds / N);
+    bJumping = false;
     DrawSpills();
 }
 

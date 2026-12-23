@@ -84,10 +84,18 @@ UDestructFire* UDestructFire::For(ADestructBuilding* B) {
 double UDestructFire::Speed() { return FMath::Max(0.f, CVarFireSpeed.GetValueOnGameThread()); }
 
 void UDestructFire::Make() {
-    if (Fire) return;
     ADestructBuilding* B = Building();
     const dc::structure::DynamicFrame* Frame = B ? B->FireFrame() : nullptr;
-    if (!Frame) return;
+    if (Fire && Frame != MadeFor) {
+        // The building was built again: what burnt was in the old frame.
+        UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: its frame was rebuilt; the fire in it is gone"), *B->GetName());
+        Fire.Reset();
+        Held.Reset();
+        Time = Owed = 0;
+        bQuiet = true;
+    }
+    if (Fire || !Frame) return;
+    MadeFor = Frame;
     const dc::structure::Model& M = Frame->model();
     BuildingFireSpec Spec = fireSpecFor(M);
     if (bUseSet) Spec.use = Use;
@@ -191,16 +199,44 @@ void UDestructFire::TickComponent(float DeltaTime, ELevelTick TickType, FActorCo
     GameTime += DeltaTime;
     ++TickCount;
     if (!Fire) return;
+    if (const ADestructBuilding* B = Building(); B && B->FireFrame() != MadeFor) {
+        Make();
+        return;
+    }
     const double FireSeconds = DeltaTime * Speed();
     for (auto It = Held.CreateIterator(); It; ++It) {
         if (GameTime - It.Value().At > kHold) {
             It.RemoveCurrent();
             continue;
         }
-        Fire->addExposure(static_cast<uint32>(It.Key()), It.Value().E, FireSeconds);
+        // In game time: the fires outside (fuel's) burn at the game's speed, not the building fire's.
+        Fire->addExposure(static_cast<uint32>(It.Key()), It.Value().E, DeltaTime);
     }
     if (!bQuiet) Advance(FireSeconds, kBudget);
     if (CVarFireDebug.GetValueOnGameThread()) DrawDebug();
+}
+
+void UDestructFire::StepWith(double Seconds) {
+    Make();
+    if (!Fire || Seconds <= 0) return;
+    for (auto It = Held.CreateIterator(); It; ++It) {
+        if (GameTime - It.Value().At > kHold) {
+            It.RemoveCurrent();
+            continue;
+        }
+        Fire->addExposure(static_cast<uint32>(It.Key()), It.Value().E, Seconds);
+    }
+    bQuiet = false;
+    Advance(Seconds, 1e9);
+    // The jump is time passing: the next exposures replace these rather than add to them, and ones not renewed
+    // run out.
+    GameTime += Seconds;
+    ++TickCount;
+}
+
+double UDestructFire::MemberTemperatureC(int32 Member) const {
+    if (!Fire || Member < 0 || Member >= static_cast<int32>(Fire->memberCount())) return 20.0;
+    return C(Fire->memberTemperature(static_cast<uint32>(Member)));
 }
 
 void UDestructFire::Advance(double FireSeconds, double Budget) {
@@ -460,9 +496,8 @@ bool UDestructFire::RunCommand(UWorld* World, const TArray<FString>& A, const TA
     if (Cmd == TEXT("firestep") && A.Num() == 3) {
         // firestep B SECONDS: the fire that much further at once (the frame weakened as it goes, but not moved)
         UDestructFire* Fi = Fire(1);
-        if (!Fi || !Fi->Fire) return false;
-        Fi->bQuiet = false;
-        Fi->Advance(F(2), 1e9);
+        if (!Fi) return false;
+        Fi->StepWith(F(2));
         return true;
     }
     if (Cmd == TEXT("fireuse") && A.Num() == 3) {

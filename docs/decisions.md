@@ -22,7 +22,9 @@ Settled choices, newest first, with the reasons. Change one only with a new entr
 - **A sealed floor chokes.** Behind intact glass a fire on a big open floor runs out of air before it can break a
   pane, as real ones do. The `fire` command can throw the fire in through a window instead.
 - **Fuel's heat is sample-and-hold.** `AddExposure` holds until the next call for at most 2 s, so the fuel stream
-  can call it once a tick or once a second.
+  can call it once a tick or once a second. Fuel's stand-in steel heating is gone: a member is heated once, by
+  the fire's model, from its rooms and fuel's fires together. In `fuelstep`'s jumps the buildings' fires are
+  stepped along and weaken their members, but the frames only move after the jump.
 
 ## 2026-12-23: vehicles are node-beam soft bodies, stepped inside the debris world
 
@@ -76,9 +78,8 @@ Briggs and van Ulden for clouds.
   mass. Only the cloud inside congested space (building frames, medium congestion) explodes; the rest is a flash
   fire.
 - **Heat reaches members through the fire stream's exposure** (`{qInc, gasT, hc}` per member per step), agreed with
-  that stream, so one model (EN 1993-1-2) heats and weakens steel whatever the fire. Until it lands the fuel actor
-  only logs a stand-in steel temperature and does not weaken members, so the two streams never heat the same
-  member twice.
+  that stream, so one model (EN 1993-1-2) heats and weakens steel whatever the fire. The fuel actor keeps no
+  temperatures of its own: it reads them back from the fire's model.
 - **Burning spills don't feed clouds.** Vapour from the wet edge of a burning pool burns at the flame spreading
   over it (gasoline's flash point is far below the ground's temperature), rather than being released as a cloud
   that the fire then lights as a flash fire every second.
