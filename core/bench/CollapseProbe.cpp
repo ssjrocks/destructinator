@@ -306,6 +306,44 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    if (const char* fb = std::getenv("DC_FAST")) {
+        // DC_FAST=V: every node the first time it passes V m/s (what it weighs and lies on), and every member that
+        // leaves the frame faster than that (it goes on as debris at that speed). A fall from the roof gives 28.
+        const double limit = std::atof(fb), tick = 1.0 / 960.0;
+        std::vector<double> last(f.nodeCount(), 0.0);
+        std::vector<char> said(f.nodeCount(), 0);
+        int nodes = 0, born = 0;
+        double top = 0;
+        for (int k = 1; k * tick <= seconds; ++k) {
+            f.advance(tick);
+            last.resize(f.nodeCount(), 0.0);
+            said.resize(f.nodeCount(), 0);
+            for (std::uint32_t n = 0; n < f.nodeCount(); ++n) {
+                const double v = f.velocity(n).norm();
+                if (v > limit && !said[n]) {
+                    said[n] = 1;
+                    if (++nodes <= 20) {
+                        const Eigen::Vector3d x = f.position(n), u = f.velocity(n);
+                        std::printf("  %.4f s node %u %.1f -> %.1f m/s (%.1f %.1f %.1f) at (%.2f %.2f %.2f), %.1f kg + %.0f debris\n", f.time(), n,
+                                    last[n], v, u.x(), u.y(), u.z(), x.x(), x.y(), x.z(), f.nodeMass(n), f.scaledMass(n));
+                    }
+                }
+                last[n] = v;
+                top = std::max(top, v);
+            }
+            for (const DynamicEvent& ev : f.takeEvents()) {
+                if (ev.kind != DynamicEvent::Kind::Removed && ev.kind != DynamicEvent::Kind::Detached) continue;
+                const double v = (0.5 * (ev.velocity[0] + ev.velocity[1])).norm();
+                if (v <= limit) continue;
+                if (++born <= 20)
+                    std::printf("  %.4f s member %u leaves (%s) at %.1f m/s: ends node %u %.1f, node %u %.1f\n", ev.time, ev.member,
+                                ev.kind == DynamicEvent::Kind::Detached ? "whole" : "removed", v, f.memberNode(ev.member, 0),
+                                ev.velocity[0].norm(), f.memberNode(ev.member, 1), ev.velocity[1].norm());
+            }
+        }
+        std::printf("  %d nodes over %.0f m/s (fastest %.1f), %d members left faster\n", nodes, limit, top, born);
+        return 0;
+    }
     const double frame = 1.0 / 60.0;
     double worstSpeed = 0, worstTop = 0;
     const bool trace = argc > 4 && std::strcmp(argv[4], "trace") == 0;

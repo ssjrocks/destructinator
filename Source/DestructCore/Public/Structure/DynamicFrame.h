@@ -462,6 +462,12 @@ public:
     void setNodeAddedMass(std::uint32_t node, double kg);
     // A blow: changes the node's velocity by impulse / mass (N s; added mass included), in its free directions.
     void applyImpulse(std::uint32_t node, const Eigen::Vector3d& impulse);
+    // The blow of debris landing on the node (N s: what stopped it there). On a part of the frame that nothing holds
+    // up, the debris' mass (setNodeAddedMass, called first) joins the node at once and the two go on together, no
+    // faster than the debris came. Averaged in as usual, it wasn't there yet: a loose 370 kg beam took all the momentum
+    // of a 6.8 t slab landing on it alone, and left as debris at 40 to 190 m/s. A part that is held up takes the blow as
+    // applyImpulse gives it: the frame behind the node takes it from there.
+    void applyLandingBlow(std::uint32_t node, const Eigen::Vector3d& impulse);
     // The node nearest to a point, among nodes that still carry mass.
     std::uint32_t nearestNode(const Eigen::Vector3d& p) const;
     // An explosion of kgTnt of TNT at a point (Physics/Blast.h): every member and slab within reach takes the net

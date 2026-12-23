@@ -1096,6 +1096,12 @@ void DynamicFrame::applyImpulse(std::uint32_t node, const Eigen::Vector3d& impul
     wake();
 }
 
+void DynamicFrame::applyLandingBlow(std::uint32_t node, const Eigen::Vector3d& impulse) {
+    if (stepped(node) && !supported_[node] && addedTarget_[node] > addedMass_[node])
+        addedMass_[node] = addedTarget_[node], addedAverage_[node] = std::max(addedAverage_[node], addedTarget_[node]);
+    applyImpulse(node, impulse);
+}
+
 std::uint32_t DynamicFrame::nearestNode(const Eigen::Vector3d& p) const {
     std::uint32_t best = 0;
     double bestD = std::numeric_limits<double>::infinity();
