@@ -3,7 +3,7 @@
 #
 # Headless game test (no rendering, no GPU): runs tools/scripts/tools.txt in the game with -nullrhi and
 # checks by effect, from the log, that each tool did what it should and the frame settled afterwards; then
-# tools/scripts/push_debris.txt, that the player's capsule pushes a debris pile; then tools/scripts/concrete.txt,
+# tools/scripts/push_debris.txt, that the player shoves light debris aside and is stopped, carried and pushed by heavy debris; then tools/scripts/concrete.txt,
 # that the steel tower's floors hang on round a cut interior column, and that the concrete tower loses only the bays
 # round a cut edge column, and both come to rest; then tools/scripts/side_cut.txt and notch.txt, that the steel tower cut
 # along one side comes down whole, in its footprint, and felled with a notch comes down whole toward the cut, and
@@ -35,19 +35,58 @@
 # Exit 0 if every check passes. Logs: build/logs/test_NAME.log, one a script. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-log=$root/build/logs/game.log
-# One run of tools/scripts/NAME.txt, headless; its log is kept as build/logs/test_NAME.log.
-run() {
-    local name=$1 status
+log=
+# One run of tools/scripts/NAME.txt, headless; its log is build/logs/test_NAME.log. SUITE_JOBS=N (4, say) has all the
+# runs below started ahead, N at a time, each still checked in its turn; ui_settings_load waits for ui_settings_save,
+# whose settings it loads.
+play() {  # play NAME [game.sh arguments]
+    local name=$1
     shift
-    "$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/$name.txt"
-    status=$?
-    cp "$log" "$root/build/logs/test_$name.log"
-    return $status
+    GAME_LOG=$root/build/logs/test_$name.log "$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/$name.txt"
 }
+ahead=
+start_ahead() {  # start_ahead JOBS [game.sh arguments]: every "run NAME" line of this file
+    local jobs=$1 line name
+    shift
+    rm -f "$root"/build/logs/test_*.status
+    while read -r line; do
+        name=$(echo "$line" | cut -d' ' -f2)
+        while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
+        (
+            if [ "$name" = ui_settings_load ]; then
+                for _ in $(seq 900); do [ -f "$root/build/logs/test_ui_settings_save.status" ] && break; sleep 1; done
+            fi
+            eval "play ${line#run }" > /dev/null 2>&1
+            echo $? > "$root/build/logs/test_$name.status"
+        ) &
+    done < <(grep -oE '^ *run [a-z0-9_]+ "\$@"[^|]*' "$0" | sed 's/^ *//')
+    wait
+}
+run() {
+    local name=$1 status=$root/build/logs/test_$1.status
+    log=$root/build/logs/test_$name.log
+    if [ -z "$ahead" ]; then
+        play "$@"
+        return
+    fi
+    while [ ! -f "$status" ]; do
+        kill -0 "$ahead" 2>/dev/null || { [ -f "$status" ] || { echo "test_game: the $name run never started" >&2; return 1; }; }
+        sleep 1
+    done
+    return "$(cat "$status")"
+}
+if [ "${SUITE_JOBS:-1}" -gt 1 ]; then
+    start_ahead "$SUITE_JOBS" --mem 14G "$@" &
+    ahead=$!
+fi
 run tools "$@" || { echo "test_game: the game run failed" >&2; exit 1; }
 
 fail=0
+# A check that calls a command that doesn't exist (a helper defined further down, a typo) would print nothing and
+# pass. bash runs this in a subshell, so it marks the failure in a file that the last line reads.
+nocmd=$root/build/logs/test_game.nocmd
+: > "$nocmd"
+command_not_found_handle() { echo "FAIL test_game.sh calls $1, which doesn't exist"; echo "$1" >> "$nocmd"; return 127; }
 expect() {  # expect DESCRIPTION REGEX
     if grep -qE "$2" "$log"; then echo "ok   $1"; else echo "FAIL $1 (no line matching: $2)"; fail=1; fi
 }
@@ -59,33 +98,56 @@ expect "lance: 13.8 % after 5 s more"          'tool status: 13\.[6-9] % of the 
 expect "five C4 blocks placed"                 'tool status: 2\.85 kg on this member, 2\.3 kg cuts it through'
 expect "C4 cuts the column"                    'Detonated 2\.85 kg of C4 on 1 members, 1 cut through'
 expect "the frame comes to rest"               'DcScript: all buildings at rest'
-errors() {  # (a debris piece whose pose a step made NaN is removed, and logged as "went non-finite")
-    if grep -qE "DcScript: bad command|wait timed out|Fatal error|Assertion failed|went non-finite" "$log"; then
-        echo "FAIL errors in the log:"; grep -E "DcScript: bad command|wait timed out|Fatal error|Assertion failed|went non-finite" "$log" | head -5
+errors() {  # (a debris piece whose pose a step made NaN is removed, and logged as "went non-finite"; `debrisawake` counts them)
+    local bad='DcScript: bad command|wait timed out|Fatal error|Assertion failed|went non-finite'
+    if grep -E "$bad" "$log" | grep -qvE '[ ,]0 went non-finite'; then
+        echo "FAIL errors in the log:"; grep -E "$bad" "$log" | grep -vE '[ ,]0 went non-finite' | head -5
         fail=1
     fi
 }
 errors
 
+check2() {  # check2 DESCRIPTION CONDITION DETAIL
+    if [ "$2" = 1 ]; then echo "ok   $1"; else echo "FAIL $1 ($3)"; fail=1; fi
+}
 run push_debris "$@" || { echo "test_game: the push run failed" >&2; exit 1; }
 expect "push script ran to the end"            'DcScript: quit'
-# "N debris pieces, M moving, ..., fastest V m/s", in order: asleep, then the player walking through, then asleep.
-info=$(grep -oE 'DcScript: [0-9]+ debris pieces, [0-9]+ moving, .*fastest [0-9.]+ m/s' "$log" |
-       sed -E 's/.* ([0-9]+) moving.*fastest ([0-9.]+) m\/s/\1 \2/')
+# Its four parts, each from a "debris" command (its line "DcScript: N debris pieces") to the next: a light pile, one
+# heavy piece in the way, a heavy pile, heavy pieces dropped on the player.
+part() { awk -v n="$1" '/DcScript: [0-9]+ debris pieces$/ {k++} k == n' "$log"; }
+moving() {  # "M V" per debrisinfo line: pieces moving, the fastest (m/s)
+    grep -oE 'DcScript: [0-9]+ debris pieces, [0-9]+ moving, .*fastest [0-9.]+ m/s' |
+        sed -E 's/.* ([0-9]+) moving.*fastest ([0-9.]+) m\/s/\1 \2/'
+}
+stood() {  # "X Y Z" (m) where the player stood on each heavy piece it stepped onto
+    grep -oE 'the player stands on debris: piece [0-9]+ at \([0-9., -]+\) m' |
+        sed -E 's/.*at \(([0-9.-]+), ([0-9.-]+), ([0-9.-]+)\) m/\1 \2 \3/'
+}
+eye() { grep -oE 'DcScript: target: eye \([0-9., -]+\) m' | sed -E 's/.*eye \(([0-9.-]+), ([0-9.-]+), ([0-9.-]+)\) m/\1 \2 \3/' | tail -1; }
+info=$(part 1 | moving)
 check() {  # check DESCRIPTION CONDITION
     if [ "$2" = 1 ]; then echo "ok   $1"; else echo "FAIL $1 (moving, fastest: $(echo $info | tr '\n' ' '))"; fail=1; fi
 }
-check "the pile is asleep before the player"    "$(echo "$info" | head -1 | awk '{print ($1 == 0)}')"
-check "the player's capsule pushes the pile"    "$(echo "$info" | awk '$1 >= 10 && $2 >= 2 {f=1} END {print f+0}')"
-check "the pile goes back to sleep"             "$(echo "$info" | tail -1 | awk '{print ($1 == 0)}')"
+check "the light pile is asleep before the player" "$(echo "$info" | head -1 | awk '{print ($1 == 0)}')"
+check "the player's capsule shoves it aside"      "$(echo "$info" | awk '$1 >= 10 && $2 >= 2 {f=1} END {print f+0}')"
+check "the light pile goes back to sleep"         "$(echo "$info" | tail -1 | awk '{print ($1 == 0)}')"
+# The heavy piece lies along x at (50, -60), 30 cm high; the player walks into its end from x = 40.
+on=$(part 2 | stood)
+check2 "the player steps up onto a heavy piece"   "$(echo "$on" | awk '$1 >= 48.5 && $1 <= 51.5 && $3 >= 0.2 && $3 <= 0.45 {f=1} END {print f+0}')" "stood on: $(echo $on)"
+heavy=$(part 3 | moving)
+climbed=$(part 3 | stood)
+e3=$(part 3 | eye)
+check2 "a heavy pile is climbed, not walked through" "$(echo "$climbed" | awk -v e="$e3" 'BEGIN {split(e, a, " ")} $3 >= 0.5 {f=1} END {print (f || (a[1] != "" && a[1] < 49.5)) ? 1 : 0}')" "stood on: $(echo $climbed); eye $e3"
+check2 "the player doesn't shove heavy pieces about" "$(echo "$heavy" | tail -1 | awk '{print ($2 < 1.0)}')" "moving, fastest: $(echo $heavy)"
+# Ten heavy pieces stacked from 2 m over the player at (30, -70), lying along x: out from under them, or on them.
+e4=$(part 4 | eye)
+pushed=$(part 4 | grep -c 'debris pushes the player')
+check2 "heavy pieces dropped on the player knock it aside" "$(echo "$e4" | awk -v p="$pushed" '{d = $2 + 70; if (d < 0) d = -d; print (p >= 1 && (d >= 0.45 || $3 >= 2.2))}')" "eye $e4, $pushed pushes"
 errors
 
 run concrete "$@" || { echo "test_game: the concrete run failed" >&2; exit 1; }
 expect "concrete script ran to the end"        'DcScript: quit'
 expect "the cut towers come to rest"           'DcScript: all buildings at rest'
-check2() {  # check2 DESCRIPTION CONDITION DETAIL
-    if [ "$2" = 1 ]; then echo "ok   $1"; else echo "FAIL $1 ($3)"; fail=1; fi
-}
 # Building 0 is the 10-storey steel tower: 8 s after its interior column is cut (the first debrisinfo), the only
 # debris is the column's own two halves, and its floors over it have sagged and stopped (0.76 m; dc_collapse 0.76).
 first=$(grep -oE 'DcScript: [0-9]+ debris pieces' "$log" | head -1 | grep -oE '[0-9]+')
@@ -127,6 +189,9 @@ side
 check2 "a felling notch brings the whole tower down" "$(echo "${top:-99}" | awk '{print ($1 <= 10)}')" "highest ${top:-?} m"
 check2 "it falls toward the cut"                "$(echo "${sp:--9 9}" | awk '{print ($1 >= 1.2 && $2 >= -1.0 && $2 <= 1.0)}')" "mass off centre (x y): ${sp:-?}"
 check2 "no debris rests on the other buildings" "$(echo "$others" | awk '$1 > 0.5 {f=1} END {print 1 - f}')" "t of debris on buildings 1-4: $(echo $others)"
+# (A fall from the roof gives 28 m/s; jammed pieces were thrown at 60-150, and since 2026-12-24 the fastest is 25-27.)
+fastest=$(grep -oE 'fastest piece ever [0-9.]+' "$log" | tail -1 | grep -oE '[0-9.]+$')
+check2 "nothing is thrown out of the pile"      "$(echo "${fastest:-999}" | awk '{print ($1 <= 45)}')" "fastest piece ${fastest:-?} m/s"
 expect "and the pile comes to rest"             'DcScript: all buildings at rest'
 errors
 
@@ -456,4 +521,25 @@ else
     check2 "and walks 10 m along it"             "$(echo "$first $last" | awk '{print (sqrt(($6 - $1)^2 + ($7 - $2)^2) >= 10 && $9 >= 0.1 && $9 <= 0.2 && $10 == "Walking")}')" "from $first to $last"
     errors
 fi
+
+# Road tankers (docs/fuel.md): the lance holes a gasoline tanker's compartment 1 (1.91 m across, 4.64 m3) 0.5 m up its
+# side: by Torricelli about 27 L/s pours out until the level is down to the hole (1.04 m3 left), and the truck is
+# lighter by what left it. The fire under the LPG truck parked beside it opens its relief valve and BLEVEs it. A second
+# tanker run at 80 km/h into the tower's corner column tears its front compartment, above the liquid.
+run tanker "$@" || { echo "test_game: the tanker run failed" >&2; exit 1; }
+expect "tanker script ran to the end"            'DcScript: quit'
+expect "the tanker's compartments are loaded"    'tank 1: compartment 1 of DestructVehicle_[0-9]+, gasoline, 1\.80 m long and 1\.91 m across, 4\.64 m3 in it'
+expect "the lance holes compartment 1"           'DcFuel: tank 1 holed by the Thermal lance'
+th=$(grep -oE 'tool status: holed the tank: [0-9]+ cm2, [0-9.]+ L/s' "$log" | tail -1 | sed -E 's/.*: ([0-9]+) cm2, ([0-9.]+) L.s/\1 \2/')
+check2 "its hole and flow are Torricelli's"     "$(echo "$th" | awk '{print ($1 >= 80 && $1 <= 115 && $2 >= 22 && $2 <= 33)}')" "cm2, L/s: ${th:-?}"
+t1=$(grep -oE 'tank 1 [0-9.]+ m3 left' "$log" | tail -1 | grep -oE '[0-9.]+ m3' | grep -oE '^[0-9.]+')
+lat=$(grep -oE "fuel at [0-9]+ s: tank 0 [^;]*; \(on [^,]*, [0-9]+ kg of it in its payload, the vehicle's lattice [0-9]+ kg" "$log" | sed -n '1p;$p' | grep -oE 'lattice [0-9]+' | grep -oE '[0-9]+' | tr '\n' ' ')
+check2 "it drains to the hole; the truck is lighter by it" "$(echo "${t1:-0} $lat" | awk '{d = (4.64 - $1) * 740; print ($1 >= 0.95 && $1 <= 1.15 && ($2 - $3) - d < 25 && d - ($2 - $3) < 25)}')" "m3 left, lattice kg before and after: ${t1:-?} $lat"
+expect "the lance's flame lights the spill"     'DcFuel: the gasoline spill is alight'
+expect "the crash tears the front compartment"   'DcFuel: tank 5 torn: [0-9]+ of its [0-9]+ beams broken'
+expect "the LPG truck's relief valve opens"      'DcFuel: tank 4: relief valve open at 17\.[2-9] bar g'
+lb=$(grep -oE 'BLEVE of tank 4 after [0-9]+ s: [0-9]+ kg .*fireball [0-9]+ m' "$log" | sed -E 's/.*after ([0-9]+) s: ([0-9]+) kg.*fireball ([0-9]+) m/\1 \2 \3/')
+check2 "the LPG truck BLEVEs in the fire"        "$(echo "$lb" | awk '{print ($1 >= 120 && $1 <= 600 && $2 >= 2500 && $3 >= 75 && $3 <= 95)}')" "s, kg, fireball m: ${lb:-?}"
+errors
+[ -s "$nocmd" ] && fail=1
 exit $fail

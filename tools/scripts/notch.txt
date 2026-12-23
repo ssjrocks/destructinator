@@ -15,4 +15,8 @@ debrisinfo
 waitrest 120
 spread 0 80
 debrisinfo
+# The fastest piece ever (its speed and where it was), and the pieces furthest from the tower's centre: what to read
+# if debris reaches another building.
+debrisawake 3
+debrisfar 0 30 12
 quit

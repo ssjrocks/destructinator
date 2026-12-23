@@ -66,7 +66,9 @@ The core loop: walk up to a building, damage its structure, watch it respond.
       pushing debris. Benchmark: a collapse's debris at 120 fps.
       *Done: Jolt, instances, members and slabs, the benchmark (4000 pieces at 7.0 ms p99,
       docs/spikes/debris.md), debris loading the structure (mass and landing blows), the player's capsule in
-      the debris world, pushing debris (checked in tools/test_game.sh). Debris doesn't push the player yet.*
+      the debris world, pushing debris (checked in tools/test_game.sh). Since 2026-12-24 heavy debris stops,
+      carries and pushes the player, and the player's weight bears on it (docs/game.md), and pieces jammed under
+      fallen floors are no longer thrown out of the heap (docs/decisions.md).*
 
 ## M2: Midtown Manhattan
 
@@ -116,9 +118,11 @@ The core loop: walk up to a building, damage its structure, watch it respond.
   Core models checked in `core/tests/FuelTests.cpp`; in the game, a gasoline storage tank holed with the lance
   pours, lights and burns as a pool fire that heats a steel column (`tools/scripts/fuel.txt`). The fire's member
   heating takes the exposure (docs/fire.md), so the column heats by EN 1993-1-2 and weakens in the frame.
-- [ ] Gasoline tanker, LPG truck (BLEVE), storage tanks; vapour-cloud explosions.
-  Done: storage tanks, pressurised LPG tanks that BLEVE in a fire (`tools/scripts/fuel_bleve.txt`), vapour clouds,
-  flash fires and vapour-cloud explosions (core). Waiting: the tankers and the LPG truck (vehicles stream).
+- [x] Gasoline tanker, LPG truck (BLEVE), storage tanks; vapour-cloud explosions.
+  Storage tanks, pressurised LPG tanks that BLEVE in a fire (`tools/scripts/fuel_bleve.txt`), vapour clouds, flash
+  fires and vapour-cloud explosions (core); the vehicles stream's tanker as a gasoline tanker that tools hole and
+  crashes tear, and as an LPG truck that BLEVEs in a fire (`tools/scripts/tanker.txt`). Not yet: blasts moving
+  vehicles, a tanker's own shell in a fire (docs/fuel.md).
 - [ ] Flamethrower, Molotov, thermite.
 
 ## M4: Road vehicles and trains

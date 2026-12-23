@@ -12,12 +12,15 @@
 #include "Core/Api.h"
 #include "DcEigen.h"
 
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace dc::physics {
+
+struct NearPiece;  // Physics/PlayerBody.h
 
 struct Pose {
     Eigen::Vector3f p = Eigen::Vector3f::Zero();
@@ -73,6 +76,10 @@ struct DebrisSettings {
     // Jolt's solver iterations per step and sleep rule: a body (with all it touches) sleeps once no point of it
     // has moved faster than sleepSpeed for sleepTime.
     int velocitySteps = 10, positionSteps = 2;
+    // The most of a contact's force the solver starts the next step from, as the speed (m/s) it would give the lighter
+    // of the two in a step. Without a limit a piece jammed among beams and floors piles up opposing forces without
+    // end, and one side going throws it at up to 150 m/s; a heap at rest is far below it.
+    double warmStartCap = 3.0;
     double sleepSpeed = 0.03, sleepTime = 0.5;
     // A piece that has rested on something, no point of it faster than freezeSpeed (m/s), for freezeTime (s) is
     // frozen: held still as a kinematic body. It holds up what rests on it, but no longer ties all it touches into
@@ -121,6 +128,17 @@ public:
     // moveSolid would carry it there within one advance, shoving whatever is in the way.
     void teleportSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot);
     void removeSolid(std::uint32_t id);
+    // Pieces heavier than this (kg) don't touch the solid, nor thaw as it moves among them: the player's capsule,
+    // whose own movement meets them (piecesNear, Physics/PlayerBody.h). Lighter ones it pushes as before.
+    void setPushLimit(std::uint32_t id, double kg);
+    // The pieces of at least minMass whose boxes reach within `radius` of a point, where they are drawn (pose): their
+    // boxes, velocities and masses. Call it between advances.
+    void piecesNear(const Eigen::Vector3d& centre, double radius, double minMass, std::vector<NearPiece>& out) const;
+    // Something outside the debris world bearing on a piece over the next advance (the player standing on it or
+    // pushing it): a force (N) at a point (world). Its weight, the downward part over g, also rests on whatever holds
+    // the piece up, as that much mass lying on it would (solidLoads). Jolt applies the force to a piece only while it
+    // is awake; wake thaws or wakes it now. Call it between advances, every frame it bears: an advance forgets it.
+    void bearOn(std::uint32_t slot, const Eigen::Vector3d& force, const Eigen::Vector3d& point, bool wake);
     // The nearest structure solid (SolidKind::Structure) on the line from `from` to `to`, where it was at the end of
     // the last advance (a move asked for since is not there yet): what the player aims at.
     struct RayHit {
@@ -191,6 +209,11 @@ public:
     // Pieces whose centre lies further than radius (m) across the ground from (x, y): how many, their mass,
     // and up to n of the furthest (diagnostics).
     std::string describeFar(double x, double y, double radius, int n) const;
+    // Diagnostics: with DC_DEBRIS_JOURNAL=PATH set, every call that changes a debris world is written to PATH as it
+    // is made. This makes those calls again in a new world: a whole game run, without the game. `each` is called
+    // after every advance; `change` may alter the settings first (threads, solver steps). Vehicles aren't in it.
+    static bool replayJournal(const std::string& path, const std::function<void(DebrisWorld&)>& each = {},
+                              const std::function<void(DebrisSettings&)>& change = {});
     // The pieces whose centre lies within radius (m) across the ground from (x, y): how many, their mass (kg) and
     // its centre (diagnostics: where a building's rubble went).
     std::size_t massNear(double x, double y, double radius, double& kg, Eigen::Vector3d& centre) const;

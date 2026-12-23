@@ -3,6 +3,7 @@
 
 #include "DestructBuilding.h"
 #include "DestructKit.h"
+#include "DestructPlayerDebris.h"
 
 #include "Physics/DebrisWorld.h"
 
@@ -520,8 +521,15 @@ void ADestructDebris::DispatchRubble() {
 }
 
 void ADestructDebris::SyncPlayer() {
-    // The player's capsule pushes debris aside (debris doesn't push the player back yet).
-    const ACharacter* C = UGameplayStatics::GetPlayerCharacter(this, 0);
+    // Heavy debris stops, carries and pushes the player, and bears its weight (UDestructPlayerDebris); in the debris
+    // world the player's capsule shoves only the lighter pieces aside.
+    ACharacter* C = UGameplayStatics::GetPlayerCharacter(this, 0);
+    UDestructPlayerDebris* PD = FindComponentByClass<UDestructPlayerDebris>();
+    if (!PD) {
+        PD = NewObject<UDestructPlayerDebris>(this, TEXT("PlayerDebris"));
+        PD->RegisterComponent();
+    }
+    PD->Update(W(), C);
     const UCapsuleComponent* Cap = C ? C->GetCapsuleComponent() : nullptr;
     if (!Cap || Cap->GetCollisionEnabled() == ECollisionEnabled::NoCollision) {
         if (PlayerSolid != INDEX_NONE) W().removeSolid(uint32(PlayerSolid));
@@ -533,6 +541,7 @@ void ADestructDebris::SyncPlayer() {
         const double R = Cap->GetScaledCapsuleRadius() / 100.0, HalfH = Cap->GetScaledCapsuleHalfHeight() / 100.0;
         const uint32 Id = W().addCapsuleSolid(Eigen::Vector3d(At.X, At.Y, At.Z), FMath::Max(0.0, HalfH - R), R);
         PlayerSolid = Id == UINT32_MAX ? INDEX_NONE : int32(Id);
+        if (Id != UINT32_MAX) W().setPushLimit(Id, UDestructPlayerDebris::PushLimit);
     } else if (FVector::Dist(At, PlayerAt) > 3.0) {
         // Further than the player can run or fall in a frame: a respawn or teleport, not a sweep through debris.
         W().teleportSolid(uint32(PlayerSolid), Eigen::Vector3d(At.X, At.Y, At.Z), Eigen::Quaterniond::Identity());

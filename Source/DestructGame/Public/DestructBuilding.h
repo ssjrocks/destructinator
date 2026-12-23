@@ -204,7 +204,7 @@ public:
     // Debris spike (docs/spikes/debris.md): removes this building's debris, then drops N steel pieces
     // (1.5 x 0.3 x 0.3 m, 100 kg) as a ten-layer block centred over Where (world cm), through the game's own
     // debris path. N = 0 only clears.
-    void DropTestDebris(int32 N, const FVector& Where);
+    void DropTestDebris(int32 N, const FVector& Where, double PieceKg = 100.0);
     // What debris put on this building's members and slabs over the last debris step of Seconds: the mass
     // resting there is carried by their nodes until the next call; blows strike now.
     void SetDebrisLoads(TArrayView<const struct FDebrisLoad> Loads, double Seconds);

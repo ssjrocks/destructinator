@@ -27,6 +27,8 @@ struct JoltAccess {
     static constexpr JPH::CollisionGroup::GroupID kVehicleGroup = 1;
     static constexpr JPH::CollisionGroup::SubGroupID kVehicleSubGroups = 8;
 
+    // Jolt's type registry and allocator hooks, set up once for the process (a DebrisWorld does it too).
+    static void init();
     static JPH::PhysicsSystem& system(DebrisWorld& w);
     static JPH::ObjectLayer movingLayer();
     static const JPH::GroupFilterTable* groups(DebrisWorld& w);
