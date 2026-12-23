@@ -8,7 +8,8 @@ namespace {
 
 const TCHAR* const kNames[] = {TEXT("Box"),         TEXT("BoxChamfer"), TEXT("Cornice"),   TEXT("WindowFrame"), TEXT("Chunk"),
                                TEXT("ConcreteEnd"), TEXT("SlabEdge"),   TEXT("BrickCluster"), TEXT("BrickFew"), TEXT("SteelI"),
-                               TEXT("SteelBox"),    TEXT("TimberEnd"),  TEXT("GlassShard")};
+                               TEXT("SteelBox"),    TEXT("TimberEnd"),  TEXT("GlassShard"),
+                               TEXT("GlassPane")};
 static_assert(UE_ARRAY_COUNT(kNames) == static_cast<int32>(EKitMesh::Count), "a name for every kit mesh");
 
 FString MeshPath(EKitMesh Kind) {
@@ -56,6 +57,12 @@ void SetFrame(FKitLook& Look, const FTransform& Box) {
         Look.Offset[I] = static_cast<float>(bAgainst ? -D : D);
     }
     Look.Up = static_cast<uint8>(UpIdx + 3 * Bits);
+}
+
+void Shift(FKitLook& Look, int32 Axis, float Metres) {
+    if (Axis < 0 || Axis > 2) return;
+    const bool bAgainst = ((Look.Up / 3) >> Axis) & 1;
+    Look.Offset[Axis] += bAgainst ? -Metres : Metres;
 }
 
 FTransform WithUpAxis(const FTransform& Box, int32 UpIdx) {

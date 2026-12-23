@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+//
+// A building's facade (docs/kit.md): its era's windows, glass and cladding, drawn as instances of the kit's meshes
+// on the frame and moving with it. The facade is laid out bay by bay and storey by storey; each panel hangs on the four
+// frame nodes at the corners of its bay of a storey, and its parts follow them (bilinearly, so a racked panel leans).
+//
+// Glass breaks when its panel racks, stretches or warps further than its glazing takes, when the members round it go,
+// or under a blast's pressure, and falls as shards; frames, mullions and cladding come away at larger distortions and
+// pressures, as bars and chunks. Both are Jolt debris (ADestructDebris). The facade carries no load and adds none:
+// the solver doesn't know it is there.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "DestructKit.h"
+
+class ADestructBuilding;
+
+struct FDestructFacade {
+    // The kit meshes the parts are drawn with, a component each (ADestructBuilding::FacadeParts). The last is the glass:
+    // one-faced panes, seen only from outside, that cast no shadow and aren't in Lumen's or the ray tracing scene, so
+    // the rooms behind keep their daylight and the player inside sees out.
+    static constexpr EKitMesh kMeshes[] = {EKitMesh::Box, EKitMesh::BoxChamfer, EKitMesh::Cornice, EKitMesh::WindowFrame,
+                                           EKitMesh::GlassPane};
+    static constexpr int32 kGlass = 4;
+
+    explicit FDestructFacade(ADestructBuilding& InB) : B(InB) {}
+    void Create();          // lays the facade out on the frame as it stands
+    void Sync(bool bAll);   // follows the frame (from SyncInstances); breaks what it has distorted too far
+    void DrawLate();        // the moves Sync held back (ADestructBuilding::bDrawLate)
+    void Tick();            // breaks whose time has come (a blast's wave reaches far panes later)
+    void ApplyBlast(const FVector& WorldLocation, double KgTnt);
+    void MemberGone(int32 Member);  // a member the facade hangs on has gone
+    int32 Standing() const { return NumStanding; }
+
+private:
+    enum class EKind : uint8 { Glass, Frame, Cladding };  // how a part breaks: glass first, the rest together
+    struct FPart {
+        FVector3f Lo, Hi;  // as built: m along the panel from its left anchors, out from their plane, up from its bottom
+        FKitLook Look;
+        float Kg = 0;
+        uint8 Mesh = 0;  // in kMeshes
+        EKind Kind = EKind::Cladding;
+        EKitMesh Falls = EKitMesh::Box;  // the debris it breaks into
+        bool bGone = false;
+        int32 Instance = INDEX_NONE;
+    };
+    struct FPanel {
+        uint32 N[4] = {0, 0, 0, 0};  // anchors: left bottom, right bottom, left top, right top
+        float W0 = 1, H0 = 1;        // m, as the facade was laid out
+        int32 First = 0, Count = 0;  // its parts, ordered by mesh
+        // Racking (drift, of the storey's height) and reflected overpressure (kPa) at which its glass breaks, and at
+        // which its frames and cladding come away.
+        float GlassDrift = 0.01f, FrameDrift = 0.05f, GlassKPa = 6.f, FrameKPa = 30.f;
+        float ArealKg = 15.f;  // its glass's mass per m^2 (what a blast's impulse throws)
+        uint8 State = 0;       // 0 whole, 1 its glass gone, 2 all gone
+        bool bLate = false;
+        FVector3f Synced[4];
+    };
+    struct FBlast {
+        FVector At;  // component space, cm
+        double Kg;
+    };
+    struct FPending {
+        int32 Panel;
+        uint8 Want;
+        double Time;
+        bool bBlast;
+        FBlast Blast;
+    };
+
+    void Corners(const FPanel& P, FVector Out[4]) const;  // the anchors now, component space, cm
+    FTransform PartTransform(const FPanel& Pn, const FVector P[4], const FPart& Pt) const;
+    void Place(int32 Panel, const FVector P[4]);  // its parts' transforms, drawn now or late
+    void Apply(int32 Panel);
+    // Breaks the panel to State Want (its glass; or everything). False if this frame's debris is spent: try again.
+    bool Break(int32 Panel, uint8 Want, const FBlast* Blast);
+    void Shatter(const FPart& Pt, int32 Index, const FTransform& T, const FVector& Vel, double CamM, const FBlast* Blast, double ArealKg);
+    void Queue(const FPending& E);
+    void Process();  // the breaks waiting whose time has come, as far as this frame's debris goes
+    void Fall(const FPart& Pt, int32 Index, const FTransform& T, const FVector& Vel, const FBlast* Blast);
+    FVector BlastPush(const FTransform& T, double ArealKg, const FBlast* Blast) const;  // cm/s, component space
+
+    ADestructBuilding& B;
+    TArray<FPanel> Panels;
+    TArray<FPart> Parts;
+    TArray<FTransform> Placed;  // per part, as last placed (component space)
+    TArray<int32> LatePanels;
+    TArray<FPending> Pending;
+    TMultiMap<int32, int32> PanelsOn;  // member -> the panels hanging on it
+    int32 NumStanding = 0;
+    // Debris spent this frame and in all (the debris world's budget: what is left over falls when there is room).
+    int32 ShardsFrame = 0, PiecesFrame = 0, ShardsAll = 0, PiecesAll = 0;
+    uint64 FrameNo = 0;
+    int32 BrokenGlass = 0, BrokenAll = 0, LoggedGlass = 0, LoggedAll = 0;
+};

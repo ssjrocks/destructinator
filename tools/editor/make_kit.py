@@ -18,7 +18,8 @@ EAL = unreal.EditorAssetLibrary
 MP = unreal.MaterialProperty
 PATH = "/Game/Destruct/Kit"
 MESHES = ["Box", "BoxChamfer", "Cornice", "WindowFrame", "Chunk", "ConcreteEnd", "SlabEdge", "BrickCluster",
-          "BrickFew", "SteelI", "SteelBox", "TimberEnd", "GlassShard"]  # EKitMesh, DestructKit.h
+          "BrickFew", "SteelI", "SteelBox", "TimberEnd", "GlassShard",
+          "GlassPane"]  # EKitMesh, DestructKit.h
 # The Custom node's inputs, in the order kit_material.hlsl describes them.
 INPUTS = ["UV0", "UV1", "AX", "AY", "AZ", "NW", "Tint", "Met", "Rough", "Surf", "Up", "Off", "Rnd", "Depth", "CamV"]
 
