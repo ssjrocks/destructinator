@@ -1,0 +1,18 @@
+# The 10-storey steel tower (building 0) felled toward +X (open ground; the 30-storey tower is 55 m off): a felling
+# notch in its columns, the outer line (i = 4) cut on the three lowest storeys, the next (3) on two, the next (2) on
+# the ground storey. The part over the notch drops first, the rest of the frame tips after it through the slabs and
+# beams, and the whole tower comes down toward the cut. "spread 0 80" logs where its mass is, off its centre:
+# before, 8 s and 40 s after the cut (a pile this size takes minutes more to settle all the way: docs/game.md).
+wait 1
+spread 0 80
+debrisinfo
+cutrange 0 4 4 0 4 0 2
+cutrange 0 3 3 0 4 0 1
+cutrange 0 2 2 0 4 0 0
+wait 8
+spread 0 80
+debrisinfo
+wait 32
+spread 0 80
+debrisinfo
+quit

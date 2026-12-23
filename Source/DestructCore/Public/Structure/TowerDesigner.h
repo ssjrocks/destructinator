@@ -51,6 +51,20 @@ struct TowerSpec {
     // Its thickness: the gravity load at most half the wall's design strength (the rest is left for wind, which isn't
     // modelled), at least 250 mm, in 50 mm steps; coreRebar of vertical steel (ACI 318-19 11.6: at least 0.25 %).
     bool core = false;
+    // The floor slab as a diaphragm: each bay's slab as an X of two pinned concrete struts in the floor's plane
+    // (members of its panel), together as stiff in shear as the slab cracked, strong in compression and only as
+    // strong in tension as its bars (slabMesh of its section each way, at fyRebar: welded wire on a steel tower's
+    // composite deck, an estimate). It holds the columns round a lost one in place, so the beams into it stretch and
+    // hang (catenary action) instead of dragging those columns in.
+    bool diaphragm = true;
+    double slabMesh = 0.001;
+    // Steel beams: how far a beam's end turns past yield at its column before the connection breaks (rad), the
+    // beams' material's rotation capacity. Under a lost column the beams also stretch, and their connections turn
+    // further than a seismic test's: NIST TN 1669 pushed down the middle column of full-scale two-bay assemblies from
+    // ten-storey frames, and welded unreinforced flanges with bolted webs (WUF-B, intermediate moment frames) reached
+    // 0.081 rad at their peak load, reduced beam sections (RBS, special moment frames) 0.140, about twice the seismic
+    // values. Here RBS, less the beam's own elastic turn to yield (about 0.01 rad for the 9 m spans).
+    double connectionRotation = 0.13;
     double coreFc = 40e6;
     double coreRebar = 0.005;
     double coreMinWall = 0.25;  // m
@@ -73,6 +87,7 @@ struct DC_API Tower {
     std::vector<std::uint32_t> columns;  // [storey][j][i] flattened
     std::vector<std::uint32_t> beams;
     std::vector<std::uint32_t> braces;
+    std::vector<std::uint32_t> slabStruts;  // spec.diaphragm: two to each panel, in the panels' order
     // The core: its grid bounds (c0 <= i <= c1 and so on, all 0 without one), its upright wall strips and the
     // bands tying them at the floors, and each storey's wall thickness.
     int coreI0 = 0, coreI1 = 0, coreJ0 = 0, coreJ1 = 0;

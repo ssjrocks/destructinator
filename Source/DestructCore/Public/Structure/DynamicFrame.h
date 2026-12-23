@@ -415,6 +415,8 @@ public:
     void memberFrame(std::uint32_t i, Eigen::Vector3d& a, Eigen::Vector3d& b, Eigen::Matrix3d& axes) const;
     // Whether a floor panel still has beams to span between (two opposite edges connected), and is unbroken.
     bool panelActive(std::size_t p) const { return panelActive_[p] != 0; }
+    // A panel's own members (Member::panel: its struts in the floor's plane), gone once it is.
+    const std::vector<std::uint32_t>& panelMembers(std::size_t p) const { return panelMembers_[p]; }
     // A folded member's kink, where it is now (false: not folded).
     bool memberKink(std::uint32_t i, Eigen::Vector3d& kink) const;
 
@@ -428,7 +430,8 @@ public:
     void releaseEnd(std::uint32_t i, int end, FailureMode why = FailureMode::None);
     // Remove a member at once (cut through, blown away). Its mass and load leave with it.
     void breakMember(std::uint32_t i, FailureMode why = FailureMode::None);
-    // Break a floor panel (it falls as debris): its floor load and mass leave the beams it bore on.
+    // Break a floor panel (it falls as debris): its floor load and mass leave the beams it bore on, and its own
+    // members go with it.
     void breakPanel(std::size_t p);
     // Mass resting on a node (debris), on top of its own, until changed: it moves with the node and adds its
     // weight. Wakes a frame at rest (or a sleeping node) only once its average (over addedMassAverage) differs by
@@ -593,6 +596,7 @@ private:
     // wall's bands through its strips' nodes), whether active, and contacts this step.
     std::vector<std::array<std::vector<std::uint32_t>, 4>> panelEdges_;  // empty: nothing there
     std::vector<std::uint8_t> panelActive_;
+    std::vector<std::vector<std::uint32_t>> panelMembers_;  // per panel: members of it (Member::panel)
     std::vector<std::uint8_t> braced_;      // per member: active panels it edges (the slab braces it)
     std::vector<std::uint8_t> floorPanels_; // per member: panels it edged at the start (shares of its floor load)
     double punchStress_ = 0, punchDepth_ = 0;

@@ -128,6 +128,7 @@ namespace {
 // What sets one tower apart from another of the same grid: its members and how the slab sits on the beams.
 struct Framing {
     std::uint32_t material = 0;
+    std::uint32_t beamMaterial = 0;  // the beams' (its rotation capacity is their connections')
     double frameWeight = 0.05;  // share added to the column loads for the frame's own weight
     std::function<std::uint32_t(double Pu, double Mu)> column;   // section for a column carrying Pu and Mu
     std::function<std::uint32_t(double wu, double& depth)> beam;  // section for a beam with factored load wu
@@ -214,7 +215,7 @@ void layOut(const TowerSpec& spec, Tower& t, const Framing& f) {
     auto addBeam = [&](std::uint32_t a, std::uint32_t b, double tributary) {
         double depth = 0;
         const std::uint32_t sec = f.beam(t.designLoad * tributary, depth);
-        const std::uint32_t id = m.addMember(a, b, sec, f.material, MemberRole::Beam);
+        const std::uint32_t id = m.addMember(a, b, sec, f.beamMaterial, MemberRole::Beam);
         m.members[id].lineLoad = {0.0, 0.0, -t.serviceLoad * tributary};
         m.panelLift = std::max(m.panelLift, f.slabLift(depth));
         t.beams.push_back(id);
@@ -236,6 +237,51 @@ void layOut(const TowerSpec& spec, Tower& t, const Framing& f) {
             for (int i = 0; i + 1 < nx; ++i)
                 m.panels.push_back({t.node(i, j, level), t.node(i + 1, j, level), t.node(i + 1, j + 1, level),
                                     t.node(i, j + 1, level)});
+    }
+
+    if (spec.diaphragm) {
+        // Each bay's slab as an X of pinned struts, members of its panel (they go when it does). Their width makes
+        // the X as strong as the slab, and as stiff in shear as the slab cracked (a quarter of G t, an estimate). For
+        // a square bay a wide, two diagonals of area Ad at 45 degrees are E Ad / (sqrt 2 a) stiff in shear, so the
+        // slab's own is Ad = sqrt 2 a t G / E, a band Ad / t wide. In compression a strut is as strong as concrete in
+        // a bottle-shaped strut without the bars of ACI 318-14 23.5 (Table 23.4.3: 0.85 x 0.6 f'c); in tension the
+        // cracks across it open and only the bars hold, both ways crossing them at 45 degrees: slabMesh Ad fy. They
+        // tear after little stretch (an estimate). (Stiffer, the struts set the frame's time step: uncracked, 2.0 ms
+        // against 3.1. A quarter of it is still far stiffer than the columns sideways, which is all the anchoring
+        // needs.)
+        const double fc = m.panelStrength;
+        Material slab = makeConcrete(fc, spec.fyRebar);
+        slab.tensionDuctility = 0.003;
+        const std::uint32_t slabMat = m.addMaterial(slab);
+        const double tSlab = spec.slabThickness;
+        const std::size_t panels = m.panels.size();
+        for (std::size_t p = 0; p < panels; ++p) {
+            const std::array<std::uint32_t, 4> q = m.panels[p];
+            for (int d = 0; d < 2; ++d) {
+                const std::uint32_t a = q[static_cast<std::size_t>(d)], b = q[static_cast<std::size_t>(d + 2)];
+                const double L = (m.nodes[b].pos - m.nodes[a].pos).norm();
+                const double side = L / std::sqrt(2.0);
+                Section st;
+                st.shape = SectionShape::Rectangle;
+                st.depth = st.width = tSlab;  // (an outline for whatever asks; never drawn)
+                const double Ad = std::sqrt(2.0) * side * tSlab * slab.G / slab.E;
+                st.A = 0.25 * Ad;
+                st.Nc = 0.85 * 0.6 * fc * Ad;
+                st.Nt = spec.slabMesh * Ad * spec.fyRebar;
+                // A slab doesn't buckle as a strut would (it is a plate on its beams): bending stiffness enough that
+                // Euler's load is a hundred times the crushing load, which leaves the crushing load all but whole.
+                // Pinned, the strut bends with nothing, so this costs nothing; and it carries no torsion.
+                st.Iy = st.Iz = 100.0 * st.Nc * L * L / (kPi * kPi * slab.E);
+                st.J = 1e-9;
+                st.My = st.Mz = st.Nc * L;
+                st.Vy = st.Vz = st.Nc;
+                st.massPerLength = 0.0;  // the slab's weight is in the beams' line loads
+                const std::uint32_t id = m.addMember(a, b, m.addSection(st), slabMat, MemberRole::SlabStrip);
+                m.members[id].pinned = 3;
+                m.members[id].panel = static_cast<std::int32_t>(p);
+                t.slabStruts.push_back(id);
+            }
+        }
     }
 
     if (core) {
@@ -367,6 +413,7 @@ TowerSpec concreteTowerSpec() {
     TowerSpec spec;
     spec.slabThickness = 0.2;
     spec.deadLoad = 0.2 * 2400.0 * 9.81 + 1.5e3;
+    spec.slabMesh = 0.0018;  // ACI 318-19 24.4.3.2: at least 0.18 % of the slab each way (shrinkage and temperature)
     return spec;
 }
 
@@ -380,6 +427,9 @@ Tower designSteelTower(const TowerSpec& spec) {
     auto beams = std::make_shared<std::map<std::pair<long, long>, std::uint32_t>>();
     Framing f;
     f.material = m.addMaterial(built);
+    Material connected = built;
+    connected.rotationCapacity = spec.connectionRotation;
+    f.beamMaterial = m.addMaterial(connected);
     f.column = [&, boxes](double Pu, double) {  // moments are left to the column reserve
         double b = 0, wall = 0;
         sizeColumn(steel, Pu, spec.storeyHeight, spec.columnReserve, b, wall);
@@ -425,7 +475,7 @@ Tower designConcreteFrame(const TowerSpec& spec, double frameWeight) {
     auto cols = std::make_shared<std::map<std::pair<long, long>, std::uint32_t>>();
     auto beams = std::make_shared<std::map<std::pair<long, long>, std::uint32_t>>();
     Framing f;
-    f.material = m.addMaterial(concrete);
+    f.material = f.beamMaterial = m.addMaterial(concrete);
     f.frameWeight = frameWeight;
     f.column = [&, cols](double Pu, double Mu) {
         double b = 0, rho = 0;

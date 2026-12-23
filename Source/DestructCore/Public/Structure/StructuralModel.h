@@ -171,6 +171,10 @@ struct Member {
     // Load the member carries besides its own weight (floor loads on beams), global, N/m.
     Eigen::Vector3d lineLoad = Eigen::Vector3d::Zero();
     bool failed = false;
+    // The panel (Model::panels) this member is part of, -1 none: a slab's own strength in its plane
+    // (MemberRole::SlabStrip), which goes when the slab falls or breaks. Not drawn, and nothing reaches it but the
+    // slab: tools, blasts and the wrecking ball act on the slab.
+    std::int32_t panel = -1;
 };
 
 struct NodalLoad {

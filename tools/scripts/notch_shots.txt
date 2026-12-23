@@ -1,0 +1,21 @@
+# Pictures of the 10-storey steel tower (building 0) felled with a notch on its +X side (tools/scripts/notch.txt):
+# from the south, side on, the cut side to the left; standing, a picture a second as it goes, and 40 s after the cut.
+waitshaders 600
+wait 2
+cam 8 -65 18 -3 90
+wait 1
+shot notch_0
+cutrange 0 4 4 0 4 0 2
+cutrange 0 3 3 0 4 0 1
+cutrange 0 2 2 0 4 0 0
+shot notch_1
+shot notch_2
+shot notch_3
+shot notch_4
+shot notch_5
+shot notch_6
+shot notch_7
+shot notch_8
+wait 30
+shot notch_40
+quit

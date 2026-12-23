@@ -28,6 +28,10 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 - [ ] Structural solver: frame elements, grillage slabs, wall panels; static equilibrium at load;
       implicit dynamics; capacity checks; plastic hinges; breaking; loss of support -> falling clusters.
       All of DESIGN.md section 12's structure tests pass.
+      *All of section 12's structure tests pass since 0.7.0, the last one a code-designed steel tower carrying the
+      loss of any one ground column at the GSA load (docs/decisions.md, 2026-12-23). Dynamics are explicit, not
+      implicit (decisions, 2026-12-19). Slabs are diaphragms in their own plane, not grillages: nothing out of their
+      plane yet (docs/structure-solver.md, "Not realistic yet").*
 - [x] Generated test block: a 1900s brick walk-up, a 1930s steel-frame tower and a modern concrete tower.
       *All four buildings in the test block (docs/game.md); the walk-up's masonry and timber in
       docs/structure-solver.md.*
@@ -44,7 +48,8 @@ The core loop: walk up to a building, damage its structure, watch it respond.
       shortfall written down.
       *Packaged build (docs/game.md, "Frame time"): a cut column 6.0 / 7.9 ms p50 / p99, the jackhammer
       4.65 / 7.09 ms; the 30-storey drop 110 / 146 ms in 0.4.0, 47 / 87 ms in 0.4.1 (5.5x short: the frame
-      under the pile, the pile itself, which never sleeps, and the GPU).*
+      under the pile, the pile itself, which never sleeps, and the GPU); 11.2 / 30-34 ms in 0.6.0, 5.4-7.4 /
+      21.5-22.7 ms in 0.7.0 (2.7x short at the 99th percentile).*
 - [x] Spike, early in M1: how many Chaos debris bodies hold 120 fps. If too few, evaluate moving rigid bodies
       to Jolt (MIT) before building more on Chaos.
       *About 500 with one actor per piece; Jolt is 3-5x faster on a large pile, and the per-actor overhead

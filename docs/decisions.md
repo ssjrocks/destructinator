@@ -2,6 +2,50 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-23: floors are diaphragms; a steel tower carries the loss of any one column
+
+DESIGN.md section 12 asks that a code-designed frame survive the loss of one column (the GSA alternate-path rule)
+where an under-designed one doesn't. Neither tower did: the bays round a lost interior column fell.
+
+- **Why they fell.** The beams over a lost column can only carry it by hanging from the columns round it (catenary
+  action), and they only hang if those columns are held in place. A floor slab holds them: it is far stiffer in its
+  own plane than the columns are sideways. The model's slabs had weight and punching strength, nothing in their
+  plane, so the beams dragged the columns in instead of stretching (probed: under 170 kN in them and no stretch,
+  with their hinges at 0.2 rad).
+- **Each bay's slab is an X of two pinned concrete struts** (`TowerSpec::diaphragm`, on by default), members of
+  its panel: as stiff in shear as the slab cracked (a quarter of it uncracked, an estimate), strong in compression
+  (ACI 318-14 Table 23.4.3), in tension only as strong as the bars across their cracks. They go when their slab
+  falls or is broken, a C4 hole takes its share of them, and nothing else reaches them. It isn't a grillage of the
+  slab: nothing out of its plane, so a slab still can't span over a lost beam or hang as a membrane, which leaves a
+  lost column on the safe side.
+- **Steel beams' connections turn 0.13 rad before they break** (the beams' material; all steel had the solver's
+  0.05). From NIST TN 1669's column-removal tests of full-scale beam-column assemblies: welded unreinforced flanges
+  with bolted webs (WUF-B, intermediate moment frames) reached 0.081 rad at their peak load, reduced beam sections
+  (RBS, special moment frames) 0.140, about twice the seismic values. RBS, less the beam's own 0.01 rad elastic turn:
+  a modern code-designed frame. At 0.08 the beams let go before they hang, and the bays fall anyway. Columns keep
+  0.05.
+- **What it changes in the game.** The steel towers stand after losing any one ground column, their floors sagging
+  0.8 m over it. The concrete tower stands after losing an interior one, and loses the bays round an edge or corner
+  column. Cutting the steel tower's ground columns along one side now takes the rest with them: one line cut, its
+  frame drops and hangs from the floors behind it (as floors hang from the standing part of real partial
+  collapses); two lines, the next line of columns can't carry the part hanging on it, and the whole tower comes down
+  in its own footprint; a felling notch, deepest at the outer line, brings the whole tower down toward the cut, the
+  back's roof landing 9-18 m out. Before, the part over the cut dropped and the rest stood untouched, even with a
+  notch: the slice the 0.5.1 playtest complained of (the next entry). A frame tower can't tip over whole off one
+  storey's cut, as the block of flats does: it would have to turn on the next line of columns, which would then carry
+  the whole tower's weight.
+- **The test** (`a_steel_tower_carries_its_floors_round_any_one_lost_column_and_an_under_designed_one_does_not`):
+  loaded with 1.2 D + 0.5 L, an interior, an edge and a corner ground column each taken out at once, the steel
+  tower's roof over it is 0.91-0.95 m down after 8 s and nothing else has given way; designed for 0.6 of its loads,
+  the loss of the edge column brings the bays round it down. The concrete tower fails the check (the beam ends over
+  the column, in shear, at the GSA load) and isn't claimed to pass it.
+- **Cost**: half as many members again (970 instead of 650 in the 10-storey tower), a step of 2.74 ms instead of
+  3.12. In the stable step, a member pinned at both ends no longer counts bending stiffness it doesn't have.
+
+The game's scripts that cut one interior column to show a collapse now cut four (`bench.txt`'s tb_collapse,
+`test_block.txt`, `collapse_video.txt`) or a whole face (`collapse_video_face.txt`). `concrete.txt` cuts the steel
+tower's interior column (its floors hang on) and the concrete tower's edge column (the bays round it fall).
+
 ## 2026-12-22: a concrete block of flats, which falls over the way it is cut
 
 From the 0.5.1 playtest: blowing every support on one side of a tower dropped a slice and left the rest standing;

@@ -1,7 +1,12 @@
-# Concrete tower (building 2): one interior ground column cut. The bays around it come down, the rest of
-# the frame holds and everything comes to rest.
+# The 10-storey steel tower (building 0): one interior ground column cut. Its floors hang on the frame round it (the
+# slabs hold the columns there in place, and the beams into the lost column stretch and hang): they sag, nothing
+# falls. Then the concrete tower (building 2): one ground column on its front edge cut. Not designed for the loss of a
+# column, it loses the bays round that one; the rest of its frame holds, and everything comes to rest.
 wait 1
-cut 2 2 2 0
+cut 0 2 2 0
+wait 8
+debrisinfo
+cut 2 2 0 0
 wait 1
 debrisinfo
 wait 4

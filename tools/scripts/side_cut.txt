@@ -1,0 +1,17 @@
+# The 10-storey steel tower (building 0): every ground column on its two lines nearest +X cut at once (10 of 25),
+# the side facing open ground and the 30-storey tower 55 m off. The part over the cut hangs on the rest through the
+# slabs and beams, more than the next line of columns can carry: they buckle, and the whole tower comes down, in
+# its own footprint (before 0.7.0 the part over the cut dropped and the rest stood). tools/scripts/notch.txt fells
+# it toward the cut. "spread 0 80" logs where its mass is, off its centre: before, 8 s and 40 s after the cut (a
+# pile this size takes minutes more to settle all the way: docs/game.md).
+wait 1
+spread 0 80
+debrisinfo
+cutrange 0 3 4 0 4 0 0
+wait 8
+spread 0 80
+debrisinfo
+wait 32
+spread 0 80
+debrisinfo
+quit

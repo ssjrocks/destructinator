@@ -4,7 +4,7 @@ What runs in Unreal today (M1, first pass): a test block with two steel-frame to
 brick walk-up whose structure is simulated live by DestructCore, a first-person player with seven tools, an inspect mode and time controls.
 Everything here was checked in scripted offscreen runs (below); nothing has been played by hand yet.
 
-![The 10-storey tower 4 s after an interior ground column was cut](images/test-block-collapse.jpg)
+![The 10-storey steel tower felled with a notch cut in its columns on one side (the left), tools/scripts/notch_shots.txt: standing, 3 s after the cut, 6 s, and its rubble at 40 s](images/steel-tower-felled.jpg)
 
 ## Map and buildings
 
@@ -23,7 +23,13 @@ atmosphere, real-time sky light, height fog, and five `ADestructBuilding` actors
 Block12, a block of flats with concrete cross walls (docs/structure-solver.md), stands past the concrete tower with
 its front to +Y. Its cross walls carry the part over a cut across to the rest, so cutting away the front of its
 ground storey (a third of its depth or more, best as a notch a few storeys high) makes the whole block lean over and come
-down that way, where the frame towers drop the part over the cut and keep the rest.
+down that way. The frame towers' floors are diaphragms (docs/structure-solver.md): the steel towers carry the loss of
+any one ground column, their floors sagging about 0.8 m over it, and the concrete tower of an interior one; with more
+ground columns gone along one side, the line of frame over them drops and hangs from the floors behind it, swinging
+in under them, and the rest stands; with two lines gone the next line of columns can't carry the part hanging on it,
+and the whole tower comes down in its own footprint (`tools/scripts/side_cut.txt`); with a felling notch on that
+side (the outer line cut on three storeys, the next on two, the next on one) it comes down toward the cut, its mass
+ending 2.3 m that way (`tools/scripts/notch.txt`).
 
 `ADestructBuilding` designs its frame (`System`: steel, concrete, brick walk-up or concrete block of flats;
 `designSteelTower`, `designConcreteTower`, `designWalkup` or `designBlock`), solves it statically, starts the dynamic solver from that state and draws every member
@@ -157,9 +163,11 @@ at work.
 
 Not yet: sound, and debris that breaks when it lands.
 
-`tools/scripts/concrete.txt` cuts an interior ground column of the concrete tower: the bays round it come down
-(about 200 debris pieces), the rest of the frame stands to its 40 m roof, nothing is thrown above it, and the
-building and its debris come to rest 34 s after the cut.
+`tools/scripts/concrete.txt` cuts an interior ground column of the 10-storey steel tower: its floors hang on the frame
+round it, sagging 0.76 m over it, and nothing falls but the column's two halves. Then it cuts a ground column on the
+concrete tower's front edge: the two bays beside it come down, all ten floors of them (119 debris pieces), the rest
+of the frame stands to its 40 m roof (sagging at most 2 cm), nothing is thrown above it, and both buildings and the
+debris come to rest 17 s after the second cut.
 
 ## Test scripts
 
@@ -170,8 +178,9 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/test_block.txt              # scr
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # every tool, by effect
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
-tools/test_game.sh [--packaged]                                            # headless: tools, held tools, C4 on brick and on a floor, debris, concrete and walk-up collapses, the block of flats felled, wrecking ball, crane, standing on a floor; pass/fail
+tools/test_game.sh [--packaged]                                            # headless: tools, held tools, C4 on brick and on a floor, debris, a lost column carried, concrete and walk-up collapses, a steel tower cut along one side and felled with a notch, the block of flats felled, wrecking ball, crane, standing on a floor; pass/fail
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/block_shots.txt             # screenshots of the block of flats falling
+tools/game.sh -DcScriptFile=$PWD/tools/scripts/notch_shots.txt             # screenshots of the steel tower felled with a notch
 tools/video.sh tools/scripts/collapse_video_face.txt build/videos/collapse.mp4  # a 12 s collapse as an MP4
 ```
 
@@ -247,7 +256,8 @@ frame through the X socket, about 40 ms a frame at 1080p (measured with perf: 82
 
 `tools/scripts/bench.txt`: 1920 x 1080, Lumen with hardware ray tracing, uncapped, not presented
 (`--no-present`), RTX 5080 + 24-thread CPU, 2026-12-19. "Collapse" is the 8 s from the moment an interior ground
-column of the 10-storey tower is cut.
+column of the 10-storey tower is cut. (Since 0.7.0 the script cuts its four middle columns: one alone no longer
+brings anything down. Measured again below.)
 
 | Build | | frame p50 | frame p99 | worst | solver p50 / p99 | GPU p50 |
 |---|---|---|---|---|---|---|
@@ -259,6 +269,11 @@ column of the 10-storey tower is cut.
 So the packaged game holds 120 fps through a collapse, at the 99th percentile, on this PC (a second run:
 5.8 ms p50, 7.3 ms p99). The worst frame
 (10.5 ms) is the one in which the column goes.
+
+0.7.0 (2026-12-23, packaged, 2 runs), the four middle ground columns cut (by 8 s about 2000 t of the tower's middle
+has come down as 427 debris pieces): at rest **4.6-5.0 ms p50, 6.0-8.8 ms p99**; collapse **5.0-5.2 ms p50,
+6.6-7.4 ms p99, 9.4 ms worst**, the structure solver 0.76-0.80 / 1.40-1.64 ms. Still 120 fps at the 99th
+percentile.
 
 The first run of a fresh install is slower for its first 10-20 s: the graphics driver compiles a few hundred
 pipelines (`LogPSOHitching` in the log; 10.9 ms p50 and 31 ms p99 frames in that window). The driver keeps
@@ -277,7 +292,11 @@ Same setup, packaged (Development), `--fps 0 --no-present`:
   **4.65 ms p50, 7.09 ms p99, 9.2 ms worst** (215 / 141 fps); the structure solver 0.34 / 1.74 ms. So this holds
   120 fps at the 99th percentile.
 - `tools/scripts/bench_drop30.txt`: all 49 ground columns of the 30-storey steel tower cut at once, 30 s.
-  **11.2-11.3 ms p50, 30-34 ms p99, 38-41 ms worst** (3 runs, 2026-12-22; 0.4.1: 47.2 / 87.0 / 93.8 ms; 0.4.0:
+  0.7.0: **5.4-7.4 ms p50, 21.5-22.7 ms p99, 29.5-32.7 ms worst**, the structure solver 2.3-2.5 / 16.8-18.8 ms (2
+  runs, 2026-12-23). Its floors now hold together as diaphragms: 1720-1800 debris pieces, against about 2470 before,
+  and none of them moving 35-45 s after the cut (0.6.0: 95 still moving 111 s after it). Whether that is all of the
+  gain isn't measured.
+  0.6.0: **11.2-11.3 ms p50, 30-34 ms p99, 38-41 ms worst** (3 runs, 2026-12-22; 0.4.1: 47.2 / 87.0 / 93.8 ms; 0.4.0:
   110 ms p50, 146 ms p99). Three changes since 0.4.1: buildings have no Unreal collision (boxes stand in near the
   player), instanced meshes no longer have their render state remade every frame (that made Lumen recapture
   every card: 20 ms of GPU a frame), and the debris world steps on a worker alongside the buildings (docs/
@@ -320,6 +339,14 @@ solver) the fall takes 9.1-9.2 ms of solver a frame at the median and 15-16.5 ms
   through a pile of steel like a bulldozer, and stands on the ground under it.
 - Frames take 15-60 s to come to rest after a cut, and in the core's runs one of the concrete cuts, (1, 1), had
   two nodes still creeping at 1-2 cm/s after 90 s.
+- The 10-storey steel tower brought down whole (`side_cut.txt`, `notch.txt`) doesn't come to rest in 3 minutes
+  (4 runs, 2026-12-23): 189 s after the cut 310 of its 329 nodes are asleep and 25 of its 280 debris pieces are
+  still moving, at up to 2 cm/s; the debris shifting on sleeping nodes wakes them (2-5 % changes in their load,
+  thousands of times a minute), and they wake debris. In the core alone (`dc_collapse 150 0 0 rows=2`) a few loose
+  column ends lying in the heap crawl at 1-2 cm/s for minutes. Its mass has stopped moving by 8 s.
+- Once in testing (2026-12-23, `side_cut.txt`) the debris report gave the debris' mass centre as NaN: a piece at an
+  invalid position. The debris world now takes out any piece a step leaves non-finite, and logs it ("went
+  non-finite", which fails `tools/test_game.sh`); it hasn't happened since in five runs, and the cause is unknown.
 - Debris used to be spawned full length, its ends inside the columns' and neighbours' boxes, and Jolt kept
   pushing the jammed pieces apart at under a millimetre a second for ever: the pile never slept and the
   building under it never came to rest. Cutting pieces to their clear size fixed that; any new kind of debris
@@ -333,6 +360,8 @@ solver) the fall takes 9.1-9.2 ms of solver a frame at the median and 15-16.5 ms
 - Debris pieces are left out of Lumen's scene (`dc.Debris.Lumen 0`): lit and shadowed, but they don't bounce
   light (docs/spikes/debris.md).
 - Members draw as plain boxes and plates; the modular Nanite kit is still to do.
+- A tower's floor slab holds the frame in its own plane through struts that aren't drawn (docs/structure-solver.md):
+  a slab whose struts have torn or crushed still looks whole, until its beams go and it falls.
 - Debris doesn't break when it lands. A brick chunk thrown off the top of a toppling wall at 15-20 m/s lands
   whole and slides on: in `walkup.txt` a handful of the 2000 pieces end 20-35 m past the walls (the test allows
   1 % beyond 30 m from the centre). The fastest pieces are no faster than a fall could make them (`debrisawake`
@@ -355,7 +384,8 @@ solver) the fall takes 9.1-9.2 ms of solver a frame at the median and 15-16.5 ms
   1/30 s frame while it is awake (70 us for each 0.26 ms step; its sleeping nodes still work out their forces each
   step), 0 while asleep (2026-12-22, headless). Debris pieces carry only the walls' and slabs' own mass, so the
   finishes and furniture (about 1 300 t of its 5 400 t) are gone once it breaks up.
-- After the 30-storey drop the heap settles: 111 s after the cut 95 of its 2471 pieces are still moving (the rest
+- After the 30-storey drop the heap settles (0.7.0: all of its 1720-1800 pieces still 35-45 s after the cut; the
+  rest of this item is 0.6.0's): 111 s after the cut 95 of its 2471 pieces are still moving (the rest
   frozen or asleep) and 1680 of the frame's 1707 nodes are asleep, and the settled heap costs 0.48 ms a frame
   (headless; it was 2400 pieces and a third of the frame awake for minutes in 0.4.1). The frame doesn't rest on the
   debris: floors that pancake onto a layer of debris close on it, and pieces caught between two floors are

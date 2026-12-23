@@ -1,5 +1,6 @@
 # Frame-time benchmark on the test block (run uncapped: tools/game.sh --fps 0 --no-present).
-# 8 s with everything at rest, then 8 s from the moment an interior ground column of the 10-storey tower goes.
+# 8 s with everything at rest, then 8 s from the moment the four middle ground columns of the 10-storey tower go
+# (until 0.7.0 one interior column: now its floors hang on the frame round it, and nothing falls).
 # The CSV profiler acts on start/stop a frame late and writes its file then: never stop and start it around the
 # frames being measured (it costs ~50 ms in that frame).
 waitshaders 600
@@ -12,7 +13,7 @@ exec csvprofile stop
 wait 1
 exec csvprofile start
 wait 0.5
-cut 0 2 2 0
+cutrange 0 1 2 1 2 0 0
 bench 8 tb_collapse
 exec csvprofile stop
 wait 2

@@ -234,7 +234,8 @@ end's contact sphere moves it 0.005 mm; debris on a 50 kg beam tip damps it by 2
 stays at rest while 0-200 kg more shifts on and off it, and is lifted once nothing is left on it; a node at rest
 on the ground sleeps on under 200 kg of new debris, and a cantilever's tip in the air wakes for 5 kg.
 
-Designed steel towers, one ground column cut suddenly, ground at z = 0 (`dc_bench`, 16 threads):
+Designed steel towers, one ground column cut suddenly, ground at z = 0 (`dc_bench`, 16 threads; before the floors
+were diaphragms, which changed this: see "Floors as diaphragms" below):
 
 | Tower | Cut | Result | Speed |
 |---|---|---|---|
@@ -249,7 +250,7 @@ Cutting each of ten ground columns in turn: no node above the 40 m roof, at most
 roof is 28 m/s), at rest after 15-60 s.
 
 The designed 10-storey concrete tower (4x4 bays of 9 m), each ground column on one quarter cut in turn
-(`dc_collapse 90 i j concrete`):
+(`dc_collapse 90 i j concrete`; before the floors were diaphragms):
 
 | Cut (i, j) | Slabs left of 160 | At rest after |
 |---|---|---|
@@ -269,6 +270,65 @@ rad, more than the 0.1 rad their bars take. Steel results didn't change with any
 Before slab contact was capped at punching shear, beam ends landing on the floor below hit like steel on
 steel (tens of MN against columns good for 10 MN), the neighbouring columns buckled and the collapse
 spread through most of the building. Real slabs punch through first.
+
+### Floors as diaphragms, and a lost column (2026-12-23)
+
+Why the bays round a cut interior column fell: the beams into it couldn't hang. With nothing to hold the columns
+round it in place, the beams over the lost column dragged them in instead of stretching. Watched at the 10-storey
+tower's fifth floor over a cut centre column, with the connections allowed to turn without limit: the beams' axial
+force stayed under 170 kN and their length 9.000 m while their hinges passed 0.2 rad, and the node fell at 2.4 m/s.
+A real floor slab is far stiffer in its own plane than the columns are sideways, and that is what lets the beams
+into a lost column stretch and carry it as cables (catenary action).
+
+- **The slab in its plane** (`TowerSpec::diaphragm`, on by default in both towers): each bay's slab is an X of two
+  pinned concrete struts corner to corner, members of their panel (`Member::panel`). Together they are as stiff in
+  shear as the slab cracked (a quarter of G t uncracked, an estimate; uncracked, they set the step at 2.0 ms against
+  3.1), as strong in compression as a bottle-shaped strut without the bars of ACI 318-14 23.5 (Table 23.4.3, 0.85 x
+  0.6 f'c), and in tension only as strong as the bars across their cracks (`slabMesh` each way: 0.18 % in the
+  concrete tower, ACI 318-19 24.4.3.2's least; 0.1 % of welded wire in the steel tower's composite deck, an
+  estimate), torn after 0.3 % stretch (an estimate). They have no mass (the slab's weight is in its beams' line
+  loads) and bend with nothing, so they don't slow the step by their bending (pinned at both ends, a member's
+  bending no longer counts in the stable step: the towers' X braces gain the same). They aren't drawn; tools, blasts
+  and the wrecking ball act on the slab, not on them; they go when their slab falls or is broken, and a hole blown
+  in a slab by C4 takes its share of them.
+- **The steel beams' connections turn 0.13 rad** before they break (`TowerSpec::connectionRotation`, the beams'
+  material; columns keep the steel default, 0.05). Under a lost column a beam also stretches, and its connections
+  turn further than in a seismic test: in NIST TN 1669's full-scale tests of two-bay assemblies from ten-storey
+  frames, the middle column pushed down, welded unreinforced flanges with bolted webs (WUF-B, intermediate moment
+  frames) reached 0.081 rad at their peak load and reduced beam sections (RBS, special moment frames) 0.140, about
+  twice the seismic values. The tower has RBS-type connections, less about 0.01 rad of the beam's own elastic turn.
+  (At 0.08 rad, a WUF-B frame's, the beams over a lost interior column let go before they can hang, and the bays fall.)
+
+Results, `dc_collapse 8 i j [options]`, at the towers' own loads (D + 0.5 L):
+
+| Tower | Cut | Result |
+|---|---|---|
+| 10-storey steel | interior (2, 2) | stands: the floors over it sag 0.76 m and stop by 9 s; nothing else gives way |
+| | edge (2, 0), corner (0, 0) | stand the same way (at most 0.6 m/s anywhere) |
+| | the front line (5 columns, `rows=1`) | its frame drops and hangs from the floors behind it, swinging in under them (its roof 7 m in at 8 s, down 32 m at rest); the rest stands |
+| | two lines (10 of 25, `rows=2`) | the part over them hangs on the next line, pulled 4.6 m in, and leans the back 3 m toward the cut; that line's columns buckle under it, and the whole tower comes down in its own footprint. Without the slabs' struts the two lines dropped and the rest stood untouched |
+| | a felling notch (`wedge=3`: the front line cut on 3 storeys, the next on 2, the next on 1) | the whole tower comes down toward the cut, the back rows' roof landing 9-10 m out (`wedge=4`, 18 m). Without the struts the back two lines stood untouched |
+| the same, designed for 0.6 of its loads (`under=0.6`) | interior, corner | stand |
+| | edge | the columns beside it buckle and the bays round it fall |
+| 30-storey steel | interior (3, 3), (1, 1); edge (3, 0), (1, 0); corner (0, 0) | stands (at most 0.8 m/s anywhere) |
+| 10-storey concrete | interior (2, 2) | stands |
+| | edge (2, 0), corner (0, 0) | the beams over it let go in bending, and the bays round it fall: 2 bays of each floor for the edge |
+
+The check of GSA 2016 and UFC 4-023-03 (nonlinear dynamic, the column taken out at once, the floors loaded with
+1.2 D + 0.5 L; `gsa` in `dc_collapse`) is a core test,
+`a_steel_tower_carries_its_floors_round_any_one_lost_column_and_an_under_designed_one_does_not`: the steel tower's
+roof over the lost column is 0.91, 0.93 and 0.95 m down after 8 s for an interior, an edge and a corner column, at
+rest and nothing else given way; designed for 0.6 of its loads, an edge column's loss brings 11 m of it down and 477
+members give way. The concrete tower doesn't pass: at 1.2 D + 0.5 L the ends of the beams over a lost interior
+column fail in shear at once (40 of them in 0.5 s) and the bays round it fall. It is designed for gravity alone;
+an alternate-path design would give it more stirrups and continuous bottom bars, which `designConcreteTower` doesn't
+do.
+
+What they cost: the 10-storey steel tower has 970 members instead of 650, and steps 2.74 ms instead of 3.12 (set
+by the struts' stretching at the floors' nodes); the 30-storey, 6150 instead of 3990 at 2.05 ms instead of 2.19.
+12 s of collapse (`dc_collapse 12`, 16 threads): two rows of the 10-storey tower cut, 2.63 s (1.35 s without the
+struts, when less of it came down); all 49 ground columns of the 30-storey, 8.23 s (9.40 s); two of its rows,
+9.82 s (7.44 s).
 
 ### Brick walk-up: masonry and timber
 
@@ -529,19 +589,19 @@ slab search is 70 % of the solver's CPU time in the 30-storey drop (perf, 24 s f
 
 ## Not realistic yet
 
-- **No floor slabs as members.** Their weight reaches the beams by tributary width, but their strength
-  doesn't. In real buildings a composite concrete floor acts as a membrane and ties the frame together, and
-  it's often why a steel building survives losing an interior column. Without it the interior-cut results
-  above are on the pessimistic side. Next: slab grillage members with membrane action.
+- **Floor slabs are only diaphragms.** Their strength in their own plane is there (struts, above), and the struts,
+  pinned, hang as cables once tilted, but a slab doesn't bend: it can't span over a lost beam or act with its beams
+  as a composite section. Its strength as a hanging membrane is its mesh's alone (a composite deck's steel sheet
+  isn't counted). In NIST's column-loss studies a composite floor adds markedly to what its frame carries, so a lost
+  column is on the safe side here.
 - Members don't collide with each other, only nodes with slabs, the ground and frozen rubble: a falling beam
   passes through a column, and debris lands on the nodes it hits, not along its whole length. Rubble still
   moving (not frozen) doesn't hold nodes up: they sink through it until it freezes.
 - Columns are single elements per storey, so they can't buckle geometrically: buckling is a capacity check,
   then the residual-strength model above.
-- A slab has no strength of its own beyond punching: it can't span over a lost beam or tie the frame as
-  a membrane.
-- No wind or lateral design in the tower designer, and no alternate-path design (GSA, UFC 4-023-03): neither
-  kind of designed frame survives losing an interior column without the bays round it falling.
+- No wind or lateral design in the tower designer, and no alternate-path design (GSA, UFC 4-023-03). The steel
+  tower passes the alternate-path check as designed (its connections RBS-type, its floors diaphragms); the concrete
+  tower doesn't (its edge and corner columns at its own loads, an interior column at the GSA load).
 - Concrete members are one material: the bars aren't modelled apart from the concrete, so tools cut
   reinforced concrete like plain concrete, and a column that has spalled can't be left hanging on its bars.
 - Concrete beams are rectangles under the slab; the slab's flange (T-beam action) isn't counted.

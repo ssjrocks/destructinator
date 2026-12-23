@@ -195,6 +195,9 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     const std::size_t nP = model.panels.size();
     panelEdges_.assign(nP, {});
     panelActive_.assign(nP, 1);
+    panelMembers_.assign(nP, {});
+    for (std::uint32_t i = 0; i < nM; ++i)
+        if (const std::int32_t p = model.members[i].panel; p >= 0 && std::size_t(p) < nP) panelMembers_[p].push_back(i);
     panelCorner_.assign(nN, 0);
     double extent = 1.0;
     // The members from corner a to corner b: step by step to the nearest node further along the line between them.
@@ -303,6 +306,8 @@ void DynamicFrame::setElementProperties(std::size_t i) {
 }
 
 void DynamicFrame::rebuildTopology() {
+    // Slabs whose beams have gone fall first: their own members go with them, before anything below counts them.
+    if (!panelActive_.empty()) updatePanels();
     const std::size_t nN = x_.size(), nM = el_.size();
     nodeAdjStart_.assign(nN + 1, 0);
     for (std::size_t i = 0; i < nM; ++i) {
@@ -342,7 +347,6 @@ void DynamicFrame::rebuildTopology() {
             if (el_[a >> 1].pinned & ((a & 1u) ? 2 : 1)) unpinEnd(a >> 1, int(a & 1u));
         }
     }
-    if (!panelActive_.empty()) updatePanels();
     updateStability();
     topologyDirty_ = stabilityDirty_ = false;
 }
@@ -362,6 +366,7 @@ void DynamicFrame::updatePanels() {
         // A slab spans one way between two opposite edges, or both ways.
         if ((edge[0] && edge[2]) || (edge[1] && edge[3])) continue;
         panelActive_[p] = 0;
+        for (const std::uint32_t mi : panelMembers_[p]) removeMember(mi, FailureMode::None, DynamicEvent::Kind::Removed);
         for (const auto& run : panelEdges_[p])
             for (const std::uint32_t mi : run) {
                 // The slab falls (it becomes debris): its floor load and mass leave the beams it bore on, each of
@@ -421,11 +426,14 @@ void DynamicFrame::updateStability() {
         const Element& e = el_[i];
         const double L = e.L0;
         // Gershgorin row sums of the element stiffness: translation and rotation rows (per bending plane, with
-        // shear deformation where the section has it).
+        // shear deformation where the section has it). Pinned at both ends, a member doesn't bend: only its
+        // stretching and twist count.
         const double EIy = e.EIy / (1 + e.phiY), EIz = e.EIz / (1 + e.phiZ);
-        const double t = 2.0 * e.EA / L + 24.0 * std::max(EIy, EIz) / (L * L * L);
-        const double rr = std::max((4 + e.phiY + std::abs(2 - e.phiY)) * EIy, (4 + e.phiZ + std::abs(2 - e.phiZ)) * EIz) / L +
-                          2.0 * e.GJ / L;
+        const bool truss = e.pinned == 3;
+        const double t = 2.0 * e.EA / L + (truss ? 0.0 : 24.0 * std::max(EIy, EIz) / (L * L * L));
+        const double rr =
+            (truss ? 0.0 : std::max((4 + e.phiY + std::abs(2 - e.phiY)) * EIy, (4 + e.phiZ + std::abs(2 - e.phiZ)) * EIz) / L) +
+            2.0 * e.GJ / L;
         kt[e.n0] += t; kt[e.n1] += t;
         kr[e.n0] += rr; kr[e.n1] += rr;
     }
@@ -766,7 +774,7 @@ void DynamicFrame::membersNear(const Eigen::Vector3d& p, double r,
                                std::vector<std::pair<std::uint32_t, double>>& out) const {
     out.clear();
     for (std::uint32_t i = 0; i < el_.size(); ++i) {
-        if (state_[i].failed) continue;
+        if (state_[i].failed || model_.members[i].panel >= 0) continue;  // (a slab's own: the slab is what's near)
         const Element& e = el_[i];
         const Eigen::Vector3d a = x_[e.n0], b = x_[e.n1];
         const double t = nearestAlong(a, b, p);
@@ -782,8 +790,9 @@ double DynamicFrame::applyBlast(const Eigen::Vector3d& at, double kgTnt) {
     const double reach = blastReach(kgTnt);
     std::vector<Eigen::Vector3d> give(x_.size(), Eigen::Vector3d::Zero());
     // Members: sampled every 25 cm or so along their length; each piece shows its section's outline to the blast.
+    // (A slab's own members are the slab, pushed below.)
     for (std::uint32_t i = 0; i < el_.size(); ++i) {
-        if (state_[i].failed) continue;
+        if (state_[i].failed || model_.members[i].panel >= 0) continue;
         const Element& e = el_[i];
         Eigen::Vector3d a, b;
         Eigen::Matrix3d axes;
@@ -2229,7 +2238,7 @@ int DynamicFrame::advance(double seconds, Striker& s) {
         const double reach = s.radius + 0.3 + s.v.norm() * seconds +
                              0.5 * (g + s.pull.norm() / s.mass) * seconds * seconds + fastest_ * seconds;
         for (std::uint32_t i = 0; i < el_.size(); ++i) {
-            if (state_[i].failed) continue;
+            if (state_[i].failed || model_.members[i].panel >= 0) continue;  // (the ball meets the slab itself)
             const Section& sec = model_.sections[model_.members[i].section];
             const double wide = sec.width + (sec.pieces > 1 ? (sec.pieces - 1) * sec.pitch : 0.0);
             const double r = 0.5 * std::hypot(sec.depth, wide) + reach;
@@ -2404,6 +2413,7 @@ bool DynamicFrame::memberKink(std::uint32_t i, Eigen::Vector3d& kink) const {
 void DynamicFrame::breakPanel(std::size_t p) {
     if (p >= panelActive_.size() || !panelActive_[p]) return;
     panelActive_[p] = 0;
+    for (const std::uint32_t mi : panelMembers_[p]) removeMember(mi, FailureMode::None, DynamicEvent::Kind::Removed);
     for (const auto& run : panelEdges_[p])
         for (const std::uint32_t mi : run) {
             if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);

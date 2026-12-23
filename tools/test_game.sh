@@ -4,7 +4,10 @@
 # Headless game test (no rendering, no GPU): runs tools/scripts/tools.txt in the game with -nullrhi and
 # checks by effect, from the log, that each tool did what it should and the frame settled afterwards; then
 # tools/scripts/push_debris.txt, that the player's capsule pushes a debris pile; then tools/scripts/concrete.txt,
-# that the concrete tower loses only the bays round a cut column and comes to rest; then tools/scripts/walkup.txt,
+# that the steel tower's floors hang on round a cut interior column, and that the concrete tower loses only the bays
+# round a cut edge column, and both come to rest; then tools/scripts/side_cut.txt and notch.txt, that the steel tower cut
+# along one side comes down whole, in its footprint, and felled with a notch comes down whole toward the cut; then
+# tools/scripts/walkup.txt,
 # that the brick walk-up arches over a cut pier, and after a long cut in a party wall loses the floors on that
 # side, keeps the rest of its walls, throws nothing far and comes to rest; then tools/scripts/block.txt, that the
 # concrete block of flats stands with its front cut back and with C4 through one of its walls, and that a felling
@@ -42,9 +45,9 @@ expect "lance: 13.8 % after 5 s more"          'tool status: 13\.[6-9] % of the 
 expect "five C4 blocks placed"                 'tool status: 2\.85 kg on this member, 2\.3 kg cuts it through'
 expect "C4 cuts the column"                    'Detonated 2\.85 kg of C4 on 1 members, 1 cut through'
 expect "the frame comes to rest"               'DcScript: all buildings at rest'
-errors() {
-    if grep -qE "DcScript: bad command|wait timed out|Fatal error|Assertion failed" "$log"; then
-        echo "FAIL errors in the log:"; grep -E "DcScript: bad command|wait timed out|Fatal error|Assertion failed" "$log" | head -5
+errors() {  # (a debris piece whose pose a step made NaN is removed, and logged as "went non-finite")
+    if grep -qE "DcScript: bad command|wait timed out|Fatal error|Assertion failed|went non-finite" "$log"; then
+        echo "FAIL errors in the log:"; grep -E "DcScript: bad command|wait timed out|Fatal error|Assertion failed|went non-finite" "$log" | head -5
         fail=1
     fi
 }
@@ -65,16 +68,49 @@ errors
 
 run concrete "$@" || { echo "test_game: the concrete run failed" >&2; exit 1; }
 expect "concrete script ran to the end"        'DcScript: quit'
-expect "the cut concrete tower comes to rest"  'DcScript: all buildings at rest'
-# Building 2 is the 10-storey concrete tower (40 m). "building 2: ... highest H m", in order.
-high=$(grep -oE 'building 2: .*highest [0-9.]+ m' "$log" | sed -E 's/.*highest ([0-9.]+) m/\1/')
-pieces=$(grep -oE 'DcScript: [0-9]+ debris pieces' "$log" | tail -1 | grep -oE '[0-9]+')
+expect "the cut towers come to rest"           'DcScript: all buildings at rest'
 check2() {  # check2 DESCRIPTION CONDITION DETAIL
     if [ "$2" = 1 ]; then echo "ok   $1"; else echo "FAIL $1 ($3)"; fail=1; fi
 }
+# Building 0 is the 10-storey steel tower: 8 s after its interior column is cut (the first debrisinfo), the only
+# debris is the column's own two halves, and its floors over it have sagged and stopped (0.76 m; dc_collapse 0.76).
+first=$(grep -oE 'DcScript: [0-9]+ debris pieces' "$log" | head -1 | grep -oE '[0-9]+')
+sag0=$(grep -oE 'building 0: .*deepest sag of the frame standing [0-9.]+ m' "$log" | head -1 | sed -E 's/.*standing ([0-9.]+) m/\1/')
+check2 "the steel tower's floors hang on round the cut column" "$([ "${first:-9}" -le 2 ] && echo 1 || echo 0)" "${first:-?} debris pieces"
+check2 "they sag over it, under 1.5 m"         "$(echo "${sag0:-9}" | awk '{print ($1 >= 0.2 && $1 <= 1.5)}')" "deepest sag ${sag0:-?} m"
+# Building 2 is the 10-storey concrete tower (40 m). "building 2: ... highest H m", in order. Its two bays beside the
+# cut edge column fall, all ten floors of them: 119 debris pieces (with the steel column's 2).
+high=$(grep -oE 'building 2: .*highest [0-9.]+ m' "$log" | sed -E 's/.*highest ([0-9.]+) m/\1/')
+pieces=$(grep -oE 'DcScript: [0-9]+ debris pieces' "$log" | tail -1 | grep -oE '[0-9]+')
 check2 "nothing is thrown above its roof"       "$(echo "$high" | awk '$1 > 41 {f=1} END {print 1 - f}')" "highest: $(echo $high)"
 check2 "the rest of its frame stands"           "$(echo "$high" | tail -1 | awk '{print ($1 >= 39.9)}')" "highest: $(echo $high)"
-check2 "only the bays round the column fall"    "$([ "${pieces:-0}" -gt 100 ] && [ "${pieces:-0}" -lt 320 ] && echo 1 || echo 0)" "$pieces debris pieces"
+check2 "only the bays round the column fall"    "$([ "${pieces:-0}" -gt 60 ] && [ "${pieces:-0}" -lt 250 ] && echo 1 || echo 0)" "$pieces debris pieces"
+errors
+
+# Building 0, the 10-storey steel tower (40 m): tools/scripts/side_cut.txt cuts its two lines of ground columns nearest
+# +X, tools/scripts/notch.txt cuts a felling notch on that side. "spread 0:" lines: where its mass is, off its centre
+# (m), before, 8 s and 40 s after the cut. 4 runs each, 2026-12-23: the side cut brings all of it down to 7.3 m, its
+# mass 0.3-0.5 m toward the cut; the notch, down to 4.2-4.7 m, its mass 2.2-2.3 m toward the cut.
+side() {  # side NAME: the last spread's "X Y" and the last highest point of building 0, and debris on the others
+    sp=$(grep -oE 'spread 0: .*all [0-9]+ t at \(-?[0-9.]+, -?[0-9.]+, -?[0-9.]+\) m' "$log" | tail -1 |
+         sed -E 's/.*all [0-9]+ t at \((-?[0-9.]+), (-?[0-9.]+), -?[0-9.]+\) m/\1 \2/')
+    top=$(grep -oE 'building 0: .*highest [0-9.]+ m' "$log" | tail -1 | sed -E 's/.*highest ([0-9.]+) m/\1/')
+    others=$(grep -oE 'building [1234]: .* [0-9.]+ t of debris' "$log" | tail -4 | sed -E 's/.* ([0-9.]+) t of debris/\1/')
+}
+run side_cut "$@" || { echo "test_game: the side-cut run failed" >&2; exit 1; }
+expect "side-cut script ran to the end"         'DcScript: quit'
+side
+check2 "cut on one side, the whole tower comes down" "$(echo "${top:-99}" | awk '{print ($1 <= 10)}')" "highest ${top:-?} m"
+check2 "in its own footprint"                   "$(echo "${sp:-9 9}" | awk '{print ($1 >= -1.5 && $1 <= 1.5 && $2 >= -1.5 && $2 <= 1.5)}')" "mass off centre (x y): ${sp:-?}"
+check2 "no debris rests on the other buildings" "$(echo "$others" | awk '$1 > 0.5 {f=1} END {print 1 - f}')" "t of debris on buildings 1-4: $(echo $others)"
+errors
+
+run notch "$@" || { echo "test_game: the notch run failed" >&2; exit 1; }
+expect "notch script ran to the end"            'DcScript: quit'
+side
+check2 "a felling notch brings the whole tower down" "$(echo "${top:-99}" | awk '{print ($1 <= 10)}')" "highest ${top:-?} m"
+check2 "it falls toward the cut"                "$(echo "${sp:--9 9}" | awk '{print ($1 >= 1.2 && $2 >= -1.0 && $2 <= 1.0)}')" "mass off centre (x y): ${sp:-?}"
+check2 "no debris rests on the other buildings" "$(echo "$others" | awk '$1 > 0.5 {f=1} END {print 1 - f}')" "t of debris on buildings 1-4: $(echo $others)"
 errors
 
 run walkup "$@" || { echo "test_game: the walk-up run failed" >&2; exit 1; }

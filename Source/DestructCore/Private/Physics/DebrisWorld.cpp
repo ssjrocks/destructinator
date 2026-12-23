@@ -201,6 +201,17 @@ struct DebrisWorld::Impl {
     float fastestEver = 0;
     double groundBottom = std::numeric_limits<double>::infinity();  // the lowest ground's lowest point (z)
     std::uint64_t fellOut = 0;
+    // Pieces whose pose a step made non-finite (NaN or infinite). Each is put back where it was before that step
+    // and removed at the end of the advance, before it can spread the NaN through its contacts; the first few are
+    // described on stderr, with what it was made as (born, per slot).
+    std::uint64_t nonFinite = 0;
+    struct Born {
+        Eigen::Vector3f centre = Eigen::Vector3f::Zero(), half = Eigen::Vector3f::Zero(), velocity = Eigen::Vector3f::Zero();
+        float kg = 0;
+        std::uint32_t advance = 0;
+    };
+    std::vector<Born> born;
+    std::vector<std::uint32_t> broken;
     std::uint32_t fastestPiece = 0, fastestAdvance = 0;
     Eigen::Vector3f fastestAt = Eigen::Vector3f::Zero(), fastestVelocity = Eigen::Vector3f::Zero();
     std::vector<std::uint32_t> moved;
@@ -1058,8 +1069,10 @@ std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::
         m->stillTime.push_back(0);
         m->anchor.emplace_back();
         m->awakeMark.push_back(0);
+        m->born.emplace_back();
     }
     b->SetUserData(slot);
+    m->born[slot] = {centre.cast<float>(), half.cast<float>(), velocity.cast<float>(), float(massKg), m->advanceNo};
     m->frozen[slot] = 0;
     m->stillTime[slot] = 0;
     m->vel[slot] = velocity.cast<float>();
@@ -1348,6 +1361,34 @@ int DebrisWorld::advance(double dt) {
             const JPH::uint64 slot = nl.GetUserData(id);
             if (nl.GetMotionType(id) != JPH::EMotionType::Dynamic || slot >= m->cur.size()) continue;
             m->cur[slot] = m->read(id);
+            if (!m->cur[slot].p.allFinite() || !m->cur[slot].q.coeffs().allFinite()) {
+                // Back where it was before this step, still, and out of the world at the end of the advance (bi:
+                // the locking body interface).
+                const Eigen::Vector3f was = m->prev[slot].p;
+                const JPH::RVec3 at(was.x(), was.y(), was.z());
+                if (std::find(m->broken.begin(), m->broken.end(), std::uint32_t(slot)) == m->broken.end()) {
+                    if (m->nonFinite < 8) {
+                        const Impl::Born& o = m->born[slot];
+                        std::fprintf(stderr,
+                                     "DebrisWorld: piece %u went non-finite in step %d of advance %u: it was at (%.2f %.2f %.2f) "
+                                     "moving %.2f m/s; made %u advances ago at (%.2f %.2f %.2f), half (%.4f %.4f %.4f) m, %.1f kg, "
+                                     "moving (%.2f %.2f %.2f) m/s; removed\n",
+                                     unsigned(slot), i, m->advanceNo, double(was.x()), double(was.y()), double(was.z()),
+                                     double(m->vel[slot].norm()), m->advanceNo - o.advance, double(o.centre.x()),
+                                     double(o.centre.y()), double(o.centre.z()), double(o.half.x()), double(o.half.y()),
+                                     double(o.half.z()), double(o.kg), double(o.velocity.x()), double(o.velocity.y()),
+                                     double(o.velocity.z()));
+                    }
+                    ++m->nonFinite;
+                    m->broken.push_back(std::uint32_t(slot));
+                }
+                if (was.allFinite() && m->prev[slot].q.coeffs().allFinite())
+                    bi.SetPositionAndRotation(id, at, JPH::Quat(m->prev[slot].q.x(), m->prev[slot].q.y(), m->prev[slot].q.z(),
+                                                                m->prev[slot].q.w()), JPH::EActivation::DontActivate);
+                bi.SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                m->cur[slot] = m->prev[slot];
+                continue;
+            }
             ++m->awake;
             if (i == steps - 1) m->awakeSlots.push_back(std::uint32_t(slot));
             if (m->stamp[slot] != m->advanceNo) {
@@ -1356,6 +1397,12 @@ int DebrisWorld::advance(double dt) {
             }
         }
     }
+
+    for (const std::uint32_t s : m->broken) {
+        removePiece(s);
+        m->awakeSlots.erase(std::remove(m->awakeSlots.begin(), m->awakeSlots.end(), s), m->awakeSlots.end());
+    }
+    m->broken.clear();
 
     // Fallen off the edge of the ground: gone.
     if (std::isfinite(m->groundBottom)) {
@@ -1547,7 +1594,7 @@ std::size_t DebrisWorld::massNear(double x, double y, double radius, double& kg,
     for (std::uint32_t s = 0; s < m->piece.size(); ++s) {
         if (m->piece[s].IsInvalid()) continue;
         const JPH::RVec3 c = nl.GetCenterOfMassPosition(m->piece[s]);
-        if (std::hypot(double(c.GetX()) - x, double(c.GetY()) - y) > radius) continue;
+        if (!(std::hypot(double(c.GetX()) - x, double(c.GetY()) - y) <= radius)) continue;  // (and NaN)
         ++count;
         kg += m->mass[s];
         centre += m->mass[s] * Eigen::Vector3d(double(c.GetX()), double(c.GetY()), double(c.GetZ()));
@@ -1595,12 +1642,13 @@ std::string DebrisWorld::describeAwake(int n) const {
                       std::to_string(m->notSupported) + " unsupported, " + std::to_string(m->notClear) + " passing or pinched, " +
                       std::to_string(m->notYet) + " still for under " + std::to_string(m->s.freezeTime) + " s\n";
     {
-        char fb[260];
+        char fb[320];
         std::snprintf(fb, sizeof fb, "fastest piece ever %.1f m/s: piece %u, %u advances ago, at (%.1f %.1f %.1f) v (%.1f %.1f %.1f); "
-                      "%llu fell off the ground's edge\n",
+                      "%llu fell off the ground's edge, %llu went non-finite\n",
                       double(m->fastestEver), m->fastestPiece, m->advanceNo - m->fastestAdvance, double(m->fastestAt.x()),
                       double(m->fastestAt.y()), double(m->fastestAt.z()), double(m->fastestVelocity.x()), double(m->fastestVelocity.y()),
-                      double(m->fastestVelocity.z()), static_cast<unsigned long long>(m->fellOut));
+                      double(m->fastestVelocity.z()), static_cast<unsigned long long>(m->fellOut),
+                      static_cast<unsigned long long>(m->nonFinite));
         out += fb;
     }
     {

@@ -6,7 +6,7 @@
 //
 // Usage: dc_collapse [seconds] [column i] [column j] [trace | follow N T] [concrete] [under=F] [walkup] [width=N]
 //                    [floors=N] [bays=N] [rows=N] [wedge=N] [brace=N] [braceforce=MN] [beam=F] [reserve=F] [live=F]
-//                    [ry=F] [nocut] [core] [cuty=F]
+//                    [ry=F] [nocut] [core] [cuty=F] [nodiaphragm] [joint=R] [gsa]
 // concrete: the concrete tower. floors=N, bays=N: the tower's size (10 and 4 by default; the game's tallest is 30
 // and 6). rows=N: cut every ground column in the first N rows (j < N) instead of one, and print each row line's
 // roof every second (how far it has dropped and leans), to tell a block toppling from one coming straight down.
@@ -15,7 +15,9 @@
 // bay; rows=N cuts the ground braces over the cut too), braceforce=MN what each brace is sized to carry, beam=F beams
 // sized for F times their load, reserve=F the column reserve, live=F the live load present, ry=F the steel's expected
 // strength over its nominal; nocut: nothing cut. core: a concrete core (TowerSpec::core); cuty=F cuts every ground column,
-// wall strip and brace in front of y = F m, with the rows' report. DC_EVENTS=1 prints failures every half second (by kind and role, and
+// wall strip and brace in front of y = F m, with the rows' report. nodiaphragm: slabs without their struts
+// (TowerSpec::diaphragm off); joint=R the steel beams' connection rotation capacity; gsa: the floors loaded with
+// 1.2 D + 0.5 L (GSA 2016, UFC 4-023-03), not the spec's analysis load. DC_EVENTS=1 prints failures every half second (by kind and role, and
 // ground columns by row); DC_GROUND=1 the ground storey's column forces by row every 0.1 s for 3 s. under=F: designed for F times its loads, then loaded fully (under-designed).
 // walkup: the brick walk-up instead; i is the wall (0 front, 1 right, 2 rear, 3 left), j the pier or strip, and
 // width=N takes out N of them side by side from there.
@@ -49,6 +51,9 @@ int main(int argc, char** argv) {
     const double seconds = argc > 1 ? std::atof(argv[1]) : 20.0;
     const int ci = argc > 2 ? std::atoi(argv[2]) : 2, cj = argc > 3 ? std::atoi(argv[3]) : 2;
     bool concrete = false, walkup = false, nocut = false, core = false, block = false, floorsSet = false, baysSet = false;
+    bool diaphragm = true;
+    double joint = -1;  // the steel beams' connection rotation capacity, rad (-1: the spec's)
+    bool gsa = false;
     int cutStoreys = 1;  // block: how many storeys cuty= cuts, from the ground
     double cutY = -1, coreRho = 0, coreWall = 0;
     double under = 1.0;
@@ -59,6 +64,9 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[a], "walkup") == 0) walkup = true;
         if (std::strcmp(argv[a], "nocut") == 0) nocut = true;
         if (std::strcmp(argv[a], "core") == 0) core = true;
+        if (std::strcmp(argv[a], "nodiaphragm") == 0) diaphragm = false;
+        if (std::strncmp(argv[a], "joint=", 6) == 0) joint = std::atof(argv[a] + 6);
+        if (std::strcmp(argv[a], "gsa") == 0) gsa = true;
         if (std::strcmp(argv[a], "block") == 0) block = true;
         if (std::strncmp(argv[a], "storeys=", 8) == 0) cutStoreys = std::atoi(argv[a] + 8);
         if (std::strncmp(argv[a], "floors=", 7) == 0) floorsSet = true;
@@ -133,13 +141,16 @@ int main(int argc, char** argv) {
         spec.bracing = bracing;
         spec.braceForce = braceForce * 1e6;
         spec.core = core;
+        spec.diaphragm = diaphragm;
+        if (joint > 0) spec.connectionRotation = joint;
         if (coreRho > 0) spec.coreRebar = coreRho;
         if (coreWall > 0) spec.coreMinWall = coreWall;
         TowerSpec designed = spec;
         designed.deadLoad *= under;
         designed.liveLoad *= under;
         Tower t = concrete ? designConcreteTower(designed) : designSteelTower(designed);
-        for (const std::uint32_t b : t.beams) t.model.members[b].lineLoad /= under;
+        const double loadFactor = gsa ? (1.2 * spec.deadLoad + 0.5 * spec.liveLoad) / t.serviceLoad : 1.0 / under;
+        for (const std::uint32_t b : t.beams) t.model.members[b].lineLoad *= loadFactor;
         const std::uint32_t someColumn = t.column(1, 1, 0) != Tower::kNone ? t.column(1, 1, 0) : t.column(1, 0, 0);
         const Section& col = t.model.sections[t.model.members[someColumn].section];
         const Section& beam = t.model.sections[t.model.members[t.beams[5]].section];
@@ -209,6 +220,8 @@ int main(int argc, char** argv) {
     // As in the game: loose members leave the frame (there they go on as Jolt debris). DC_KEEPLOOSE keeps them.
     ds.detachLoosePieces = std::getenv("DC_KEEPLOOSE") == nullptr;
     if (const char* pf = std::getenv("DC_PARALLEL_FROM")) ds.parallelFrom = std::size_t(std::atol(pf));  // threads
+    // DC_ROTCAP=R: steel connections' plastic rotation at fracture (rad; DynamicSettings::rotationCapacity).
+    if (const char* rc = std::getenv("DC_ROTCAP")) ds.rotationCapacity = std::atof(rc);
     DynamicFrame f(model, ds);
     if (st.ok) f.startFromStatic(st);
     std::printf("  %zu nodes, %zu members; stable step %.3f ms\n", f.nodeCount(), f.memberCount(), 1e3 * f.stableStep());
@@ -218,7 +231,7 @@ int main(int argc, char** argv) {
     if (std::getenv("DC_FIRST")) {
         // Step by step for the first moments after the cut, every event with the member's actions at that step.
         static const char* kinds[] = {"released", "buckled", "crushed", "removed", "detached", "folded"};
-        static const char* roles[] = {"column", "beam", "brace", "slab", "wall"};
+        static const char* roles[] = {"column", "beam", "brace", "slab strut", "wall"};
         const double until = f.time() + std::atof(std::getenv("DC_FIRST"));
         int shown = 0;
         while (f.time() < until && shown < 60) {
@@ -301,7 +314,7 @@ int main(int argc, char** argv) {
     std::vector<std::vector<Snap>> hist;
     // Failure events per half second: [role 0 column / 1 beam / 2 brace][kind released ... folded][mode]; and
     // the columns that fail on each storey up to the fourth, by row line (y / span).
-    int counts[4][6][6] = {};
+    int counts[5][6][6] = {};  // by role: column, beam, brace, wall, slab strut
     int byRow[4][16] = {};
     const bool events = std::getenv("DC_EVENTS") != nullptr;
     double roofTop = 0;
@@ -310,7 +323,8 @@ int main(int argc, char** argv) {
         f.advance(frame);
         for (const DynamicEvent& ev : f.takeEvents()) {
             const MemberRole role = model.members[ev.member].role;
-            ++counts[role == MemberRole::Column ? 0 : role == MemberRole::Brace ? 2 : role == MemberRole::Wall ? 3 : 1][int(ev.kind)][int(ev.mode)];
+            ++counts[role == MemberRole::Column ? 0 : role == MemberRole::Brace ? 2 : role == MemberRole::Wall ? 3 : role == MemberRole::SlabStrip ? 4 : 1]
+                    [int(ev.kind)][int(ev.mode)];
             if (role == MemberRole::Column && ev.kind != DynamicEvent::Kind::Detached && ev.kind != DynamicEvent::Kind::Removed) {
                 const Eigen::Vector3d p0 = model.nodes[model.members[ev.member].n0].pos;
                 const int storey = int(std::lround(p0.z() / 4.0)), row = int(std::lround(p0.y() / 9.0));
@@ -374,8 +388,8 @@ int main(int argc, char** argv) {
         if (events && k % 30 == 0) {
             static const char* kinds[] = {"released", "buckled", "crushed", "removed", "detached", "folded"};
             std::printf("  events to %.1f s:", k * frame);
-            static const char* roles[] = {"column", "beam", "brace", "wall"};
-            for (int r = 0; r < 4; ++r)
+            static const char* roles[] = {"column", "beam", "brace", "wall", "slab strut"};
+            for (int r = 0; r < 5; ++r)
                 for (int kd = 0; kd < 6; ++kd)
                     for (int md = 0; md < 6; ++md)
                         if (counts[r][kd][md])

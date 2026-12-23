@@ -1,4 +1,4 @@
-# Test block: overview, inspect colours, then one interior ground column of the 10-storey tower cut.
+# Test block: overview, inspect colours, then the four middle ground columns of the 10-storey tower cut.
 waitshaders 600
 wait 3
 cam -45 -45 22 -14 45
@@ -8,7 +8,7 @@ inspect 1
 wait 1
 shot tb_inspect
 inspect 0
-cut 0 2 2 0
+cutrange 0 1 2 1 2 0 0
 wait 1.5
 shot tb_cut_1s
 wait 3

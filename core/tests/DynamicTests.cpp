@@ -1057,7 +1057,9 @@ TEST(dynamic_results_do_not_depend_on_the_thread_count) {
         ds.groundZ = 0;
         DynamicFrame f(t.model, ds);
         f.startFromStatic(st);
-        f.breakMember(t.column(1, 1, 0));  // an interior cut: connections let go and floors fall
+        // The four middle columns cut: the floors over them span 27 m, their connections let go and they fall.
+        for (const auto [i, j] : {std::make_pair(1, 1), std::make_pair(2, 1), std::make_pair(1, 2), std::make_pair(2, 2)})
+            f.breakMember(t.column(i, j, 0));
         f.advance(1.0);
         std::vector<Vector3d> x;
         for (std::size_t n = 0; n < f.nodeCount(); ++n) x.push_back(f.position(static_cast<std::uint32_t>(n)));
@@ -1651,4 +1653,58 @@ TEST(a_block_of_flats_stands_and_a_felling_notch_tips_all_of_it) {
     std::printf("    notch: after 3 s the roof's front line moved %.2f m, its back %.2f m (toward the front: negative)\n", front, back);
     CHECK(back < -3.0);                 // the back leans over too
     CHECK(std::abs(front - back) < 2.0);  // with the front: one piece
+}
+
+TEST(a_steel_tower_carries_its_floors_round_any_one_lost_column_and_an_under_designed_one_does_not) {
+    // The alternate-path check of GSA 2016 and UFC 4-023-03 (nonlinear dynamic): under 1.2 D + 0.5 L, a ground
+    // column is taken out at once, and the floors over it must hang on what is left without the bays round it
+    // coming down. The 10-storey steel tower as designed (its slabs diaphragms, its beams' connections RBS-type):
+    // an interior, an edge and a corner column, each in turn. Its floors sag over the lost column and come to rest,
+    // nothing else gives way. The same tower designed for 0.6 of its loads and loaded fully: the columns beside a
+    // lost edge column buckle and the bays round it fall. (The concrete tower isn't designed for it, and doesn't pass:
+    // at this load the ends of the beams over a lost interior column fail in shear. docs/structure-solver.md.)
+    struct Lost {
+        double sag = 0, fastest = 0;
+        int gaveWay = 0;  // members failed, let go or buckled, besides the cut
+    };
+    auto lose = [](double under, int i, int j, double seconds) {
+        TowerSpec spec;
+        spec.floors = 10;
+        TowerSpec designed = spec;
+        designed.deadLoad *= under;
+        designed.liveLoad *= under;
+        Tower t = designSteelTower(designed);
+        const double gsa = (1.2 * spec.deadLoad + 0.5 * spec.liveLoad) / t.serviceLoad;
+        for (const std::uint32_t b : t.beams) t.model.members[b].lineLoad *= gsa;
+        const SolveResult st = solveStatic(t.model);
+        CHECK(st.ok);
+        DynamicSettings ds;
+        ds.groundZ = 0;
+        ds.detachLoosePieces = true;
+        DynamicFrame f(t.model, ds);
+        f.startFromStatic(st);
+        const std::uint32_t cut = t.column(i, j, 0), roof = t.node(i, j, spec.floors);
+        f.breakMember(cut);
+        f.advance(seconds);
+        Lost r;
+        r.sag = t.model.nodes[roof].pos.z() - f.position(roof).z();
+        for (std::uint32_t n = 0; n < f.nodeCount(); ++n) r.fastest = std::max(r.fastest, f.velocity(n).norm());
+        for (std::uint32_t m = 0; m < f.memberCount(); ++m) {
+            const DynamicMemberState& s = f.member(m);
+            if (m != cut && (s.failed || s.released[0] || s.released[1] || s.buckled)) ++r.gaveWay;
+        }
+        std::printf("    %scolumn (%d, %d) lost: after %.0f s the roof over it is %.2f m down, fastest node %.3f m/s, %d members "
+                    "gave way\n",
+                    under < 1 ? "under-designed, " : "", i, j, seconds, r.sag, r.fastest, r.gaveWay);
+        return r;
+    };
+    for (const auto [i, j] : {std::make_pair(2, 2), std::make_pair(2, 0), std::make_pair(0, 0)}) {
+        const Lost r = lose(1.0, i, j, 8.0);
+        CHECK(r.gaveWay == 0);
+        CHECK(r.sag > 0.05 && r.sag < 1.5);
+        CHECK(r.fastest < 0.1);
+    }
+    const Lost weak = lose(0.6, 2, 0, 5.0);
+    CHECK(weak.gaveWay > 20);
+    CHECK(weak.sag > 10.0);
 }

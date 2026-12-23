@@ -243,6 +243,8 @@ void ADestructBuilding::DrawnEnds(int32 Member, FVector& A, FVector& B) const {
 
 void ADestructBuilding::MemberTransforms(int32 Member, TArray<FTransform, TInlineAllocator<4>>& Out) const {
     Out.Reset();
+    // A slab's own members (its strength in its plane, Member::panel) are the slab, which is drawn as itself.
+    if (Frame->model().members[Member].panel >= 0) return;
     Eigen::Vector3d A, B;
     Eigen::Matrix3d Axes;
     Frame->memberFrame(static_cast<uint32>(Member), A, B, Axes);
@@ -592,6 +594,7 @@ int32 ADestructBuilding::HandleEvents() {
     int32 Pieces = 0;
     for (const DynamicEvent& Ev : Frame->takeEvents()) {
         ++EventCount;
+        if (Frame->model().members[Ev.member].panel >= 0) continue;  // a slab's own: the slab falls as itself
         if (Ev.kind == DynamicEvent::Kind::Removed || Ev.kind == DynamicEvent::Kind::Detached) {
             SpawnMemberDebris(static_cast<int32>(Ev.member), Ev);
             ++Pieces;
@@ -1328,6 +1331,10 @@ bool ADestructBuilding::BreachSlab(int32 Panel, const FVector& WorldAt, double R
         Frame->breakPanel(static_cast<std::size_t>(Panel));
         return true;
     }
+    // Otherwise the hole takes its share of the slab's strength in its plane (its diaphragm struts).
+    const double Left = 1.0 - H.Hole.GetArea() / (S.X * S.Y);
+    for (const uint32 Strut : Frame->panelMembers(static_cast<std::size_t>(Panel)))
+        if (!Frame->member(Strut).failed && Frame->member(Strut).remaining > Left) Frame->setMemberRemaining(Strut, Left);
     if (H.First == INDEX_NONE) {
         H.First = Slabs->GetInstanceCount();
         TArray<FTransform> Hidden;
@@ -1553,10 +1560,16 @@ FString ADestructBuilding::DescribeMotion() const {
     if (!Frame) return TEXT("no frame");
     double Fastest = 0, Highest = -1e300;
     uint32 FastNode = 0;
+    double Sag = 0;  // the furthest a joint still held up by the supports is below where it was built
+    uint32 SagNode = 0;
     for (uint32 N = 0; N < Frame->nodeCount(); ++N) {
         if (Frame->nodeMass(N) <= 0) continue;
         if (Frame->velocity(N).norm() > Fastest) Fastest = Frame->velocity(N).norm(), FastNode = N;
         Highest = FMath::Max(Highest, Frame->position(N).z());
+        if (N < uint32(Frame->model().nodes.size()) && Frame->nodeSupported(N)) {
+            const double Down = Frame->model().nodes[N].pos.z() - Frame->position(N).z();
+            if (Down > Sag) Sag = Down, SagNode = N;
+        }
     }
     if (Fastest > 20.0 || (Fastest > 0 && !Frame->atRest())) {
         const Eigen::Vector3d V = Frame->velocity(FastNode), X = Frame->position(FastNode);
@@ -1659,7 +1672,8 @@ FString ADestructBuilding::DescribeMotion() const {
                                       int32(Frame->nodesOnRubble()), int32(Frame->rubbleCount()), WS.rubble,
                                       Frame->rubbleStats().starts, Frame->rubbleStats().overlapping,
                                       1e3 * Frame->rubbleStats().deepest, Frame->rubbleStats().pushed)
-                    : FString());
+                    : FString()) +
+           FString::Printf(TEXT("; deepest sag of the frame standing %.2f m (node %u)"), Sag, SagNode);
 }
 
 FString ADestructBuilding::DescribeMember(int32 Member) const {

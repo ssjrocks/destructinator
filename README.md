@@ -6,17 +6,18 @@ and watch what physics says happens next: loads finding new paths through the st
 burning for as long as it really would, water flooding a hull until it capsizes.
 
 **Status: early: a test block, not a game yet.** Two steel-frame towers (10 and 30 storeys), a concrete tower, a
-brick walk-up and a 12-storey concrete block of flats stand in Unreal, their structure simulated live: cut a column
-and the frame finds new load paths, or the floors above it come down onto their own rubble; cut away the front of
-the block of flats and the whole block falls over that way. A first-person player has eight tools, held and worked in
+brick walk-up and a 12-storey concrete block of flats stand in Unreal, their structure simulated live: cut a steel
+tower's column and its floors hang on the frame round it; cut its columns along one side and the whole tower comes
+down with them, or cut a felling notch there and it falls that way; cut away the front of the block of flats and the
+whole block falls over that way. A first-person player has eight tools, held and worked in
 view: hammer, sledge, jackhammer, angle grinder, cutting torch, thermal lance, C4 that breaches brick and concrete and blows holes in floors
 and blasts what is near, and a wrecking ball on a truck crane; with an inspect mode and time controls, all
 checked in scripted offscreen runs. In the packaged game (1080p, Lumen with hardware ray tracing, RTX 5080) the
-10-storey tower's collapse runs at 5.2 ms a frame at the median and 8.0 ms at the 99th percentile, so 120 fps; the
-30-storey drop at about 12 ms at the median, with 30-33 ms frames at the 99th percentile still to bring down; the
-block of flats' fall at 4.9 ms and 7.2 ms.
+10-storey tower's middle coming down runs at 5.0-5.2 ms a frame at the median and 6.6-7.4 ms at the 99th percentile,
+so 120 fps; the 30-storey drop at 5.4-7.4 ms at the median, with 21-23 ms frames at the 99th percentile still to
+bring down; the block of flats' fall at 4.9 ms and 7.2 ms.
 
-![Steel-frame tower after an interior column was cut](docs/images/test-block-collapse.jpg)
+![The 10-storey steel tower felled with a notch cut in its columns on one side (the left): standing, the part over the notch dropping, the rest leaning over after it, and its rubble](docs/images/steel-tower-felled.jpg)
 
 ![The block of flats felled by a notch cut in its front: standing, leaning over toward the cut, and its rubble](docs/images/block-of-flats-felled.jpg)
 
