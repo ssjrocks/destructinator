@@ -81,8 +81,8 @@ struct Journal {
         if (!f) return;
         const std::uint8_t head[3] = {std::uint8_t(op), std::uint8_t(ints.size()), std::uint8_t(nums.size())};
         std::fwrite(head, 1, 3, f);
-        std::fwrite(ints.begin(), sizeof(std::uint32_t), ints.size(), f);
-        std::fwrite(nums.begin(), sizeof(double), nums.size(), f);
+        if (ints.size()) std::fwrite(ints.begin(), sizeof(std::uint32_t), ints.size(), f);
+        if (nums.size()) std::fwrite(nums.begin(), sizeof(double), nums.size(), f);
     }
 };
 
