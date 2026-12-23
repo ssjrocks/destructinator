@@ -45,6 +45,10 @@ struct FDestructMapInfo {
     TArray<FString> Credits;  // to show in game: the data's sources and licences
 };
 
+struct FCityBuf;
+struct FCityLive;
+struct FCityMeshes;
+
 UCLASS()
 class DESTRUCTGAME_API ADestructCity : public AActor {
     GENERATED_BODY()
@@ -77,6 +81,18 @@ public:
     // The top surface at a point (map metres): its height above the terrain and what it is.
     FString FloorAt(double X, double Y) const;
 
+    // Breakable buildings (docs/maps.md, "Breakable buildings"): a building near the player, or one a collapsing
+    // neighbour's debris may reach, is designed from its record on a worker thread (DestructCore's ArchetypeDesigner)
+    // and an ADestructBuilding takes its massing's place; an untouched one at rest goes back to massing once the
+    // player has moved away. Script commands "citybuilding X Y", "cityhold X Y", "citycut X Y STOREYS" and
+    // "cityinfo" (map metres); false for other commands.
+    static bool RunCommand(UWorld* World, const TArray<FString>& Args);
+    bool IsDesigning() const;                    // a design under way, or one a script asked for not yet live
+    int32 BuildingAt(double X, double Y) const;  // the building whose footprint holds a map point, or INDEX_NONE
+    int32 LiveCount() const;
+    virtual void Tick(float DeltaSeconds) override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
     double OriginZ = 0;      // m above NAVD88 at world Z = 0
     double LoadSeconds = 0;  // the whole load
     FBox2D Rect = FBox2D(ForceInit);  // the map's extent, local metres
@@ -89,15 +105,40 @@ private:
     void SpawnSky();
     void SpawnPlayerStart();
     UMaterialInstanceDynamic* Look(int32 Index);
+    // Building I's massing (prisms of its parts, or of its footprint) into Out, per look; false if a roof couldn't
+    // be triangulated.
+    bool AddMassing(int32 I, TMap<int32, FCityBuf>& Out) const;
+    class UDestructCityMesh* MakeTileMesh(TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections, int32& Triangles);
+    void FillTileMesh(UProceduralMeshComponent* C, TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections,
+                      int32& Triangles);
+    void RebuildMassing(int32 Tile);  // the tile's buildings that aren't live
+    void UpdateLive(double Now);
+    void GoLive(int32 I);
+    void BackToMassing(int32 I);
+    void AddDebrisGround(const FBox2D& Around);  // the ground tiles that reach into a map rectangle, as debris solids
+    void AddDebrisMassing(int32 I);
+    void RemoveDebrisMassing(int32 I);
+    int32 MembersDamaged(int32 I) const;  // members gone or cut into, of a live building
 
     TSharedPtr<dc::map::MapFile> Map;
-    TSharedPtr<struct FCityMeshes> Meshes;  // geometry being gathered, per tile and look
+    TSharedPtr<FCityMeshes> Meshes;  // geometry being gathered, per tile and look
+    TSharedPtr<FCityLive> Live;      // each building's state: massing, being designed, live
+    int32 TilesX = 1, TilesY = 1;
+    bool bFlipWinding = false;
+    TArray<TArray<int32>> PartsOf;        // building -> its parts
+    TArray<int32> BuildingTile;           // building -> the tile its massing is in, or INDEX_NONE
+    TArray<TArray<int32>> TileBuildings;  // tile -> its buildings
+    TArray<FBox2D> BuildingBox;           // footprint bounds, map metres
     FVector2D Spawn = FVector2D::ZeroVector;
     double SpawnYaw = 0;
     FString Stats;
 
     UPROPERTY()
     TArray<TObjectPtr<UProceduralMeshComponent>> Tiles;
+    UPROPERTY()
+    TArray<TObjectPtr<UProceduralMeshComponent>> GroundTiles;   // per tile and the ground beyond the map, or null
+    UPROPERTY()
+    TArray<TObjectPtr<UProceduralMeshComponent>> MassingTiles;  // per tile, or null
     UPROPERTY()
     TArray<TObjectPtr<UInstancedStaticMeshComponent>> Props;
     UPROPERTY()

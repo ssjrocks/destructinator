@@ -148,9 +148,11 @@ dc::physics::DebrisWorld& ADestructDebris::W() {
         S.maxSolids = 65536;
         S.threads = AutoDebrisThreads();
         Sim = MakeShared<DebrisWorld>(S);
-        // The ground: the test block's 2 km square, top at z = 0, 100 m deep so nothing fast goes through it.
-        FlatGround = static_cast<int32>(Sim->addSolid(Eigen::Vector3d(0, 0, -50), Eigen::Quaterniond::Identity(),
-                                                      Eigen::Vector3d(1000, 1000, 50), dc::physics::SolidKind::Ground));
+        // The ground: the test block's 2 km square, top at z = 0, 100 m deep so nothing fast goes through it. A city
+        // map gives its own streets and terrain instead (ADestructCity::AddDebrisGround).
+        if (!ADestructCity::Get(GetWorld()))
+            FlatGround = static_cast<int32>(Sim->addSolid(Eigen::Vector3d(0, 0, -50), Eigen::Quaterniond::Identity(),
+                                                          Eigen::Vector3d(1000, 1000, 50), dc::physics::SolidKind::Ground));
     }
     return *Sim;
 }
@@ -435,6 +437,24 @@ void ADestructDebris::FollowGround() {
         Followed.Add(A, At);
         CoverGround(At, V ? 3200.0 : 4800.0);
     }
+}
+
+int32 ADestructDebris::AddMeshSolid(const TArray<FVector>& World, const TArray<int32>& Triangles) {
+    if (World.Num() < 3 || Triangles.Num() < 3) return INDEX_NONE;
+    std::vector<Eigen::Vector3f> V;
+    V.reserve(World.Num());
+    for (const FVector& P : World) V.emplace_back(float(P.X / 100.0), float(P.Y / 100.0), float(P.Z / 100.0));
+    std::vector<std::uint32_t> I(Triangles.Num());
+    for (int32 K = 0; K < Triangles.Num(); ++K) I[K] = static_cast<std::uint32_t>(Triangles[K]);
+#if 0  // DebrisWorld::addMeshSolid: coming on main
+    const uint32 Id = W().addMeshSolid(V, I, dc::physics::SolidKind::Ground);
+#else
+    const uint32 Id = UINT32_MAX;
+#endif
+    if (Id == UINT32_MAX) return INDEX_NONE;
+    if (SolidOwner.Num() <= int32(Id)) SolidOwner.SetNum(Id + 1);
+    SolidOwner[Id] = {};
+    return static_cast<int32>(Id);
 }
 
 void ADestructDebris::RemoveSolid(int32 Id) {

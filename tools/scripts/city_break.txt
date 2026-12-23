@@ -1,0 +1,18 @@
+# Breakable city buildings on Bryant Park (tools/test_game.sh; docs/maps.md, "Breakable buildings"): the 6-storey
+# building of 1930 on the north side of West 40th Street (map point -35.9, -97.6) is made breakable, with its
+# neighbours, as the player walks up to it; its two lowest storeys are cut through, it comes down between them,
+# and the pile comes to rest on the street, the ground behind it and its neighbours' massing or frames.
+wait 2
+cam -34.5 63.3 1.7 5 90
+citybuilding -35.9 -97.6
+citywait 120
+wait 2
+cityinfo
+debrisinfo
+citycut -35.9 -97.6 0 1
+wait 8
+cityinfo
+waitrest 120
+cityinfo
+debrisinfo
+quit

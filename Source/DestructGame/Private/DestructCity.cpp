@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "DestructCity.h"
 #include "DestructCityMesh.h"
+#include "DestructBuilding.h"
+#include "DestructDebris.h"
 
 #include "Map/MapFile.h"
+#include "Structure/ArchetypeDesigner.h"
 
+#include "Async/Async.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -22,6 +26,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerStart.h"
 #include "HAL/FileManager.h"
 #include "Hash/CityHash.h"
@@ -50,6 +55,27 @@ TAutoConsoleVariable<int32> CVarFlipWinding(
     TEXT("Reverse the city meshes' triangle winding when they are built (0 or 1; for checking which side faces out)."));
 
 constexpr double kTile = 250.0;  // m: one mesh component a tile, for culling and, later, streaming
+
+// Breakable buildings (docs/maps.md).
+TAutoConsoleVariable<int32> CVarBreakable(
+    TEXT("dc.City.Breakable"), 1,
+    TEXT("Swap breakable buildings (archetype structures) in for the city's massing near the player (0 off)."));
+TAutoConsoleVariable<float> CVarLiveRadius(
+    TEXT("dc.City.LiveRadius"), 60.f, TEXT("m from the player (to a footprint's bounds) within which buildings are made breakable."));
+TAutoConsoleVariable<int32> CVarMaxLive(
+    TEXT("dc.City.MaxLive"), 8,
+    TEXT("Breakable buildings live at once; one a collapse may reach goes live past it, up to twice as many."));
+TAutoConsoleVariable<int32> CVarDesignThreads(
+    TEXT("dc.City.DesignThreads"), 2, TEXT("Buildings designed at once, each on its own thread."));
+constexpr double kAimRange = 400.0;  // m: a building the player aims at within this goes live (tools reach that far)
+constexpr double kForget = 5.0;      // s: an untouched building no longer wanted for this long goes back to massing
+constexpr double kCell = 25.0;       // m: cells of the building lookup
+
+FVector2D MapOf(const FVector& World) { return FVector2D(World.X / 100.0, -World.Y / 100.0); }
+double BoxDistance(const FBox2D& B, const FVector2D& P) {
+    const double DX = FMath::Max3(B.Min.X - P.X, 0.0, P.X - B.Max.X), DY = FMath::Max3(B.Min.Y - P.Y, 0.0, P.Y - B.Max.Y);
+    return FMath::Sqrt(DX * DX + DY * DY);
+}
 
 // Looks: colour (linear), metallic, roughness for M_Structure's parameters. Ground and street first, then roofs and
 // the facade looks, then the markings.
@@ -189,16 +215,20 @@ struct FPolygonGrid {
 
 }  // namespace
 
+// One look's geometry: triangles of world positions, normals and texture coordinates.
+struct FCityBuf {
+    TArray<FVector> V;
+    TArray<int32> T;
+    TArray<FVector> N;
+    TArray<FVector2D> UV;
+};
+
 // Geometry gathered per tile and look, then made into mesh sections in one go.
 struct FCityMeshes {
-    struct FBuf {
-        TArray<FVector> V;
-        TArray<int32> T;
-        TArray<FVector> N;
-        TArray<FVector2D> UV;
-    };
+    using FBuf = FCityBuf;
     int32 TilesX = 1, TilesY = 1;
     TArray<TMap<int32, FBuf>> Solid;    // per tile: look -> geometry (with collision)
+    TArray<TMap<int32, FBuf>> Massing;  // per tile: the buildings (with collision), rebuilt as they go live and back
     TArray<TMap<int32, FBuf>> Markings; // per tile: paint (no collision, no shadows)
     bool bFlip = false;
     int32 Triangles = 0;
@@ -226,8 +256,43 @@ struct FCityMeshes {
     }
 };
 
+// Each building's state as a breakable one (docs/maps.md, "Breakable buildings"). Buildings in plain massing have no
+// entry, or one with State Massing that keeps a design made earlier and the debris solid of their massing.
+struct FCityLive {
+    enum class EState : uint8 { Massing, Queued, Designing, Ready, Live };
+    struct FEntry {
+        EState State = EState::Massing;
+        TFuture<TSharedPtr<dc::structure::ArchetypeBuilding>> Future;
+        TSharedPtr<dc::structure::ArchetypeBuilding> Design;  // kept once made, for the next time it goes live
+        bool bFailed = false;   // the designer made nothing of it: it stays massing
+        bool bHeld = false;     // a script asked for it: it stays live
+        bool bUrgent = false;   // a collapsing building's debris may reach it: past the live limit
+        double Want = 1e30;     // this scan's priority, m from what wants it (lowest first); 1e30 not wanted
+        double LastWanted = -1e30;  // world seconds
+        double QueuedAt = 0, DesignSeconds = 0;  // platform seconds
+        double StartZ = 0;      // its frame's mass centre when it went live, m
+        double StartKg = 0;     // and the frame's mass then
+        TWeakObjectPtr<ADestructBuilding> Actor;
+        int32 DebrisSolid = INDEX_NONE;  // its massing in the debris world
+    };
+    TMap<int32, FEntry> Entries;
+    TMap<FIntPoint, TArray<int32>> Cells;  // kCell cells -> buildings whose bounds reach into them
+    TSet<int32> GroundInDebris;            // tiles (the last: the ground beyond the map) the debris world has
+    int32 InFlight = 0;
+    double NextScan = 0;
+    int32 Designs = 0, Swaps = 0, Reverts = 0, Failures = 0;
+    double DesignSecondsMax = 0, SpawnMsMax = 0, SwapMsMax = 0;
+
+    int32 Count(EState S) const {
+        int32 N = 0;
+        for (const auto& KV : Entries) N += KV.Value.State == S;
+        return N;
+    }
+};
+
 ADestructCity::ADestructCity() {
-    PrimaryActorTick.bCanEverTick = false;
+    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bStartWithTickEnabled = true;
     RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Mat(TEXT("/Game/Destruct/M_Structure.M_Structure"));
     static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeF(TEXT("/Engine/BasicShapes/Cube.Cube"));
@@ -359,43 +424,26 @@ bool ADestructCity::Load(const FString& Id) {
     Meshes->TilesX = FMath::Max(1, FMath::CeilToInt(Rect.GetSize().X / kTile));
     Meshes->TilesY = FMath::Max(1, FMath::CeilToInt(Rect.GetSize().Y / kTile));
     Meshes->Solid.SetNum(Meshes->TilesX * Meshes->TilesY + 1);  // the last: the ground beyond the map
+    Meshes->Massing.SetNum(Meshes->TilesX * Meshes->TilesY + 1);
     Meshes->Markings.SetNum(Meshes->TilesX * Meshes->TilesY + 1);
+    TilesX = Meshes->TilesX;
+    TilesY = Meshes->TilesY;
+    bFlipWinding = Meshes->bFlip;
+    Live = MakeShared<FCityLive>();
     BuildGround();
     BuildBuildings();
     BuildMarkings();
     const double TGeom = FPlatformTime::Seconds();
 
-    // Mesh sections: one component a tile for the solid surfaces (with collision), one for the paint.
+    // Mesh sections: per tile one component for the ground surfaces and one for the buildings' massing (both with
+    // collision; the massing is rebuilt as buildings go live and back), one for the paint.
     int32 Sections = 0;
+    GroundTiles.Init(nullptr, Meshes->Solid.Num());
+    MassingTiles.Init(nullptr, Meshes->Solid.Num());
     for (int32 T = 0; T < Meshes->Solid.Num(); ++T) {
-        for (int32 Pass = 0; Pass < 2; ++Pass) {
-            TMap<int32, FCityMeshes::FBuf>& Bufs = Pass == 0 ? Meshes->Solid[T] : Meshes->Markings[T];
-            if (Bufs.Num() == 0) continue;
-            UDestructCityMesh* C = NewObject<UDestructCityMesh>(this);
-            C->bUseAsyncCooking = false;  // the player stands on it at once
-            C->bUseComplexAsSimpleCollision = true;
-            C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
-            C->SetCastShadow(Pass == 0);
-            C->SetupAttachment(RootComponent);
-            C->RegisterComponent();
-            int32 Section = 0;
-            for (TPair<int32, FCityMeshes::FBuf>& KV : Bufs) {
-                FCityMeshes::FBuf& B = KV.Value;
-                // Without collision here: each section made with it would cook the whole component's collision again.
-                C->CreateMeshSection(Section, B.V, B.T, B.N, B.UV, TArray<FColor>(), TArray<FProcMeshTangent>(), false);
-                C->SetMaterial(Section, Look(KV.Key));
-                ++Section;
-                Meshes->Triangles += B.T.Num() / 3;
-            }
-            if (Pass == 0) {
-                for (int32 I = 0; I < Section; ++I) C->GetProcMeshSection(I)->bEnableCollision = true;
-                C->ClearCollisionConvexMeshes();  // cooks the sections' collision, once
-            } else {
-                C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-            }
-            Sections += Section;
-            Tiles.Add(C);
-        }
+        if (Meshes->Solid[T].Num()) GroundTiles[T] = MakeTileMesh(Meshes->Solid[T], true, Sections, Meshes->Triangles);
+        if (Meshes->Massing[T].Num()) MassingTiles[T] = MakeTileMesh(Meshes->Massing[T], true, Sections, Meshes->Triangles);
+        if (Meshes->Markings[T].Num()) MakeTileMesh(Meshes->Markings[T], false, Sections, Meshes->Triangles);
     }
     const double TSections = FPlatformTime::Seconds();
     // What the cook made: the solid tiles' physics bodies and their triangle meshes.
@@ -706,72 +754,128 @@ void ADestructCity::BuildGround() {
 
 // --- Buildings: massing from footprints ---------------------------------------------------------------------------
 
-void ADestructCity::BuildBuildings() {
-    const Terrain& Ter = Map->terrain;
-    TArray<TArray<int32>> PartsOf;
-    PartsOf.SetNum(Map->buildings.size());
-    for (int32 I = 0; I < int32(Map->parts.size()); ++I) PartsOf[Map->parts[I].building].Add(I);
-    int32 Failed = 0;
+bool ADestructCity::AddMassing(int32 I, TMap<int32, FCityBuf>& Out) const {
+    const BuildingRecord& B = Map->buildings[I];
+    const bool bFlip = bFlipWinding;
+    bool bOk = true;
     TArray<FVector2D> Verts;
     TArray<UE::Geometry::FIndex3i> Tris;
     // A prism: walls from Z0 to Z1 round the outer ring and the holes, a roof at Z1 and, raised off the ground, a
     // soffit at Z0.
-    auto Prism = [&](const Polygon& Shape, double Z0, double Z1, bool bSoffit, int32 Tile, int32 WallLook) {
-        FCityMeshes::FBuf& W = Meshes->Solid[Tile].FindOrAdd(WallLook);
+    auto Prism = [&](const Polygon& Shape, double Z0, double Z1, bool bSoffit, int32 WallLook) {
+        const int32 RoofLook = WallLook <= LGlassGreen ? WallLook : LRoof;
+        Out.FindOrAdd(WallLook);
+        Out.FindOrAdd(RoofLook);  // both first: adding one may move the other
+        FCityBuf& W = Out[WallLook];
+        FCityBuf& Roof = Out[RoofLook];
         auto Walls = [&](const std::vector<Eigen::Vector2d>& Ring) {
-            for (size_t I = 0; I < Ring.size(); ++I) {
-                const Eigen::Vector2d P = Ring[I], Q = Ring[(I + 1) % Ring.size()];
+            for (size_t K = 0; K < Ring.size(); ++K) {
+                const Eigen::Vector2d P = Ring[K], Q = Ring[(K + 1) % Ring.size()];
                 if ((Q - P).squaredNorm() < 1e-6) continue;
                 const Eigen::Vector2d D = (Q - P).normalized();
-                const FVector Out(D.y(), D.x(), 0.0);
+                const FVector N(D.y(), D.x(), 0.0);
                 const FVector A0 = ToWorld(P.x(), P.y(), Z0), B0 = ToWorld(Q.x(), Q.y(), Z0);
                 const FVector B1 = ToWorld(Q.x(), Q.y(), Z1), A1 = ToWorld(P.x(), P.y(), Z1);
-                FCityMeshes::Tri(W, Meshes->bFlip, A0, B0, B1, Out, Out, Out);
-                FCityMeshes::Tri(W, Meshes->bFlip, A0, B1, A1, Out, Out, Out);
+                FCityMeshes::Tri(W, bFlip, A0, B0, B1, N, N, N);
+                FCityMeshes::Tri(W, bFlip, A0, B1, A1, N, N, N);
             }
         };
         Walls(Shape.outer);
         for (const auto& H : Shape.holes) Walls(H);
         if (!Triangulate(Shape, 0.0, Verts, Tris)) {
-            ++Failed;
+            bOk = false;
             return;
         }
-        FCityMeshes::FBuf& Roof = Meshes->Solid[Tile].FindOrAdd(WallLook <= LGlassGreen ? WallLook : LRoof);
         const FVector Up(0, 0, 1), Down(0, 0, -1);
         for (const UE::Geometry::FIndex3i& T : Tris) {
-            const FVector2D &A = Verts[T.A], &B = Verts[T.B], &C = Verts[T.C];
-            FCityMeshes::Tri(Roof, Meshes->bFlip, ToWorld(A.X, A.Y, Z1), ToWorld(B.X, B.Y, Z1), ToWorld(C.X, C.Y, Z1), Up, Up, Up);
+            const FVector2D &A = Verts[T.A], &Bv = Verts[T.B], &C = Verts[T.C];
+            FCityMeshes::Tri(Roof, bFlip, ToWorld(A.X, A.Y, Z1), ToWorld(Bv.X, Bv.Y, Z1), ToWorld(C.X, C.Y, Z1), Up, Up, Up);
             if (bSoffit)
-                FCityMeshes::Tri(W, Meshes->bFlip, ToWorld(A.X, A.Y, Z0), ToWorld(C.X, C.Y, Z0), ToWorld(B.X, B.Y, Z0), Down,
-                                 Down, Down);
+                FCityMeshes::Tri(W, bFlip, ToWorld(A.X, A.Y, Z0), ToWorld(C.X, C.Y, Z0), ToWorld(Bv.X, Bv.Y, Z0), Down, Down, Down);
         }
     };
-    for (int32 I = 0; I < int32(Map->buildings.size()); ++I) {
+    const double H = DrawHeight(B);
+    const int32 L = FacadeLook(B, H);
+    // Walls go a metre into the ground, so a footprint on a slope has no gap under its high side.
+    const double Base = B.groundZ - 1.0;
+    if (PartsOf[I].Num() == 0) {
+        Polygon Shape;
+        Shape.outer = B.outer;
+        Shape.holes = B.holes;
+        Prism(Shape, Base, B.groundZ + H, false, L);
+    } else {
+        for (int32 P : PartsOf[I]) {
+            const BuildingPart& Part = Map->parts[P];
+            const bool bRaised = Part.minHeight > 0.5;
+            Prism(Part.shape, bRaised ? B.groundZ + Part.minHeight : Base, B.groundZ + Part.height, bRaised, L);
+        }
+    }
+    return bOk;
+}
+
+void ADestructCity::BuildBuildings() {
+    const int32 NB = int32(Map->buildings.size());
+    PartsOf.Reset();
+    PartsOf.SetNum(NB);
+    for (int32 I = 0; I < int32(Map->parts.size()); ++I)
+        if (PartsOf.IsValidIndex(int32(Map->parts[I].building))) PartsOf[Map->parts[I].building].Add(I);
+    BuildingTile.Init(INDEX_NONE, NB);
+    BuildingBox.Init(FBox2D(ForceInit), NB);
+    TileBuildings.Reset();
+    TileBuildings.SetNum(TilesX * TilesY);
+    int32 Failed = 0;
+    for (int32 I = 0; I < NB; ++I) {
         const BuildingRecord& B = Map->buildings[I];
         if (B.outer.size() < 3) continue;
         Eigen::Vector2d C(0, 0);
         for (const auto& P : B.outer) C += P / double(B.outer.size());
         if (!Rect.IsInside(FVector2D(C.x(), C.y()))) continue;
         const int32 Tile = Meshes->TileOf(Rect, C.x(), C.y());
-        const double H = DrawHeight(B);
-        const int32 L = FacadeLook(B, H);
-        // Walls go a metre into the ground, so a footprint on a slope has no gap under its high side.
-        const double Base = B.groundZ - 1.0;
-        if (PartsOf[I].Num() == 0) {
-            Polygon Shape;
-            Shape.outer = B.outer;
-            Shape.holes = B.holes;
-            Prism(Shape, Base, B.groundZ + H, false, Tile, L);
-        } else {
-            for (int32 P : PartsOf[I]) {
-                const BuildingPart& Part = Map->parts[P];
-                const bool bRaised = Part.minHeight > 0.5;
-                Prism(Part.shape, bRaised ? B.groundZ + Part.minHeight : Base, B.groundZ + Part.height, bRaised, Tile, L);
-            }
-        }
+        BuildingTile[I] = Tile;
+        TileBuildings[Tile].Add(I);
+        FBox2D Box(ForceInit);
+        for (const auto& P : B.outer) Box += FVector2D(P.x(), P.y());
+        BuildingBox[I] = Box;
+        for (int32 GX = FMath::FloorToInt(Box.Min.X / kCell); GX <= FMath::FloorToInt(Box.Max.X / kCell); ++GX)
+            for (int32 GY = FMath::FloorToInt(Box.Min.Y / kCell); GY <= FMath::FloorToInt(Box.Max.Y / kCell); ++GY)
+                Live->Cells.FindOrAdd(FIntPoint(GX, GY)).Add(I);
+        if (!AddMassing(I, Meshes->Massing[Tile])) ++Failed;
     }
-    (void)Ter;
     if (Failed) UE_LOG(LogDestructCity, Warning, TEXT("%d roofs couldn't be triangulated"), Failed);
+}
+
+UDestructCityMesh* ADestructCity::MakeTileMesh(TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections, int32& Triangles) {
+    UDestructCityMesh* C = NewObject<UDestructCityMesh>(this);
+    C->bUseAsyncCooking = false;  // the player stands on it at once
+    C->bUseComplexAsSimpleCollision = true;
+    C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+    C->SetCastShadow(bSolid);
+    C->SetupAttachment(RootComponent);
+    C->RegisterComponent();
+    FillTileMesh(C, Bufs, bSolid, Sections, Triangles);
+    Tiles.Add(C);
+    return C;
+}
+
+void ADestructCity::FillTileMesh(UProceduralMeshComponent* C, TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections,
+                                 int32& Triangles) {
+    int32 Section = 0;
+    for (TPair<int32, FCityBuf>& KV : Bufs) {
+        FCityBuf& B = KV.Value;
+        if (B.T.Num() == 0) continue;
+        // Without collision here: each section made with it would cook the whole component's collision again.
+        C->CreateMeshSection(Section, B.V, B.T, B.N, B.UV, TArray<FColor>(), TArray<FProcMeshTangent>(), false);
+        C->SetMaterial(Section, Look(KV.Key));
+        ++Section;
+        Triangles += B.T.Num() / 3;
+    }
+    if (bSolid) {
+        for (int32 I = 0; I < Section; ++I) C->GetProcMeshSection(I)->bEnableCollision = true;
+        C->ClearCollisionConvexMeshes();  // cooks the sections' collision, once
+    } else {
+        C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    }
+    Sections += Section;
 }
 
 // --- Markings: lane lines and crossings, painted where the roadbed is -------------------------------------------
@@ -1025,4 +1129,456 @@ void ADestructCity::SpawnPlayerStart() {
     for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It) It->Destroy();
     const double Z = GroundZ(Spawn.X, Spawn.Y) + 0.15 + 1.0;
     GetWorld()->SpawnActor<APlayerStart>(ToWorld(Spawn.X, Spawn.Y, Z), FRotator(0, -FMath::RadiansToDegrees(SpawnYaw), 0), P);
+}
+
+// --- Breakable buildings: archetype structures swapped in for the massing -----------------------------------------
+
+using dc::structure::ArchetypeBuilding;
+using EState = FCityLive::EState;
+
+int32 ADestructCity::BuildingAt(double X, double Y) const {
+    if (!Map || !Live) return INDEX_NONE;
+    if (const TArray<int32>* C = Live->Cells.Find(FIntPoint(FMath::FloorToInt(X / kCell), FMath::FloorToInt(Y / kCell))))
+        for (const int32 I : *C) {
+            const BuildingRecord& B = Map->buildings[I];
+            if (!BuildingBox[I].IsInside(FVector2D(X, Y)) || !InRing(B.outer, X, Y)) continue;
+            bool bInHole = false;
+            for (const auto& H : B.holes) bInHole |= InRing(H, X, Y);
+            if (!bInHole) return I;
+        }
+    return INDEX_NONE;
+}
+
+int32 ADestructCity::LiveCount() const { return Live ? Live->Count(EState::Live) : 0; }
+
+bool ADestructCity::IsDesigning() const {
+    if (!Live) return false;
+    // (Queued ones count only when held: others may wait for the live limit as long as the player stays.)
+    for (const auto& KV : Live->Entries)
+        if (KV.Value.State == EState::Designing || KV.Value.State == EState::Ready ||
+            (KV.Value.State == EState::Queued && KV.Value.bHeld))
+            return true;
+    return false;
+}
+
+int32 ADestructCity::MembersDamaged(int32 I) const {
+    const FCityLive::FEntry* E = Live ? Live->Entries.Find(I) : nullptr;
+    const ADestructBuilding* B = E ? E->Actor.Get() : nullptr;
+    if (!B) return 0;
+    int32 N = 0;
+    for (int32 M = 0, NM = B->NumMembers(); M < NM; ++M) N += B->IsMemberGone(M) || B->MemberRemaining(M) < 0.999;
+    return N;
+}
+
+namespace {
+// Buildings whose footprint bounds come within R of a box, with that distance.
+void BuildingsNear(const FCityLive& L, const TArray<FBox2D>& Boxes, const FBox2D& Box, double R, TMap<int32, double>& Out) {
+    const FBox2D Q = Box.ExpandBy(R);
+    for (int32 GX = FMath::FloorToInt(Q.Min.X / kCell); GX <= FMath::FloorToInt(Q.Max.X / kCell); ++GX)
+        for (int32 GY = FMath::FloorToInt(Q.Min.Y / kCell); GY <= FMath::FloorToInt(Q.Max.Y / kCell); ++GY)
+            if (const TArray<int32>* C = L.Cells.Find(FIntPoint(GX, GY)))
+                for (const int32 I : *C) {
+                    const FBox2D& B = Boxes[I];
+                    const double DX = FMath::Max3(B.Min.X - Box.Max.X, 0.0, Box.Min.X - B.Max.X);
+                    const double DY = FMath::Max3(B.Min.Y - Box.Max.Y, 0.0, Box.Min.Y - B.Max.Y);
+                    const double D = FMath::Sqrt(DX * DX + DY * DY);
+                    if (D > R) continue;
+                    double& Best = Out.FindOrAdd(I, D);
+                    Best = FMath::Min(Best, D);
+                }
+}
+}  // namespace
+
+void ADestructCity::Tick(float DeltaSeconds) {
+    Super::Tick(DeltaSeconds);
+    if (Map && Live && GetWorld() && GetWorld()->IsGameWorld()) UpdateLive(GetWorld()->GetTimeSeconds());
+}
+
+void ADestructCity::EndPlay(const EEndPlayReason::Type Reason) {
+    // Designs still running finish on their own threads; nothing waits for them (432 Park takes tens of seconds).
+    Live.Reset();
+    Super::EndPlay(Reason);
+}
+
+void ADestructCity::UpdateLive(double Now) {
+    FCityLive& L = *Live;
+    // Designs done on their threads.
+    for (auto& KV : L.Entries) {
+        FCityLive::FEntry& E = KV.Value;
+        if (E.State != EState::Designing || !E.Future.IsReady()) continue;
+        E.Design = E.Future.Get();
+        E.Future = {};
+        --L.InFlight;
+        E.DesignSeconds = FPlatformTime::Seconds() - E.QueuedAt;
+        const BuildingRecord& R = Map->buildings[KV.Key];
+        if (!E.Design || E.Design->model.members.empty() || E.Design->designUtilisation <= 0) {
+            UE_LOG(LogDestructCity, Warning, TEXT("city: building %d (record %u) has no archetype structure, it stays massing: %s"),
+                   KV.Key, R.id, E.Design ? UTF8_TO_TCHAR(E.Design->summary.c_str()) : TEXT("no design"));
+            E.Design.Reset();
+            E.bFailed = true;
+            E.State = EState::Massing;
+            ++L.Failures;
+            continue;
+        }
+        ++L.Designs;
+        L.DesignSecondsMax = FMath::Max(L.DesignSecondsMax, E.DesignSeconds);
+        E.State = EState::Ready;
+    }
+    // One swap a frame, the most wanted first: each spawns a frame and rebuilds a tile's massing.
+    {
+        int32 Best = INDEX_NONE;
+        double BestWant = 1e30;
+        for (auto& KV : L.Entries) {
+            FCityLive::FEntry& E = KV.Value;
+            if (E.State != EState::Ready) continue;
+            if (!E.bHeld && !E.bUrgent && Now - E.LastWanted > 2.0) {
+                E.State = EState::Massing;  // the player went away first; the design is kept for next time
+                continue;
+            }
+            const double W = E.bHeld ? -1.0 : E.Want;
+            if (Best == INDEX_NONE || W < BestWant) {
+                Best = KV.Key;
+                BestWant = W;
+            }
+        }
+        if (Best != INDEX_NONE) GoLive(Best);
+    }
+    // Buildings whose actor went (destroyed by something else) are massing again.
+    {
+        TArray<int32> Gone;
+        for (auto& KV : L.Entries)
+            if (KV.Value.State == EState::Live && !KV.Value.Actor.IsValid()) Gone.Add(KV.Key);
+        for (const int32 I : Gone) BackToMassing(I);
+    }
+
+    if (Now < L.NextScan) return;
+    L.NextScan = Now + 0.25;
+    if (CVarBreakable.GetValueOnGameThread() == 0) return;
+    UWorld* World = GetWorld();
+    APawn* Pawn = UGameplayStatics::GetPlayerPawn(World, 0);
+    // What wants buildings live, with a priority (m, lowest first).
+    TMap<int32, double> Wanted;
+    TSet<int32> Urgent;
+    if (Pawn) {
+        const FVector2D P = MapOf(Pawn->GetActorLocation());
+        BuildingsNear(L, BuildingBox, FBox2D(P, P), CVarLiveRadius.GetValueOnGameThread(), Wanted);
+        AddDebrisGround(FBox2D(P, P).ExpandBy(150.0));  // what the player knocks loose lands on the street
+    }
+    // The building the player aims at, as far as a tool reaches: its massing, or the frame of a live one (which only
+    // the debris world's boxes stand for), whichever is nearer.
+    if (APlayerController* PC = World->GetFirstPlayerController()) {
+        FVector Eye;
+        FRotator Rot;
+        PC->GetPlayerViewPoint(Eye, Rot);
+        const FVector End = Eye + Rot.Vector() * kAimRange * 100.0;
+        FHitResult Hit;
+        FCollisionQueryParams Q(SCENE_QUERY_STAT(CityAim), false, Pawn);
+        int32 Aimed = INDEX_NONE;
+        double Dist = 1e30;
+        if (World->LineTraceSingleByChannel(Hit, Eye, End, ECC_Visibility, Q)) {
+            Dist = Hit.Distance;
+            if (MassingTiles.Contains(Cast<UProceduralMeshComponent>(Hit.GetComponent()))) {
+                const FVector2D M = MapOf(Hit.ImpactPoint - Hit.ImpactNormal * 50.0);
+                Aimed = BuildingAt(M.X, M.Y);
+            }
+        }
+        ADestructDebris::FStructureHit S;
+        if (ADestructDebris* D = ADestructDebris::Get(World); D && D->TraceStructure(Eye, End, S) && S.Distance < Dist)
+            for (const auto& KV : L.Entries)
+                if (KV.Value.State == EState::Live && KV.Value.Actor == S.Building) Aimed = KV.Key;
+        if (Aimed != INDEX_NONE) {
+            double& W = Wanted.FindOrAdd(Aimed, 0.0);
+            W = 0.0;
+        }
+    }
+    // A building coming down: everything its debris may reach (three quarters of its height, at least 15 m: a
+    // progressive collapse spreads its rubble about half its height round it) goes live now.
+    for (auto& KV : L.Entries) {
+        const ADestructBuilding* B = KV.Value.Actor.Get();
+        if (KV.Value.State != EState::Live || !B || B->IsAtRest() || MembersDamaged(KV.Key) == 0) continue;
+        TMap<int32, double> Near;
+        BuildingsNear(L, BuildingBox, BuildingBox[KV.Key], FMath::Max(15.0, 0.75 * DrawHeight(Map->buildings[KV.Key])), Near);
+        for (const auto& N : Near) {
+            double& W = Wanted.FindOrAdd(N.Key, -0.5);
+            W = FMath::Min(W, -0.5);
+            Urgent.Add(N.Key);
+        }
+    }
+    for (auto& KV : L.Entries) {
+        KV.Value.Want = KV.Value.bHeld ? -1.0 : 1e30;
+        KV.Value.bUrgent = false;
+    }
+    for (const auto& W : Wanted) {
+        FCityLive::FEntry& E = L.Entries.FindOrAdd(W.Key);
+        E.LastWanted = Now;
+        E.Want = FMath::Min(E.Want, W.Value);
+        E.bUrgent = Urgent.Contains(W.Key);
+    }
+    // Wanted ones not yet designed are queued; queued ones no longer wanted are dropped.
+    for (auto& KV : L.Entries) {
+        FCityLive::FEntry& E = KV.Value;
+        const bool bWanted = E.bHeld || Now - E.LastWanted < 0.01;
+        if (E.State == EState::Massing && bWanted && !E.bFailed) {
+            E.State = E.Design ? EState::Ready : EState::Queued;
+            E.QueuedAt = FPlatformTime::Seconds();
+        } else if (E.State == EState::Queued && !bWanted && Now - E.LastWanted > 2.0) {
+            E.State = EState::Massing;
+        }
+    }
+    // Untouched buildings at rest that nothing has wanted for a while go back to massing.
+    {
+        TArray<int32> Back;
+        for (auto& KV : L.Entries) {
+            const FCityLive::FEntry& E = KV.Value;
+            const ADestructBuilding* B = E.Actor.Get();
+            if (E.State == EState::Live && !E.bHeld && Now - E.LastWanted > kForget && B && B->IsAtRest() &&
+                MembersDamaged(KV.Key) == 0)
+                Back.Add(KV.Key);
+        }
+        for (const int32 I : Back) BackToMassing(I);
+    }
+    // New designs, the most wanted first, while the live limit allows.
+    const int32 MaxLive = FMath::Max(1, CVarMaxLive.GetValueOnGameThread());
+    const int32 Threads = FMath::Max(1, CVarDesignThreads.GetValueOnGameThread());
+    while (L.InFlight < Threads) {
+        int32 Best = INDEX_NONE;
+        double BestWant = 1e30;
+        for (auto& KV : L.Entries)
+            if (KV.Value.State == EState::Queued && (Best == INDEX_NONE || KV.Value.Want < BestWant)) {
+                Best = KV.Key;
+                BestWant = KV.Value.Want;
+            }
+        if (Best == INDEX_NONE) break;
+        FCityLive::FEntry& E = L.Entries[Best];
+        const int32 Busy = L.Count(EState::Live) + L.Count(EState::Designing) + L.Count(EState::Ready);
+        if (Busy >= MaxLive && !E.bHeld && !(E.bUrgent && Busy < 2 * MaxLive)) break;
+        BuildingRecord R = Map->buildings[Best];
+        R.groundZ -= OriginZ;  // the designer's origin is where ToUE puts it: world z = 0 at OriginZ
+        E.Future = Async(EAsyncExecution::Thread, [R]() -> TSharedPtr<ArchetypeBuilding> {
+            return MakeShared<ArchetypeBuilding>(dc::structure::designArchetype(R));
+        });
+        E.State = EState::Designing;
+        E.QueuedAt = FPlatformTime::Seconds();
+        ++L.InFlight;
+    }
+}
+
+void ADestructCity::GoLive(int32 I) {
+    FCityLive::FEntry& E = Live->Entries[I];
+    const BuildingRecord& R = Map->buildings[I];
+    const double T0 = FPlatformTime::Seconds();
+    ADestructBuilding* B = GetWorld()->SpawnActorDeferred<ADestructBuilding>(
+        ADestructBuilding::StaticClass(), FTransform::Identity, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+    if (!B || !B->SetArchetypeDesign(E.Design)) {
+        if (B) B->Destroy();
+        E.bFailed = true;
+        E.State = EState::Massing;
+        return;
+    }
+    B->FinishSpawning(B->ArchetypeTransform());
+    E.Actor = B;
+    E.State = EState::Live;
+    FVector Centre;
+    E.StartKg = B->FrameMassCentre(Centre);
+    E.StartZ = Centre.Z / 100.0;
+    const double DesignS = E.DesignSeconds;
+    const FString Summary = UTF8_TO_TCHAR(E.Design->summary.c_str());
+    const double T1 = FPlatformTime::Seconds();
+    // Its massing goes from the tile and from the debris world; the street round it and its neighbours' massing
+    // come into the debris world, so what falls lands on them.
+    RebuildMassing(BuildingTile[I]);
+    RemoveDebrisMassing(I);
+    const double Reach = FMath::Max(60.0, DrawHeight(R));
+    AddDebrisGround(BuildingBox[I].ExpandBy(Reach + 50.0));
+    TMap<int32, double> Near;
+    BuildingsNear(*Live, BuildingBox, BuildingBox[I], Reach, Near);
+    for (const auto& N : Near) {
+        const FCityLive::FEntry* NE = Live->Entries.Find(N.Key);
+        if (N.Key != I && (!NE || NE->State != EState::Live)) AddDebrisMassing(N.Key);
+    }
+    const double T2 = FPlatformTime::Seconds();
+    FCityLive& L = *Live;
+    ++L.Swaps;
+    L.SpawnMsMax = FMath::Max(L.SpawnMsMax, (T1 - T0) * 1000.0);
+    L.SwapMsMax = FMath::Max(L.SwapMsMax, (T2 - T0) * 1000.0);
+    UE_LOG(LogDestructCity, Log,
+           TEXT("city: building %d (record %u, %d floors, %.0f m, %d, %s) live: designed in %.2f s, spawned in %.1f ms, "
+                "massing and debris solids %.1f ms; %d live; %s"),
+           I, R.id, R.floors, DrawHeight(R), R.yearBuilt, UTF8_TO_TCHAR(R.bldgClass.c_str()), DesignS, (T1 - T0) * 1000.0,
+           (T2 - T1) * 1000.0, L.Count(EState::Live), *Summary);
+}
+
+void ADestructCity::BackToMassing(int32 I) {
+    FCityLive::FEntry& E = Live->Entries[I];
+    if (ADestructBuilding* B = E.Actor.Get()) B->Destroy();
+    E.Actor.Reset();
+    E.State = EState::Massing;
+    ++Live->Reverts;
+    RebuildMassing(BuildingTile[I]);
+    if (Live->GroundInDebris.Contains(BuildingTile[I])) AddDebrisMassing(I);
+    UE_LOG(LogDestructCity, Log, TEXT("city: building %d back to massing; %d live"), I, Live->Count(EState::Live));
+}
+
+void ADestructCity::RebuildMassing(int32 Tile) {
+    if (!TileBuildings.IsValidIndex(Tile)) return;
+    TMap<int32, FCityBuf> Bufs;
+    for (const int32 I : TileBuildings[Tile]) {
+        const FCityLive::FEntry* E = Live->Entries.Find(I);
+        if (!E || E->State != EState::Live) AddMassing(I, Bufs);
+    }
+    int32 Sections = 0, Triangles = 0;
+    UProceduralMeshComponent* C = MassingTiles[Tile];
+    if (!C) {
+        if (Bufs.Num()) MassingTiles[Tile] = MakeTileMesh(Bufs, true, Sections, Triangles);
+        return;
+    }
+    // Cooked on a worker: the old collision stays until the new is ready (each change aborts the cook before it).
+    C->bUseAsyncCooking = true;
+    C->ClearAllMeshSections();
+    FillTileMesh(C, Bufs, true, Sections, Triangles);
+}
+
+void ADestructCity::AddDebrisGround(const FBox2D& Around) {
+    ADestructDebris* D = ADestructDebris::Get(GetWorld());
+    if (!D) return;
+    TArray<int32> Want;
+    const int32 TX0 = FMath::Clamp(FMath::FloorToInt((Around.Min.X - Rect.Min.X) / kTile), 0, TilesX - 1);
+    const int32 TX1 = FMath::Clamp(FMath::FloorToInt((Around.Max.X - Rect.Min.X) / kTile), 0, TilesX - 1);
+    const int32 TY0 = FMath::Clamp(FMath::FloorToInt((Around.Min.Y - Rect.Min.Y) / kTile), 0, TilesY - 1);
+    const int32 TY1 = FMath::Clamp(FMath::FloorToInt((Around.Max.Y - Rect.Min.Y) / kTile), 0, TilesY - 1);
+    for (int32 TY = TY0; TY <= TY1; ++TY)
+        for (int32 TX = TX0; TX <= TX1; ++TX) Want.Add(TY * TilesX + TX);
+    if (!Rect.IsInside(Around.Min) || !Rect.IsInside(Around.Max)) Want.Add(TilesX * TilesY);  // the ground beyond
+    for (const int32 T : Want) {
+        if (Live->GroundInDebris.Contains(T) || !GroundTiles.IsValidIndex(T) || !GroundTiles[T]) continue;
+        Live->GroundInDebris.Add(T);
+        UProceduralMeshComponent* C = GroundTiles[T];
+        const FTransform& X = C->GetComponentTransform();
+        TArray<FVector> V;
+        TArray<int32> Tri;
+        for (int32 S = 0; S < C->GetNumSections(); ++S) {
+            const FProcMeshSection* Sec = C->GetProcMeshSection(S);
+            if (!Sec || !Sec->bEnableCollision) continue;
+            const int32 Base = V.Num();
+            for (const FProcMeshVertex& PV : Sec->ProcVertexBuffer) V.Add(X.TransformPosition(PV.Position));
+            for (const uint32 Ix : Sec->ProcIndexBuffer) Tri.Add(Base + int32(Ix));
+        }
+        const double T0 = FPlatformTime::Seconds();
+        const int32 Id = D->AddMeshSolid(V, Tri);
+        UE_LOG(LogDestructCity, Log, TEXT("city: ground tile %d in the debris world (%d triangles, %.1f ms)%s"), T,
+               Tri.Num() / 3, (FPlatformTime::Seconds() - T0) * 1000.0, Id == INDEX_NONE ? TEXT(", failed") : TEXT(""));
+    }
+}
+
+void ADestructCity::AddDebrisMassing(int32 I) {
+    if (FCityLive::FEntry* E = Live->Entries.Find(I); E && E->DebrisSolid != INDEX_NONE) return;
+    ADestructDebris* D = ADestructDebris::Get(GetWorld());
+    if (!D) return;
+    TMap<int32, FCityBuf> Bufs;
+    AddMassing(I, Bufs);
+    const FTransform& X = GetActorTransform();
+    TArray<FVector> V;
+    TArray<int32> Tri;
+    for (const auto& KV : Bufs) {
+        const int32 Base = V.Num();
+        for (const FVector& P : KV.Value.V) V.Add(X.TransformPosition(P));
+        for (const int32 Ix : KV.Value.T) Tri.Add(Base + Ix);
+    }
+    if (Tri.Num() == 0) return;
+    Live->Entries.FindOrAdd(I).DebrisSolid = D->AddMeshSolid(V, Tri);
+}
+
+void ADestructCity::RemoveDebrisMassing(int32 I) {
+    FCityLive::FEntry* E = Live->Entries.Find(I);
+    if (!E || E->DebrisSolid == INDEX_NONE) return;
+    if (ADestructDebris* D = ADestructDebris::Get(GetWorld())) D->RemoveSolid(E->DebrisSolid);
+    E->DebrisSolid = INDEX_NONE;
+}
+
+bool ADestructCity::RunCommand(UWorld* World, const TArray<FString>& A) {
+    if (A.Num() == 0 || !A[0].StartsWith(TEXT("city")) || A[0] == TEXT("city")) return false;
+    ADestructCity* C = nullptr;
+    for (TActorIterator<ADestructCity> It(World); It; ++It) C = *It;
+    auto F = [&A](int32 K) { return A.IsValidIndex(K) ? FCString::Atod(*A[K]) : 0.0; };
+    const FString& Cmd = A[0];
+    if (!C || !C->Map || !C->Live) {
+        UE_LOG(LogDestructCity, Error, TEXT("DcScript: %s: no city loaded"), *Cmd);
+        return Cmd == TEXT("citybuilding") || Cmd == TEXT("citycut") || Cmd == TEXT("cityinfo");
+    }
+    FCityLive& L = *C->Live;
+    if (Cmd == TEXT("citybuilding") && A.Num() == 3) {
+        // The building at map point (X, Y) goes live and stays live.
+        const int32 I = C->BuildingAt(F(1), F(2));
+        if (I == INDEX_NONE) {
+            UE_LOG(LogDestructCity, Error, TEXT("DcScript: no building at (%.1f, %.1f)"), F(1), F(2));
+            return true;
+        }
+        FCityLive::FEntry& E = L.Entries.FindOrAdd(I);
+        E.bHeld = true;
+        L.NextScan = 0;
+        const BuildingRecord& R = C->Map->buildings[I];
+        UE_LOG(LogDestructCity, Log, TEXT("DcScript: city building %d at (%.1f, %.1f): record %u, BIN %u, %d floors, %.1f m, built %d, class %s"),
+               I, F(1), F(2), R.id, R.bin, R.floors, DrawHeight(R), R.yearBuilt, UTF8_TO_TCHAR(R.bldgClass.c_str()));
+        return true;
+    }
+    if (Cmd == TEXT("citycut") && A.Num() == 5) {
+        // citycut X Y S0 S1: every column and wall of storeys S0 to S1 (0 the ground storey) of the live building at
+        // (X, Y) cut through: the storeys above come down on what is below.
+        const int32 I = C->BuildingAt(F(1), F(2));
+        const FCityLive::FEntry* E = I == INDEX_NONE ? nullptr : L.Entries.Find(I);
+        ADestructBuilding* B = E ? E->Actor.Get() : nullptr;
+        if (!B || !E->Design) {
+            UE_LOG(LogDestructCity, Error, TEXT("DcScript: no live building at (%.1f, %.1f)"), F(1), F(2));
+            return true;
+        }
+        const ArchetypeBuilding& D = *E->Design;
+        const int32 S0 = FMath::Max(0, int32(F(3))), S1 = FMath::Min(int32(D.levels.size()) - 2, int32(F(4)));
+        if (S1 < S0) {
+            UE_LOG(LogDestructCity, Error, TEXT("DcScript: building %d has %d storeys"), I, int32(D.levels.size()) - 1);
+            return true;
+        }
+        const double Z0 = D.levels[S0] - 0.05, Z1 = D.levels[S1 + 1] - 0.05;
+        using EPart = ArchetypeBuilding::Part;
+        int32 Cut = 0;
+        for (int32 M = 0; M < int32(D.model.members.size()) && M < B->NumMembers(); ++M) {
+            const EPart P = M < int32(D.parts.size()) ? D.parts[M] : EPart::Beam;
+            if (P != EPart::Column && P != EPart::Wall && P != EPart::CoreWall && P != EPart::Brace) continue;
+            const auto& Mem = D.model.members[M];
+            const double ZA = D.model.nodes[Mem.n0].pos.z(), ZB = D.model.nodes[Mem.n1].pos.z();
+            if (FMath::Abs(ZA - ZB) < 0.5) continue;  // lying down: not carrying the storey
+            const double Lo = FMath::Min(ZA, ZB);
+            if (Lo < Z0 || Lo >= Z1) continue;
+            B->SetMemberRemaining(M, 0.0);
+            ++Cut;
+        }
+        B->FlushCuts();
+        UE_LOG(LogDestructCity, Log, TEXT("DcScript: city building %d: %d columns and walls cut on storeys %d to %d"), I, Cut, S0, S1);
+        return true;
+    }
+    if (Cmd == TEXT("cityinfo") && A.Num() == 1) {
+        UE_LOG(LogDestructCity, Log,
+               TEXT("DcScript: city breakable buildings: %d live, %d designing, %d queued, %d ready; %d designs (slowest %.2f s), "
+                    "%d failed, %d swaps (spawn up to %.1f ms, swap up to %.1f ms), %d back to massing; %d ground tiles in the debris world"),
+               L.Count(EState::Live), L.Count(EState::Designing), L.Count(EState::Queued), L.Count(EState::Ready), L.Designs,
+               L.DesignSecondsMax, L.Failures, L.Swaps, L.SpawnMsMax, L.SwapMsMax, L.Reverts, L.GroundInDebris.Num());
+        TArray<int32> Keys;
+        L.Entries.GetKeys(Keys);
+        Keys.Sort();
+        for (const int32 I : Keys) {
+            const FCityLive::FEntry& E = L.Entries[I];
+            const ADestructBuilding* B = E.Actor.Get();
+            if (E.State != EState::Live || !B) continue;
+            FVector Centre;
+            const double Kg = B->FrameMassCentre(Centre);
+            const BuildingRecord& R = C->Map->buildings[I];
+            UE_LOG(LogDestructCity, Log,
+                   TEXT("DcScript: city building %d (record %u, %d floors, %.0f m%s): %s, %d of %d members damaged or gone, "
+                        "%.0f t in the frame (%.0f %% of it), mass centre %.2f m (%.2f m when it went live, %+.2f m)"),
+                   I, R.id, R.floors, DrawHeight(R), E.bHeld ? TEXT(", held") : TEXT(""), B->IsAtRest() ? TEXT("at rest") : TEXT("moving"),
+                   C->MembersDamaged(I), B->NumMembers(), Kg / 1000.0, E.StartKg > 0 ? 100.0 * Kg / E.StartKg : 0.0,
+                   Centre.Z / 100.0, E.StartZ, Centre.Z / 100.0 - E.StartZ);
+        }
+        return true;
+    }
+    return false;
 }

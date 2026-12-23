@@ -152,6 +152,8 @@ public:
     // once, which takes from milliseconds (a walk-up) to tens of seconds (a supertall). Returns false, with the
     // reason logged, if the building couldn't be designed.
     bool SetBuildingRecord(const dc::map::BuildingRecord& Record);
+    // The same with a design made elsewhere (the city designs on worker threads, docs/maps.md).
+    bool SetArchetypeDesign(TSharedPtr<dc::structure::ArchetypeBuilding> Design);
     // Where the design stands: its grid's corner in map metres as DcConvert's ToUE takes them (x east, y north, the
     // record's groundZ), turned by the grid's yaw. Identity without a record.
     FTransform ArchetypeTransform() const;
@@ -203,6 +205,8 @@ protected:
     virtual void OnConstruction(const FTransform& Transform) override;
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
+    // Destroyed (a city building going back to massing): its boxes leave the debris world with it.
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
     void Design();

@@ -168,12 +168,17 @@ void ADestructBuilding::BeginPlay() {
 
 bool ADestructBuilding::SetBuildingRecord(const dc::map::BuildingRecord& Record) {
     auto Building = MakeShared<dc::structure::ArchetypeBuilding>(dc::structure::designArchetype(Record));
-    if (Building->model.members.empty() || Building->designUtilisation <= 0) {
+    if (!SetArchetypeDesign(Building)) {
         UE_LOG(LogDestructBuilding, Warning, TEXT("Building record %u: no archetype structure: %s"), Record.id,
                UTF8_TO_TCHAR(Building->summary.c_str()));
         return false;
     }
-    ArchetypeDesign = Building;
+    return true;
+}
+
+bool ADestructBuilding::SetArchetypeDesign(TSharedPtr<dc::structure::ArchetypeBuilding> Design) {
+    if (!Design || Design->model.members.empty() || Design->designUtilisation <= 0) return false;
+    ArchetypeDesign = Design;
     return true;
 }
 
@@ -526,6 +531,11 @@ void ADestructBuilding::CreateInstances() {
 ADestructDebris* ADestructBuilding::Debris() const {
     UWorld* W = GetWorld();
     return W && W->IsGameWorld() ? ADestructDebris::Get(W) : nullptr;
+}
+
+void ADestructBuilding::EndPlay(const EEndPlayReason::Type Reason) {
+    if (Reason == EEndPlayReason::Destroyed) RemoveSolids();
+    Super::EndPlay(Reason);
 }
 
 void ADestructBuilding::RemoveSolids() {

@@ -77,6 +77,9 @@ public:
     void MoveSolid(int32 Id, const FTransform& World);
     // A ball that pushes debris aside (a wrecking ball), centre and radius in cm; moved with MoveSolid.
     int32 AddBallSolid(const FVector& Centre, double RadiusCm);
+    // A fixed triangle mesh the debris lands on from either side (a city's streets and buildings, ADestructCity):
+    // world positions (cm) and three indices a triangle. INDEX_NONE if it couldn't be made.
+    int32 AddMeshSolid(const TArray<FVector>& World, const TArray<int32>& Triangles);
     void RemoveSolid(int32 Id);
     // The nearest member or slab of a building on the line from Start to End (cm), as the debris world has it: what
     // the player aims at (the buildings' meshes have no collision of their own).
