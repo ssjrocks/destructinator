@@ -47,9 +47,12 @@ public:
     int32 AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
                    const FVector& SpinRadS = FVector::ZeroVector, int32 Shape = 0);
     // AddPiece at the end of this frame, in this actor's tick: AddPiece now waits for the step running alongside the
-    // buildings' (StepsAlongside), this doesn't. For debris that may as well fall a frame later: a facade's glass.
+    // buildings' (StepsAlongside), this doesn't. For debris that may as well fall a frame later: a facade's glass and
+    // cladding, which Describe counts apart from the frames' debris.
+    // LifeS > 0: it goes that long after it is added (glass that shatters into fragments too small to keep when it
+    // lands).
     void AddPieceLater(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
-                       const FVector& SpinRadS, int32 Shape);
+                       const FVector& SpinRadS, int32 Shape, float LifeS = 0.f);
     // An explosion of KgTnt of TNT at a world location (cm): pieces in reach are thrown (DestructCore's
     // DebrisWorld::applyBlast), except the slots in Skip. Returns how many moved.
     int32 ApplyBlast(const FVector& WorldLocation, double KgTnt, TArray<uint32> Skip = {});
@@ -143,8 +146,18 @@ private:
         FVector Velocity, Spin;
         TArray<float, TInlineAllocator<10>> Look;
         int32 Shape;
+        float LifeS;
     };
+    struct FExpiry {
+        double Time;
+        int32 Slot;
+        uint32 Serial;
+    };
+    TArray<FExpiry> Expiring;  // pieces with a lifetime, by slot and serial (a slot may be reused meanwhile)
+    TArray<uint32> SlotSerial; // per slot: AddPiece calls that used it
     TArray<FLaterPiece> Later;  // AddPieceLater's, added in Tick
+    TArray<uint8> SlotLater;    // per slot: 1 if AddPieceLater's (a facade's: Describe counts them apart)
+    bool bAddingLater = false;
     struct FShapeInstances {
         TArray<int32> Slot;  // per instance: the slot it draws, INDEX_NONE when free
         TArray<int32> Free;

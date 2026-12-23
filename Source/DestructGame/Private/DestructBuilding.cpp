@@ -968,11 +968,11 @@ int32 ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, con
 }
 
 void ADestructBuilding::SpawnDebrisLater(const FTransform& World, double MassKg, const FVector& Velocity, const FKitLook& Look,
-                                         EKitMesh Shape, const FVector& Spin) {
+                                         EKitMesh Shape, const FVector& Spin, float LifeS) {
     if (ADestructDebris* D = Debris()) {
         float Data[kCustomFloats];
         Look.Write(Data);
-        D->AddPieceLater(World, MassKg, Velocity, MakeArrayView(Data, kCustomFloats), Spin, static_cast<int32>(Shape));
+        D->AddPieceLater(World, MassKg, Velocity, MakeArrayView(Data, kCustomFloats), Spin, static_cast<int32>(Shape), LifeS);
     }
 }
 

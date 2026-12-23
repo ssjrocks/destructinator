@@ -98,10 +98,15 @@ low-pressure limit. A blast's wave reaches a pane r m off r / 340 s after the ch
 Glass falls as `GlassShard` debris, by the camera's distance (what can be seen breaking): six shards a pane within
 15 m, two within 40 m, one within 100 m, none further. A blast throws them by its impulse over the pane's mass per
 area. Within 30 m frames and bars fall in lengths up to 2.5 m and cladding in pieces of about 0.8 m (stone and
-terracotta as lumps, brick as clusters); further off, bars whole and cladding in 2 m pieces. A building's facade
+terracotta as lumps, brick as clusters); further off, bars whole, cladding in 2 m pieces, and a curtain wall panel's
+mullions and transoms together, as the grid they are bolted into (one piece, drawn as a frame: a thousand separate
+4-9 m bars on a fallen tower's pile kept it from ever coming to rest). A building's facade
 throws at most 120 shards and 60 pieces a frame (the rest wait for the next) and 800 shards and 1000 pieces in all.
 The pieces are added at the end of the frame (`ADestructDebris::AddPieceLater`), so breaking never makes the
-buildings wait for the debris step running alongside them.
+buildings wait for the debris step running alongside them. A shard lasts as long as its fall to the ground and 1.5 s
+more: glass landing from a height shatters into fragments too small to keep, and thousands of thin shards lying on
+a pile kept shifting its load, so the pile never came to rest. The script command `debrisinfo` counts the frames'
+debris first (what `tools/test_game.sh` checks) and the facades' apart.
 
 ## Frame time
 

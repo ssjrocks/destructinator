@@ -238,7 +238,7 @@ private:
                       const FVector& Spin = FVector::ZeroVector);
     // The same at the end of the frame (ADestructDebris::AddPieceLater): no wait for the debris step.
     void SpawnDebrisLater(const FTransform& World, double MassKg, const FVector& Velocity, const FKitLook& Look, EKitMesh Shape,
-                          const FVector& Spin);
+                          const FVector& Spin, float LifeS = 0.f);
     int32 HandleEvents();  // spawns debris for the members gone; returns how many
     // Splits a piece of a member (component space, its own scale in m) that the breach reaches into fragments, those
     // within the breach thrown out; false if the breach doesn't reach it.

@@ -54,6 +54,7 @@ private:
         float ArealKg = 15.f;  // its glass's mass per m^2 (what a blast's impulse throws)
         float Module = 1.5f;   // m: its widest pane's frame across it (a pane takes that share of the panel's twist)
         uint8 State = 0;       // 0 whole, 1 its glass gone, 2 all gone
+        bool bGrid = false;    // its frames are a curtain wall's grid of mullions and transoms, bolted together
         bool bLate = false;
         FVector3f Synced[4];
     };

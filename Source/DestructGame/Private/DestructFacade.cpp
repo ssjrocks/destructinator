@@ -289,6 +289,7 @@ void FDestructFacade::Create() {
                         // A stick curtain wall on a 1.5 m module: dark bronze mullions and transoms, bronze-tinted vision
                         // glass, opaque spandrel glass over the floor edges.
                         Pn.GlassDrift = 0.025f, Pn.FrameDrift = 0.06f, Pn.GlassKPa = 7.f, Pn.FrameKPa = 35.f;
+                        Pn.bGrid = true;
                         constexpr double Dc = 0.25, Mw = 0.1;
                         const double E = Out0 + Dc, GW = Out0 + 0.07;
                         const int32 NM = FMath::Max(1, FMath::RoundToInt(W / 1.5));
@@ -321,6 +322,7 @@ void FDestructFacade::Create() {
                         // White slab-edge bands at every floor and floor-to-ceiling glass between them, with slim
                         // aluminium mullions.
                         Pn.GlassDrift = 0.035f, Pn.FrameDrift = 0.07f, Pn.GlassKPa = 12.f, Pn.FrameKPa = 40.f;
+                        Pn.bGrid = true;
                         Pn.ArealKg = 25.f;  // insulated glass units, heat-strengthened
                         constexpr double Db = 0.3, Dm = 0.17;
                         const double E = Out0 + Db, GW = Out0 + 0.085;
@@ -633,15 +635,34 @@ bool FDestructFacade::Break(int32 Pid, uint8 Want, const FBlast* Blast) {
     double CamM = 1e9;
     if (const APlayerCameraManager* Cam = B.GetWorld() ? UGameplayStatics::GetPlayerCameraManager(B.GetWorld(), 0) : nullptr)
         CamM = FVector::Dist(ToWorld.InverseTransformPosition(Cam->GetCameraLocation()), 0.25 * (P[0] + P[1] + P[2] + P[3])) / 100.0;
+    // Further off, a curtain wall panel's mullions and transoms come away together, as the grid they are bolted into:
+    // one piece in the debris world, drawn as a frame, not a dozen 4-9 m bars (which, a thousand of them on a fallen
+    // tower's pile, kept it from ever coming to rest).
+    const bool bTogether = Want >= 2 && Pn.bGrid && CamM >= 30.0;
+    FPart Grid;
+    int32 GridFirst = INDEX_NONE, GridCount = 0;
     for (int32 I = Pn.First; I < Pn.First + Pn.Count; ++I) {
         FPart& Pt = Parts[I];
         if (Pt.bGone || (Want < 2 && Pt.Kind != EKind::Glass)) continue;
         Pt.bGone = true;
         --NumStanding;
         if (!D) continue;
+        if (bTogether && Pt.Kind == EKind::Frame) {
+            if (GridCount++ == 0) {
+                Grid = Pt, GridFirst = I;
+            } else {
+                Grid.Lo = Grid.Lo.ComponentMin(Pt.Lo), Grid.Hi = Grid.Hi.ComponentMax(Pt.Hi);
+                Grid.Kg += Pt.Kg;
+            }
+            continue;
+        }
         const FTransform T = PartTransform(Pn, P, Pt);
         if (Pt.Kind == EKind::Glass) Shatter(Pt, I, T, Vel, CamM, Blast, Pn.ArealKg);
         else Fall(Pt, I, T, Vel, CamM, Blast);
+    }
+    if (GridCount > 0) {
+        if (GridCount > 1) Grid.Falls = EKitMesh::WindowFrame;
+        Fall(Grid, GridFirst, PartTransform(Pn, P, Grid), Vel, CamM, Blast);
     }
     if (Pn.State < 1) ++BrokenGlass;
     if (Want >= 2) ++BrokenAll;
@@ -678,8 +699,14 @@ void FDestructFacade::Shatter(const FPart& Pt, int32 Index, const FTransform& T,
             const FVector Spread = FVector(Hash(H, 6) - 0.5, Hash(H, 7) - 0.5, Hash(H, 8) - 0.5) * 60.0 + EY * (30.0 * Hash(H, 9));
             const FVector Spin = FVector(Hash(H, 10) - 0.5, Hash(H, 11) - 0.5, Hash(H, 12) - 0.5) * 12.0;
             const double Kg = SX * SY * ArealKg;
-            B.SpawnDebrisLater(Shard * ToWorld, Kg, ToWorld.TransformVectorNoScale(Vel + Push + Spread), Pt.Look, EKitMesh::GlassShard,
-                          ToWorld.TransformVectorNoScale(Spin));
+            // Falling glass shatters where it lands into fragments too small to keep: it goes once it has fallen to the
+            // ground (h + vz t - g t^2 / 2 = 0) and had a moment to tumble. (Left lying, thousands of thin shards on a pile
+            // keep shifting its load and it never comes to rest.)
+            const FVector V = Vel + Push + Spread;
+            const double H0 = FMath::Max(Shard.GetLocation().Z / 100.0, 0.0), Vz = V.Z / 100.0;
+            const double Life = (Vz + FMath::Sqrt(Vz * Vz + 2.0 * 9.81 * H0)) / 9.81 + 1.5;
+            B.SpawnDebrisLater(Shard * ToWorld, Kg, ToWorld.TransformVectorNoScale(V), Pt.Look, EKitMesh::GlassShard,
+                               ToWorld.TransformVectorNoScale(Spin), static_cast<float>(Life));
             ++ShardsFrame, ++ShardsAll;
         }
 }

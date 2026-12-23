@@ -237,6 +237,9 @@ int32 ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FV
     }
     if (SlotSize.Num() <= S) SlotSize.SetNum(S + 1);
     SlotSize[S] = FVector3f(World.GetScale3D().GetAbs());
+    if (SlotLater.Num() <= S) SlotLater.SetNumZeroed(S + 1), SlotSerial.SetNumZeroed(S + 1);
+    SlotLater[S] = bAddingLater;
+    ++SlotSerial[S];
     Shape = FMath::Clamp(Shape, 0, static_cast<int32>(EKitMesh::Count) - 1);
     if (SlotInst[S] != INDEX_NONE && SlotShape[S] != Shape) ReleaseInstance(S);
     UInstancedStaticMeshComponent* Drawn = ShapeComponent(Shape);
@@ -382,14 +385,17 @@ FString ADestructDebris::Describe() const {
     if (!Sim) return TEXT("no debris");
     float Lo, Hi, V;
     Sim->stats(Lo, Hi, V);
-    return FString::Printf(TEXT("%u debris pieces, %u moving, centres at %.2f to %.2f m, fastest %.2f m/s"),
-                           Sim->pieceCount(), Sim->activePieces(), Lo, Hi, V);
+    // The frames' debris (what the test scripts count), then the facades' glass and cladding.
+    int32 Facades = 0;
+    for (int32 S = 0; S < FMath::Min<int32>(SlotLater.Num(), int32(Sim->slotCount())); ++S) Facades += SlotLater[S] && Sim->hasPiece(S);
+    return FString::Printf(TEXT("%d debris pieces, %u moving, centres at %.2f to %.2f m, fastest %.2f m/s (all pieces); and %d of facades"),
+                           int32(Sim->pieceCount()) - Facades, Sim->activePieces(), Lo, Hi, V, Facades);
 }
 
 void ADestructDebris::AddPieceLater(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
-                                    const FVector& SpinRadS, int32 Shape) {
+                                    const FVector& SpinRadS, int32 Shape, float LifeS) {
     FLaterPiece& P = Later.AddDefaulted_GetRef();
-    P.World = World, P.MassKg = MassKg, P.Velocity = VelocityCmS, P.Spin = SpinRadS, P.Shape = Shape;
+    P.World = World, P.MassKg = MassKg, P.Velocity = VelocityCmS, P.Spin = SpinRadS, P.Shape = Shape, P.LifeS = LifeS;
     P.Look.Append(Look.GetData(), Look.Num());
 }
 
@@ -409,7 +415,28 @@ void ADestructDebris::Tick(float DeltaSeconds) {
         // (AddPiece joins the last step, which the buildings have stepped alongside by now.)
         const TArray<FLaterPiece> Now = MoveTemp(Later);
         Later.Reset();
-        for (const FLaterPiece& P : Now) AddPiece(P.World, P.MassKg, P.Velocity, P.Look, P.Spin, P.Shape);
+        const double T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        bAddingLater = true;
+        for (const FLaterPiece& P : Now) {
+            const int32 S = AddPiece(P.World, P.MassKg, P.Velocity, P.Look, P.Spin, P.Shape);
+            if (S != INDEX_NONE && P.LifeS > 0.f) Expiring.Add({T + P.LifeS, S, SlotSerial[S]});
+        }
+        bAddingLater = false;
+    }
+    if (!Expiring.IsEmpty()) {
+        const double T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        for (int32 K = 0; K < Expiring.Num();) {
+            const FExpiry E = Expiring[K];
+            if (E.Time > T) {
+                ++K;
+                continue;
+            }
+            if (SlotSerial.IsValidIndex(E.Slot) && SlotSerial[E.Slot] == E.Serial && W().hasPiece(uint32(E.Slot))) {
+                W().removePiece(uint32(E.Slot));
+                Changed.Add(E.Slot);
+            }
+            Expiring.RemoveAtSwap(K, EAllowShrinking::No);
+        }
     }
     if (!Sim) return;
     Join();  // (normally done: the first building to move a solid waited for it)
