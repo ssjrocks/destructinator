@@ -164,6 +164,9 @@ public:
     // that advance's length in seconds: impulse / seconds is the mean force. Pieces resting asleep still
     // count, with their weight. A pile shares its load among the solids it touches, by contact.
     const std::vector<SolidLoad>& solidLoads() const;
+    // A blow given a solid by something stepped outside Jolt (a soft-body vehicle): its impulse (N s) and where (world,
+    // metres). It comes out in the next advance's loads, as a Jolt vehicle's blows do. Call it between advances.
+    void addBlow(std::uint32_t solid, const Eigen::Vector3d& impulse, const Eigen::Vector3d& point);
     double lastAdvanceSeconds() const;
     // Lowest and highest piece centre (z) and the fastest piece's speed (m/s); all 0 without pieces.
     void stats(float& minZ, float& maxZ, float& maxSpeed) const;

@@ -152,6 +152,9 @@ struct DynamicMemberState {
     bool released[2] = {false, false};         // end has let go of its connection
     bool buckled = false;
     double remaining = 1.0;                    // share of the cross-section left
+    // Heated by fire (setMemberFire): the shares of its cold strength, squash load and stiffness left, and its free
+    // thermal strain.
+    double fireStrength = 1, fireCompression = 1, fireStiffness = 1, thermalStrain = 0;
     HingeState hinge[2];
     double looseRotation = 0;   // its larger hinge rotation when it came loose (both ends let go), rad
     // Folded by a wrecking ball (steel past the load that makes it a mechanism): a kink foldAt along it (0 to 1),
@@ -426,6 +429,12 @@ public:
     // Share of a member's cross-section left (tools remove material): stiffness and strength scale with it.
     // Zero removes the member.
     void setMemberRemaining(std::uint32_t i, double remaining);
+    // A member heated by fire: the shares of its cold strength (tension, moments, shear), squash load and stiffness
+    // (axial, bending, torsion, and with them its buckling load) it has left, each 0.001 to 1, and its free thermal
+    // strain (alpha dT), which it pushes on what holds its ends with, as far as they hold it. A change under 1 % in a
+    // share and 1e-5 in the strain is kept until the changes add up to that, so a fire model can call it every
+    // second without waking a frame at rest. A member burnt through is for the caller to break.
+    void setMemberFire(std::uint32_t i, double strength, double compression, double stiffness, double thermalStrain);
     // Let go of a member's connection at one end (end 0 or 1).
     void releaseEnd(std::uint32_t i, int end, FailureMode why = FailureMode::None);
     // Remove a member at once (cut through, blown away). Its mass and load leave with it.

@@ -258,26 +258,28 @@ void DynamicFrame::setElementProperties(std::size_t i) {
     const Section& s = model_.sections[mem.section];
     const Material& mat = model_.materials[mem.material];
     Element& e = el_[i];
-    const double r = state_[i].remaining;
-    e.EA = mat.E * s.A * r;
-    e.GJ = mat.G * s.J * r;
-    e.EIy = mat.E * s.Iy * r;
-    e.EIz = mat.E * s.Iz * r;
-    e.Nt = s.Nt * r;
-    e.Nsquash = s.Nc * r;
+    const DynamicMemberState& st = state_[i];
+    const double r = st.remaining;
+    const double rs = r * st.fireStrength, rk = r * st.fireStiffness;  // fire: strength and stiffness left
+    e.EA = mat.E * s.A * rk;
+    e.GJ = mat.G * s.J * rk;
+    e.EIy = mat.E * s.Iy * rk;
+    e.EIz = mat.E * s.Iz * rk;
+    e.Nt = s.Nt * rs;
+    e.Nsquash = s.Nc * r * st.fireCompression;
     const double I = braced_[i] ? std::max(s.Iy, s.Iz) : std::min(s.Iy, s.Iz);
-    const double Ncr = kPi * kPi * mat.E * I * r / (e.L0 * e.L0);
+    const double Ncr = kPi * kPi * mat.E * I * rk / (e.L0 * e.L0);
     e.NcEff = 1.0 / (1.0 / e.Nsquash + 1.0 / Ncr);
-    e.Mpy = s.My * r;
-    e.Mpz = s.Mz * r;
-    e.Nby = s.Nby * r;
-    e.Mby = s.Mby * r;
-    e.Nbz = s.Nbz * r;
-    e.Mbz = s.Mbz * r;
-    e.Vy = s.Vy * r;
-    e.Vz = s.Vz * r;
-    e.Vcy = s.Vcy * r;
-    e.Vcz = s.Vcz * r;
+    e.Mpy = s.My * rs;
+    e.Mpz = s.Mz * rs;
+    e.Nby = s.Nby * rs;
+    e.Mby = s.Mby * rs;
+    e.Nbz = s.Nbz * rs;
+    e.Mbz = s.Mbz * rs;
+    e.Vy = s.Vy * rs;
+    e.Vz = s.Vz * rs;
+    e.Vcy = s.Vcy * rs;
+    e.Vcz = s.Vcz * rs;
     e.A = s.A * r;
     e.rockY = s.rockY;
     e.rockZ = s.rockZ;
@@ -633,6 +635,24 @@ void DynamicFrame::setMemberRemaining(std::uint32_t i, double remaining) {
         return;
     }
     state_[i].remaining = std::min(remaining, 1.0);
+    setElementProperties(i);
+    stabilityDirty_ = true;
+    wake();
+}
+
+void DynamicFrame::setMemberFire(std::uint32_t i, double strength, double compression, double stiffness,
+                                 double thermalStrain) {
+    DynamicMemberState& st = state_[i];
+    if (st.failed) return;
+    // None left would leave a mechanism with no stiffness, and a buckling load of 0 to divide by.
+    auto share = [](double v) { return std::clamp(v, 1e-3, 1.0); };
+    strength = share(strength), compression = share(compression), stiffness = share(stiffness);
+    auto moved = [](double now, double was) { return std::abs(now - was) > 0.01 * was; };
+    if (!moved(strength, st.fireStrength) && !moved(compression, st.fireCompression) &&
+        !moved(stiffness, st.fireStiffness) && std::abs(thermalStrain - st.thermalStrain) <= 1e-5)
+        return;
+    st.fireStrength = strength, st.fireCompression = compression, st.fireStiffness = stiffness;
+    st.thermalStrain = thermalStrain;
     setElementProperties(i);
     stabilityDirty_ = true;
     wake();
@@ -1153,7 +1173,9 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
         const double ty = 0.5 * (h[0].y + h[1].y), tz = 0.5 * (h[0].z + h[1].z);
         slide = L * (std::sqrt(1.0 + ty * ty + tz * tz) - 1.0);
     }
-    double N = e.EA / L * (def[0] + foldShort - st.plasticStretch - slide);
+    // Heated, it is that much longer unloaded (its free thermal strain).
+    const double heat = st.thermalStrain * e.L0;
+    double N = e.EA / L * (def[0] + foldShort - st.plasticStretch - slide - heat);
     if (settings_.plasticHinges) {
         if (N > e.Nt) {
             st.plasticStretch += (N - e.Nt) * L / e.EA;
@@ -1179,7 +1201,9 @@ void DynamicFrame::elementForces(std::size_t i, double dt) {
         const double kc = (simple ? 1.0 : 2.0) * L / (fa * fb);
         const double fy = st.foldDir.x(), fz = st.foldDir.y();
         const double mech = 1.0 / std::hypot(fy / (kc * mpz), fz / (kc * mpy));
-        auto axialAt = [&](double d) { return e.EA / L * (def[0] + L - foldedLength(e, st, d) - st.plasticStretch); };
+        auto axialAt = [&](double d) {
+            return e.EA / L * (def[0] + L - foldedLength(e, st, d) - st.plasticStretch - heat);
+        };
         auto push = [&](double d) {
             const double dd = std::min(d, 0.95 * std::min(fa, fb));
             return -axialAt(d) * dd * (1.0 / std::sqrt(fa * fa - dd * dd) + 1.0 / std::sqrt(fb * fb - dd * dd));

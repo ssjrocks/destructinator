@@ -1708,3 +1708,26 @@ TEST(a_steel_tower_carries_its_floors_round_any_one_lost_column_and_an_under_des
     CHECK(weak.gaveWay > 20);
     CHECK(weak.sag > 10.0);
 }
+
+TEST(a_heated_member_pushes_on_what_holds_its_ends_and_softens) {
+    // A steel beam fixed at both ends, heated: held at its length, it pushes on its ends with EA alpha dT; at half its
+    // stiffness, with half that. A change too small to matter is kept until the changes add up.
+    Span sp = span(kFixAll);
+    DynamicSettings ds;
+    ds.massDamping = 470;
+    ds.fracture = false;
+    DynamicFrame f(sp.m, ds);
+    const double EA = makeSteel().E * sp.s.A, eps = 2e-4;  // about 17 K over ambient
+    for (std::uint32_t i = 0; i < 2; ++i) f.setMemberFire(i, 1, 1, 1, eps);
+    f.advance(0.2);
+    for (std::uint32_t i = 0; i < 2; ++i) CHECK_REL(f.member(i).axial, -EA * eps, 1e-3);
+    for (std::uint32_t i = 0; i < 2; ++i) f.setMemberFire(i, 1, 1, 0.5, eps);
+    f.advance(0.2);
+    for (std::uint32_t i = 0; i < 2; ++i) CHECK_REL(f.member(i).axial, -0.5 * EA * eps, 1e-3);
+    f.setMemberFire(0, 0.996, 1, 0.5, eps + 5e-6);  // under 1 % and 1e-5: kept for later
+    CHECK_NEAR(f.member(0).fireStrength, 1.0, 1e-12);
+    CHECK_NEAR(f.member(0).thermalStrain, eps, 1e-12);
+    f.setMemberFire(0, 0.98, 1, 0.5, eps + 2e-5);
+    CHECK_NEAR(f.member(0).fireStrength, 0.98, 1e-12);
+    CHECK_NEAR(f.member(0).thermalStrain, eps + 2e-5, 1e-12);
+}

@@ -236,7 +236,8 @@ struct DebrisWorld::Impl {
     std::vector<WorldActor*> actors;
     // Vehicles' parts, the ball and the player's capsule share a group whose members don't collide.
     JPH::Ref<JPH::GroupFilterTable> groups;
-    // Blows vehicles gave structure this advance: the solid, the impulse (N s) and where.
+    // Blows vehicles gave structure this advance (and soft-body ones since the last: addBlow): the solid, the impulse
+    // (N s) and where.
     struct VehicleBlow {
         std::uint32_t solid;
         Eigen::Vector3d impulse, point;
@@ -1554,6 +1555,10 @@ void DebrisWorld::takeFrozenChanges(std::vector<FrozenBox>& frozenNow, std::vect
     m->frozenChanged.clear();
 }
 const std::vector<SolidLoad>& DebrisWorld::solidLoads() const { return m->loads; }
+void DebrisWorld::addBlow(std::uint32_t solid, const Eigen::Vector3d& impulse, const Eigen::Vector3d& point) {
+    std::lock_guard<std::mutex> l(m->overflowMtx);
+    m->vehicleBlows.push_back({solid, impulse, point});
+}
 double DebrisWorld::lastAdvanceSeconds() const { return m->lastSeconds; }
 double DebrisWorld::lastAdvanceMs() const { return m->lastMs; }
 const DebrisWorld::AdvanceTimes& DebrisWorld::lastAdvanceTimes() const { return m->times; }

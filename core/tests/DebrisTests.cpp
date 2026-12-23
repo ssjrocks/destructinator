@@ -596,3 +596,14 @@ TEST(debris_slots_and_interpolation) {
     const double z1 = w.pose(a).p.z();
     CHECK(zHalf < z0 && zHalf > z1);
 }
+
+TEST(debris_a_blow_from_outside_jolt_reaches_the_solid_once) {
+    // A blow from something stepped outside Jolt (a soft-body vehicle: addBlow) comes out in the next advance's
+    // loads, as a Jolt vehicle's does, and only then.
+    DebrisWorld w(settings());
+    const std::uint32_t s = w.addSolid(Vector3d(0, 0, 1), Quaterniond::Identity(), Vector3d(0.5, 0.5, 0.5));
+    w.addBlow(s, Vector3d(1200, 0, -300), Vector3d(-0.5, 0, 1));
+    const Vector3d first = runLoad(w, s, 1.0 / 60), later = runLoad(w, s, 0.5);
+    CHECK_NEAR((first - Vector3d(1200, 0, -300)).norm(), 0.0, 1e-9);
+    CHECK_NEAR(later.norm(), 0.0, 1e-9);
+}
