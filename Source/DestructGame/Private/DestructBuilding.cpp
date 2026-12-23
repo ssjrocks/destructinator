@@ -5,6 +5,7 @@
 #include "DcConvert.h"
 #include "DestructCrane.h"
 #include "DestructDebris.h"
+#include "DestructEffects.h"
 #include "HAL/IConsoleManager.h"
 #include "Map/BuildingRecord.h"
 #include "Physics/DebrisWorld.h"
@@ -883,6 +884,9 @@ int32 ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, con
     if (!D) return INDEX_NONE;
     const FLook& L = LookOf(Material);
     const float Look[kCustomFloats] = {L.R, L.G, L.B, L.Metallic, L.Roughness};
+    if (ADestructEffects* FX = ADestructEffects::Get(GetWorld()))  // dust and grit off the fracture
+        FX->Broke(World.GetLocation(), Velocity, MassKg, MaterialColour(Material),
+                  Material == EDestructMaterial::Concrete || Material == EDestructMaterial::Masonry, 100.f * float(World.GetScale3D().GetMax()));
     return D->AddPiece(World, MassKg, Velocity, MakeArrayView(Look, kCustomFloats), Spin);
 }
 
@@ -1300,6 +1304,7 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     const double T1 = FPlatformTime::Seconds();
     LastSimMs = (T1 - T0) * 1e3;
     const int32 Pieces = HandleEvents();
+    if (ADestructEffects* FX = ADestructEffects::Get(GetWorld())) FX->BuildingStepped(*this);  // dust of its blows
     const double T2 = FPlatformTime::Seconds();
     TraceStep();
     SyncInstances(false);

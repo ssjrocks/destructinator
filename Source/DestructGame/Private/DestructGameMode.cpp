@@ -19,6 +19,7 @@
 #include "DestructReportDialog.h"
 #include "DestructReports.h"
 #include "DestructDebris.h"
+#include "DestructEffects.h"
 #include "DestructFuel.h"
 #include "Misc/App.h"
 #include "DestructUpdateCheck.h"
@@ -519,6 +520,9 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         const TArray<ADestructBuilding*> Bs = Buildings();
         for (int32 I = 0; I < Bs.Num(); ++I)
             UE_LOG(LogDestructScript, Log, TEXT("DcScript:   building %d: %s"), I, *Bs[I]->DescribeMotion());
+    } else if (Cmd == TEXT("dust")) {  // dust boxes and rubble (DestructDust.cpp)
+        const ADestructEffects* FX = ADestructEffects::Get(GetWorld());
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: dust: %s"), FX ? *FX->DescribeDust() : TEXT("no effects"));
     } else if (Cmd == TEXT("sendreport") && A.Num() >= 3) {
         const FString Note = FString::Join(TArrayView<const FString>(A).RightChop(2), TEXT(" "));
         bReportAnswered = false;

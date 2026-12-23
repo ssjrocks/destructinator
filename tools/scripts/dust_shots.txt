@@ -1,0 +1,39 @@
+# Dust screenshots (docs/effects.md): the felling of notch.txt seen from 170 m south of the steel tower (building 0),
+# before the cut and through the first two minutes as the cloud rises, spreads along the ground, drifts with the
+# 3 m/s wind (toward 30 degrees, north-east) and settles. Shots land in Saved/Screenshots/LinuxEditor (or Linux).
+waitshaders 600
+wait 2
+cam 20 -170 25 -4 90
+wait 1
+shot dust_00
+cutrange 0 4 4 0 4 0 2
+cutrange 0 3 3 0 4 0 1
+cutrange 0 2 2 0 4 0 0
+shot dust_01
+shot dust_02
+shot dust_03
+shot dust_04
+shot dust_05
+shot dust_06
+shot dust_07
+shot dust_08
+dust
+wait 3
+shot dust_12
+wait 7
+shot dust_20
+dust
+wait 9
+shot dust_30
+wait 14
+shot dust_45
+dust
+wait 14
+shot dust_60
+wait 29
+shot dust_90
+dust
+wait 29
+shot dust_120
+dust
+quit

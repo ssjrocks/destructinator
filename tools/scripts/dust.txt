@@ -1,0 +1,20 @@
+# Dust (docs/effects.md): the felling of notch.txt, the 10-storey steel tower (building 0) cut with a notch toward +X,
+# with the dust boxes and rubble logged before the cut, while the tower falls, as it lands and as the cloud spreads
+# and settles. "dust" logs each box: cell size, kg of dust put in, in the air and settled, the cloud's top, its reach
+# from the box centre, its densest extinction; and the rubble fragments lying or flying.
+wait 1
+dust
+cutrange 0 4 4 0 4 0 2
+cutrange 0 3 3 0 4 0 1
+cutrange 0 2 2 0 4 0 0
+wait 4
+dust
+wait 4
+dust
+wait 8
+dust
+wait 24
+dust
+wait 40
+dust
+quit
