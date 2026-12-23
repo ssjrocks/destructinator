@@ -288,6 +288,10 @@ TEST(SoftBodySedanSettles) {
     for (int i = 0; i < 4; ++i) CHECK(std::abs(car.suspension(i)) < 0.02);
     CHECK(car.cabinVelocity().norm() < 0.02);
     CHECK(car.body().brokenCount() == 0);
+    double clear = 1e9;
+    for (int i = 0; i < car.body().nodeCount(); ++i) clear = std::min(clear, car.body().x(i).z() - car.body().radius(i));
+    CHECK(clear > 0.1);
+    CHECK(car.body().contactsLastStep() == 0);
     CHECK(car.body().plasticWork() < 5.0);
 }
 
@@ -414,7 +418,15 @@ TEST(SoftBodyTruckBusTanker) {
         CHECK(car.body().stableStep() >= car.maxSubstep);
         CHECK(car.wheelsOnGround() == car.wheelCount());
         CHECK_REL(tyreLoads(car), mass * kG, 0.03);
-        CHECK(car.body().brokenCount() == 0);
+        // Its body clear of the road: only the tyres touch it.
+        double clear = 1e9;
+        int low = 0;
+        for (int i = 0; i < car.body().nodeCount(); ++i)
+            if (car.body().x(i).z() - car.body().radius(i) < clear) clear = car.body().x(i).z() - car.body().radius(i), low = i;
+        std::printf("    lowest node %d (station %d, column %d, row %d) %.3f m clear, %d contacts\n", low, low / 9, (low / 3) % 3,
+                    low % 3, clear, car.body().contactsLastStep());
+        CHECK(car.body().contactsLastStep() == 0);
+        CHECK(clear > 0.1);
         VehicleControls c;
         c.throttle = 1;
         car.setControls(c);

@@ -1,0 +1,52 @@
+# Soft-body vehicles (docs/vehicles.md). A sedan on open ground west of the walk-up stands on its wheels; the player
+# gets in, drives it flat out for 6 s heading west, brakes hard for 1 s and on until it stops and backs up, drives a
+# full-lock right turn and gets out. Then a second sedan rolls at 50 km/h into the brick walk-up's west wall (building
+# 3, its column 0 1 on the ground storey): its front crumples, and its blows reach the wall (the walk-up wakes to
+# each). Last, a truck, a road tanker with 14 t of fuel and a bus stand on their wheels, and the bus drives off.
+# carinfo after each step; tools/test_game.sh checks the numbers.
+wait 1
+car spawn sedan -60 -40 180
+wait 2
+carinfo
+car enter
+car throttle 1
+wait 6
+carinfo
+car throttle -1
+wait 1
+carinfo
+wait 3
+carinfo
+car throttle 0.5
+car steer 1
+wait 5
+carinfo
+car throttle 0
+car steer 0
+car handbrake 1
+wait 2
+car exit
+debrisinfo
+car crash sedan 3 0 1 0
+wait 1
+car launch 50
+wait 3
+carinfo
+debrisinfo
+car spawn truck -80 -60 180
+wait 2
+carinfo
+car spawn tanker -80 -75 180
+car payload 0 3500
+car payload 1 3500
+car payload 2 3500
+car payload 3 3500
+wait 3
+carinfo
+car spawn bus -80 -90 180
+wait 2
+carinfo
+car throttle 1
+wait 5
+carinfo
+quit
