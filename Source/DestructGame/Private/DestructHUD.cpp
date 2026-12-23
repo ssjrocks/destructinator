@@ -278,9 +278,9 @@ TArray<TPair<FString, FString>> ADestructHUD::KeyRows() const {
         if (M.Action) Keys.FindOrAdd(M.Action->GetFName()).AddUnique(KeyName(M.Key));
     // In the order a player looks for them; the tools by name.
     TArray<TPair<FString, FString>> Known = {
-        {TEXT("Move"), TEXT("Walk; drive the crane")},
+        {TEXT("Move"), TEXT("Walk; drive the car or crane")},
         {TEXT("Look"), TEXT("Look around")},
-        {TEXT("Jump"), TEXT("Jump; the crane's hand brake")},
+        {TEXT("Jump"), TEXT("Jump; the hand brake")},
         {TEXT("Fly"), TEXT("Free camera on or off")},
         {TEXT("UpDown"), TEXT("Free camera up / down; slew the crane")},
         {TEXT("Use"), TEXT("Use the tool; the crane's drag line")},
@@ -299,7 +299,7 @@ TArray<TPair<FString, FString>> ADestructHUD::KeyRows() const {
         {TEXT("RealTime"), TEXT("Back to real time")},
         {TEXT("Freeze"), TEXT("Freeze the structures")},
         {TEXT("Spawn"), TEXT("Spawn menu")},
-        {TEXT("Crane"), TEXT("Get in or out of the crane")},
+        {TEXT("Crane"), TEXT("Get in or out of a car or the crane")},
         {TEXT("Luff"), TEXT("Crane: boom up / down")},
         {TEXT("Hoist"), TEXT("Crane: hoist up / down")},
         {TEXT("Outriggers"), TEXT("Crane: outriggers out / in")},
