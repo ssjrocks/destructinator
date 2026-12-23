@@ -1,0 +1,256 @@
+# Fire: compartments, spread, heated members, collapse
+
+Fire in Destructinator is a zone model run per room of a building, from the Eurocode fire parts and the zone-model
+literature they rest on. It does three things:
+
+- it spreads the fire through the building's openings, its fallen floors and up its facade;
+- it heats every member by EN 1993-1-2 (steel), EN 1992-1-2 (concrete) or EN 1995-1-2 (timber);
+- it hands the weakened members to the structural solver, so floors sag and fail.
+
+Everything is simulation-grade game physics. The numbers are the codes' and the tests' own.
+
+| Part | Where | What |
+|---|---|---|
+| Curves | `Fire/FireCurves` | ISO 834 (EN 1991-1-2 3.2.1), the external and hydrocarbon curves, the Annex A parametric curve |
+| Materials | `Fire/FireMaterials` | Each material's strength and stiffness factors and thermal properties at temperature:<br>steel (EN 1993-1-2 3.2, 3.4), concrete and rebar (EN 1992-1-2 3.2, 3.3), timber (EN 1995-1-2 Annex B) |
+| Member heating | `Fire/MemberHeating` | Lumped steel, plain and protected (EN 1993-1-2 (4.25), (4.27)) and protection sizing;<br>1D conduction profiles through concrete, brick, timber and gypsum;<br>each section's strength, squash load, stiffness and thermal strain as `DynamicFrame::setMemberFire` takes them |
+| Zone model | `Fire/ZoneFire` | Rooms with a smoke layer and the air under it, vents, holes between storeys, the fires in them |
+| A building | `Fire/BuildingFire` | Rooms laid out from a structural model, its members heated from them, into the frame |
+| Game | `UDestructFire` (DestructFire.h) | The building's fire, stepped in fire time; script commands, a debug view, views for the effects stream |
+
+## The zone model (ZoneFire)
+
+Each room has two zones, a hot smoke layer under the ceiling and the air below it, as in CFAST and OZone. Each zone
+tracks:
+
+- its mass and temperature;
+- its oxygen;
+- its unburnt fuel (in J);
+- its soot.
+
+A substep of at most 0.5 s does these in order:
+
+1. **Fires.** The burning rate is set by the phase:
+   - **Growing:** the fire grows as t² (1 MW at the growth time, EN 1991-1-2 Table E.5).
+   - **Fully involved:** it burns at the rate of heat release per unit area times the area (Table E.5, 250 kW/m² for
+     most uses). After flashover it burns at the larger of that and Annex B's fuel-controlled rate,
+     A_f q_f,d / 1200 s.
+   - In both phases it is held below Law's ventilation limit (EN 1991-1-2 Annex B).
+   - **Decaying:** from 70 % burnt it decays linearly (Annex E.4).
+   - **Fuel:** EN Table E.4's average fire load for the occupancy, with combustion factor 0.8.
+2. **Plume.** Heskestad's plume entrains air from the lower zone into the layer.
+3. **Burning and oxygen.** The fuel burns where it finds oxygen, at Huggett's 13.1 MJ per kg of O₂.
+   - Below a lower oxygen limit it doesn't burn. The limit is 12 % by volume at 20 °C and falls to nothing at
+     1000 K, as hot gas burns down to the last of its oxygen.
+   - Fuel that can't burn inside goes out with the smoke and burns outside the windows.
+   - A vitiated fire grows more slowly.
+4. **Vents.** Every room's pressure is solved together (Newton's method, sparse LDLᵀ) so that the vent flows balance
+   each room's expansion. Each vent's flow is Bernoulli's (Cd 0.7), integrated exactly over the slices between the
+   layers on both sides.
+   - **Holes between storeys:** Cooper's exchange flow.
+   - **Leaks:** each room has a full-height leak of 2×10⁻⁴ m² per m² of wall (NFPA 92's average construction).
+5. **Heat to the surfaces.**
+   - The layer's emissivity comes from its soot.
+   - The flames' radiant 30 % is spread over the surfaces.
+   - Convection is 10–35 W/m²K.
+   - Ceiling, walls, floor and the fuel's surface each have a 1D conduction profile.
+6. **One zone.** Annex D's switch: the room becomes one zone when the layer is over 500 °C or fills 80 % of the height.
+7. **Openings.**
+   - **Windows:** a pane cracks 70 K above its shaded edge (Pagni and Joshi; Skelly, Roby and Beyler). It then falls
+     out once the gas on either side reaches 500 °C or the glass itself 450 °C (Hassani, Shields and Silcock
+     1994/95).
+   - **Doors:** a door burns through once its leaf has charred through.
+   - **Flames out of windows:** EN 1991-1-2 Annex B, sized from the room's burning rate once it is fully involved.
+8. **Phases.**
+   - A room flashes over when it goes one zone above 500 °C, or when the whole floor is alight.
+   - A room is lit by hot gas when its fuel's surface reaches 350 °C (piloted) or 500 °C (unpiloted).
+   - A room is lit at an edge when flames through an opening heat its fuel there to those temperatures.
+
+Fire spreads four ways:
+
+- **Through a doorway or hole, by heat.** The room beyond is lit when its fuel reaches ignition, heated by the smoke
+  and by the flames through the opening (their view factor).
+- **Across open plan.** Where an opening has `continuousFuel` (the desks run on past the bay line), the room beyond
+  is lit at the opening once the burning area reaches it. A t² fire's area grows at about 5 mm/s of radius, within
+  the 1.4–19 mm/s that travelling fires spread at in tests (Stern-Gotfried and Rein 2012).
+- **Up the facade.** A window's flames (Annex B) heat the window above. Once that window's glass falls, the room
+  behind it gets the flames' radiation on its fuel near the window.
+- **Through fallen floors.** The fallen panel becomes a hole between the storeys.
+
+### Validation (core/tests/FireTests.cpp)
+
+| Test | Model | Reference |
+|---|---|---|
+| ISO 834, the parametric curve at Γ = 1, its peak and its cooling | exact to the code's formulas | EN 1991-1-2 3.2.1, Annex A |
+| Unprotected steel, 204 /m, 30 min ISO | 829 °C | 828 °C (the tabulated value) |
+| Protected steel, R90 to 550 °C, 150 /m | 20.4 mm of spray, held below 550 °C | EN 1993-1-2 (4.27) |
+| Slab temperatures at the axis distances of EN 1992-1-2 Table 5.8 | 450–520 °C | about 500 °C (the tables' basis) |
+| Timber charring, ISO | 20.1 mm at 30 min, 37.6 at 60 | 0.65 mm/min (EN 1995-1-2 3.4.2) |
+| An office, 6 × 4 × 3 m, one window | flashover 9.8 min, peak 742 °C at 26.7 min | Annex A: 713 °C at 22.4 min |
+| Air in, fully involved | 0.46 Av√H kg/s | Kawagoe and Rockett: about 0.5 |
+| Fuel given off | all burnt inside, outside or left, to 10⁻⁶ | (conservation) |
+| A steady 1.6 m² fire | layer +179 K at 10 min | MQH +170 K |
+| Heat release at flashover, 4 × 4 × 2.4 m, door | 2.35 MW | Thomas 1.39, Babrauskas 1.70, MQH 2.28 MW |
+| Glass fallout | at 458 °C gas | Hassani: 450–600 °C |
+| Doorway spread | A flashes over at 8.2 min, B lit at 14.1 min | (after flashover, not before) |
+| Facade spread | the window above breaks at 8.7 min, the flat above is lit at 12.6 min | (window to window) |
+| A floor of 64 open bays | 0.12 ms per fire second | (game budget) |
+| A 2 × 2 bay, 3-storey steel frame, shop fire through a window | bare beams 715 °C, yielding from 15 min, floor down at 19.5 min; R90 keeps them at 308 °C; an office fire takes bare beams to 595 °C, they yield and hold | EN 1993-1-2 (4.22): 585 °C at load ratio 0.5 |
+| Heat from outside the rooms on a column | equal to EN 1993-1-2 heating | (to 0.01 K) |
+
+**Not compared:**
+
+- **Cardington.** The BRE large-compartment and corner tests were planned as a comparison. Their papers could not
+  be fetched (paywalled), so the floor test is checked against the code's critical temperature instead.
+- **Tensile membrane action.** The frame has none: a floor here hangs only on its beams' bending. Cardington's floors
+  held with unprotected beams far hotter than 700 °C because of it, so bare floors here fail sooner than such
+  composite floors did.
+
+## A building on fire (BuildingFire)
+
+From any structural model (towers, concrete frames, walk-ups, blocks of flats):
+
+- **Rooms.**
+  - A storey runs from each floor level down to the next, at least 1.8 m.
+  - There is one room per floor panel, its box the panel's footprint.
+- **Openings.**
+  - Rooms of a storey that share an edge are open plan. The opening is the edge's length less any walls the model
+    has on that line, under a 0.5 m downstand, with continuous fuel.
+  - Where walls stand on the whole line there is no opening (cross walls and party walls hold the fire).
+  - Outside edges get a window over `glazing` of their length, 0.9 m up to 0.3 m under the ceiling.
+- **Uses**, by what the model is built of (`fireSpecFor`):
+
+  | Building | Use | Glazing | Steel protection |
+  |---|---|---|---|
+  | Steel and concrete frames | offices (420 MJ/m², medium growth) | 0.6, 0.5 | sprayed (steel frames) |
+  | Brick walk-ups | dwellings (780 MJ/m²) | 0.35 | (no steel) |
+  | Concrete cross-wall blocks | dwellings | 0.4 | (no steel) |
+
+  Script and game can change the use (`fireuse`).
+- **Steel protection.** Sprayed mineral fibre (0.12 W/m K, 300 kg/m³, 1200 J/kg K), sized by EN 1993-1-2 (4.27) for
+  R120 on columns and R90 on beams at 550 °C. It can be stripped (`fireprotect`).
+- **Member heating.** Each member's faces look into the room 0.3 m beyond them. A beam's top carries the slab, and a
+  piece of wall's ends join the next piece. By material:
+
+  | Members | Heated as |
+  |---|---|
+  | Steel | lumped (EN 1993-1-2 4.2.5), from the hottest room's exposure plus Annex C's local fire near a growing one |
+  | Concrete columns, beams and walls | 1D profiles through each exposed face, combined at the corners, with the bars at 45 mm axis distance |
+  | Slabs | their soffit's profile, with the bars at 25 mm |
+  | Masonry | the 600 °C isotherm |
+  | Timber | charred by EN 1995-1-2 (reduced cross-section) |
+
+  Members are updated every 5 s of fire time.
+- **Into the frame.**
+  - `apply()` calls `DynamicFrame::setMemberFire(strength, compression, stiffness, thermal strain)`.
+  - Timber charred through is broken out (`breakMember`).
+  - A timber floor whose boards have charred through is broken (`breakPanel`).
+  - Every panel that has gone, by fire or anything else, becomes a hole between the rooms under and over it.
+  - The frame finds the rest itself: beams yield and sag, push their columns as they expand, slab struts crack, and
+    members give way.
+- **Heat from outside the rooms** (fuel's pool fires): `addExposure(member, exposure, seconds)`. Each member's
+  heating takes the time-weighted mean of what it was given on top of its rooms' heat.
+
+## In the game
+
+`UDestructFire::For(Building)` makes the building's fire, a component on it, the first time it's needed.
+
+- **Stepping.** It steps the core in 1 s pieces of fire time, `dc.Fire.Speed` fire seconds per game second, and
+  takes no more than 4 ms of a tick.
+- **Into the frame.** After each step it applies the fire to the frame.
+- **Rest.** It stops stepping a minute after everything is out and cold.
+
+Fires take tens of minutes, which is why the speed control exists.
+
+| Command | What |
+|---|---|
+| `fire B STOREY FX FY [window]` | Light a fire in storey STOREY (0 the ground storey) of building B, at FX, FY (0 to 1) across the footprint in the model's axes. `window`: thrown in through the room's nearest window, which breaks. Behind intact glass a fire on a big open floor can run out of air before its smoke is hot enough to break a pane (a 324 m² floor did, at 4.8 MW), and dies down. |
+| `firespeed X` | fire seconds per game second (dc.Fire.Speed) |
+| `firestep B SECONDS` | the fire that much further at once (the frame weakened as it goes, but not moved) |
+| `fireuse B USE` | dwelling, hospital, hotel, library, office, classroom, shopping, theatre, transport (before a fire) |
+| `fireprotect B 0\|1` | the steel's fire protection stripped or put back |
+| `fireinfo [B]` | a line per building: rooms burning, heat release, hottest smoke, windows broken, hottest steel and other members, members and floors given way |
+| `firedebug 0\|1` | dc.Fire.Debug: rooms on fire (boxes), their smoke layers (shaded by temperature), broken windows, flames out of them, members over 100 °C coloured by temperature |
+
+The log (`DcFire:`) records:
+
+- rooms lighting, flashing over, dying down and burning out;
+- windows breaking;
+- members yielding and giving way, with temperature, time, failure mode, strength and stiffness left, and hinge
+  rotation;
+- floors falling;
+- a progress line every fire minute.
+
+`tools/scripts/fire.txt` and `tools/test_game.sh` run the scripted test:
+
+- **Setup.** Building 0, the 10-storey steel tower, is fitted out as shops with its protection stripped, and a fire
+  is thrown in through a corner window of storey 1, at 60× speed.
+- **Run.** It flashes over at 11 min and travels across the floor. Beams over it yield from 549 °C (18.6 min). One
+  gives way at 691 °C with its hinges at 122 mrad, and the floor falls at 20.0 min. The fire then climbs.
+
+The core suite has the protected and office cases.
+
+There is no player tool yet. The `fire` command is the way to start one.
+
+### For the effects stream
+
+`UDestructFire::Rooms(TArray<FFireRoomView>&)` gives, per room:
+
+- its world box (cm), storey and phase;
+- heat release inside it (W);
+- the smoke layer's and the air's temperature (K);
+- the layer's underside (world z, cm; the floor once one zone);
+- the smoke's extinction (1/m: visibility about 3/K m) and emissivity;
+- where its fire is.
+
+`Openings(TArray<FFireOpeningView>&)` gives, per window, door and open bay line:
+
+- its centre, normal (out of the room), width, sill and soffit (world);
+- whether it is a window, to outside, and open;
+- smoke out and air in (kg/s);
+- the neutral plane, smoke out above it and air in below (world z);
+- the flames out of it (Annex B), with heat release (W), length above the soffit (cm) and temperature at the opening
+  (K).
+
+Holes between storeys are not in these views yet. Fuel's pool fires and fireballs are in `ADestructFuel::PoolFires()`
+and `Fireballs()` (docs/fuel.md).
+
+### For the fuel stream: heat on members
+
+The call is `UDestructFire::For(Building)->AddExposure(Member, QInc, GasT, Hc)`:
+
+- QInc: incident radiation, W/m², including σT_amb⁴ for the view the flames leave;
+- GasT: the gas round the member, K;
+- Hc: its convection coefficient, W/m²K.
+
+Rules:
+
+- **Holding.** An exposure holds until the next call for that member, for at most 2 s, so calling once a tick or
+  once a second gives the same heat.
+- **Several fires.** Several calls for one member in the same tick add up: radiation above the surroundings adds,
+  and the hotter gas wins with its h_c (`dc::fire::combine`). Call once per member with fires already combined, or
+  once per fire.
+- **What it heats.** The exposure heats steel members, and concrete, brick and timber through their own face
+  profiles. This is on top of any room fire round them.
+
+## Not modelled
+
+- **Tensile membrane action** in floors (see above).
+- **Concrete spalling.**
+- **Strength lost for good after cooling.** Members take the strength of their temperature now. Steel getting most of
+  its strength back as it cools is close to right, and the frame keeps any yielding it did. Concrete getting its
+  strength back is not: real concrete keeps the loss from the hottest it reached. So collapses in the cooling phase
+  of concrete buildings are missed.
+- **Vertical spread through shafts and stairs.** Rooms are only the floor panels' bays, so the core's shafts and the
+  stairs are rooms like any other.
+- **Doors.** `BuildingFire` puts in none, so flats behind cross walls are cut off from each other except by the
+  facade and fallen floors.
+- **Sprinklers, firefighting and wind on the openings.**
+- **Near-field flames in fully involved bays.** Rein's travelling-fire near field is not modelled: a fully involved
+  bay's members see its zone temperature, and Annex C's local fire only while it is growing.
+- **Roof holes and holes to the outside.**
+- **Mixed uses.** The use is the same throughout a building.
+- **Speed.** The zone model takes about 0.12 ms per fire second for 64 bays (measured), and its cost grows with the
+  number of rooms. Scaled, not measured, a 30-storey tower's 1080 rooms would take about 2 ms per fire second. When
+  `firespeed` asks for more than a tick's 4 ms allows, the fire runs slower than asked and says so in the log. The
+  10-storey tower's 160 rooms kept up with 60× speed in the scripted test.
