@@ -2,6 +2,23 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-23: ships: their own rigid-hull integrator, quasi-static floodwater, a basin built at play time
+
+- Hulls are stepped by their own 6-DOF integrator in DestructCore (`dc::water::Vessel`), not as Jolt bodies. Their
+  buoyancy, added mass and floodwater (its mass, inertia and centre) change every step, and staying stable at 120 Hz
+  needs an implicit solve with those terms' Jacobians; Jolt has no added mass and no inertia that changes. The cost:
+  a boat doesn't collide with debris or the crane yet (a kinematic Jolt proxy driven from its pose, with its contact
+  forces fed back, would do it).
+- Floodwater is quasi-static: a level surface in each compartment at every step, its weight at its centroid. That
+  gives the free-surface effect exactly in statics and keeps a step cheap (about 50 us for the workboat); sloshing
+  and flow along a compartment are left out.
+- Radiation damping is a fraction of critical per mode (heave and pitch 0.25, roll 0.03), not computed from the
+  hull: periods are right (stiffness and strip-theory added mass), decay rates are estimates (docs/water.md).
+- The test basin is built at play time (the ground slab hidden and put back round it in four pieces, quay walls,
+  floor, slipway) rather than in TestBlock.umap, so the map and `make_content.py` don't change before the city maps
+  bring a harbour.
+- Superstructure is rigid and only its corners touch the bed; crushing it belongs to the node-beam solver.
+
 ## 2026-12-23: friction and resting faces on slabs; equal steps; rigid ground when asleep; debris rests where it touches
 
 The steel tower cut along one side, or felled with a notch, didn't come to rest: in the game `waitrest` timed out

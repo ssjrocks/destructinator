@@ -92,9 +92,16 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 
 ## M5: Water and ships
 
-- [ ] Rivers and harbour from map data; hull buoyancy by pressure integration.
-- [ ] Compartment flooding, bulkheads, free-surface effect, capsizing and sinking.
-- [ ] Boats, ferries, a cargo ship and a tanker; weapons against hulls.
+- [ ] Rivers and harbour from map data. (Until then a test basin in the test block, docs/water.md.)
+- [x] Hull buoyancy by pressure integration: exact over each hull triangle clipped at the waterline (docs/water.md).
+  Checked against the box barge's analytic draught, GM and GZ and the Wigley hull's exact integrals; a published GZ
+  curve for a real hull form is still to add (no open source with offsets and GZ found yet).
+- [x] Compartment flooding, bulkheads, free-surface effect, capsizing and sinking (2026-12-23): orifice flow through
+  holes and openings, trapped air, bulkheads giving way by head, down-flooding; checked against lost buoyancy, the
+  free-surface correction and the loll angle. In the game the workboat floods and settles as the model says and,
+  holed everywhere, turns over and sinks to the basin's bed.
+- [ ] Boats, ferries, a cargo ship and a tanker; weapons against hulls. (So far the 24 m workboat; the tools and C4
+  hole it.)
 
 ## M6: Aircraft and helicopters
 

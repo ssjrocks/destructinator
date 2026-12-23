@@ -62,6 +62,15 @@ Jolt solid (`ADestructDebris::TraceStructure`; the nearer of that and Unreal's o
 Colours come from per-instance custom data in one material (`M_Structure`): mill-scale steel, cast
 concrete, and steel that turns to bare metal as a tool cuts into it.
 
+### The test basin and the workboat
+
+An 80 x 24 m dock is cut into the ground 40 m from the player's start toward -y (built at play time, its water at
+-1 m and its bed at -10 m, a slipway at its west end to walk out by), and a 24 m steel workboat floats in it
+(docs/water.md). The grinder, torch and lance cut its plating (a kerf that leaks, then the plate inside a 1 m cut
+falls out), C4 on its hull blows a hole through it, and it floods, trims, lists, turns over and sinks as the water
+comes in. Script commands `boatinfo`, `boathole`, `boataim`, `boatrun` and `boatplace` are in DestructBoat.h;
+`-DcNoBoat` leaves the basin and the boat out.
+
 ## Controls
 
 | Key | Action |
