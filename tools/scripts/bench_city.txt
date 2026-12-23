@@ -1,0 +1,19 @@
+# Frame time on the Bryant Park map (run uncapped: tools/game.sh --fps 0 --no-present --map
+# "/Engine/Maps/Entry?DcMap=bryant-park" -DcScriptFile=$PWD/tools/scripts/bench_city.txt): 8 s at street level on
+# Sixth Avenue, 8 s over the park looking up toward Times Square, 8 s from high in the south-west, the whole map in view.
+waitshaders 900
+city
+cam -220 44 3 0 -61
+wait 4
+exec csvprofile start
+wait 0.5
+bench 8 city_street
+cam 60 150 60 -12 -120
+wait 2
+bench 8 city_park
+cam -450 450 250 -25 -45
+wait 2
+bench 8 city_aerial
+exec csvprofile stop
+wait 2
+quit

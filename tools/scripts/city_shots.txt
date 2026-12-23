@@ -1,0 +1,20 @@
+# Bryant Park map: screenshots from the player's start, along Sixth Avenue, over the park and from above.
+#   tools/game.sh --map "/Engine/Maps/Entry?DcMap=bryant-park" -DcScriptFile=$PWD/tools/scripts/city_shots.txt
+# World axes in metres: X east, Y south, Z up from the ground at the map's origin (the middle of Bryant Park).
+waitshaders 900
+wait 4
+city
+shot city_spawn
+# Sixth Avenue looking north from 40th Street (avenues run 29 degrees east of true north).
+cam -220 44 3 0 -61
+wait 3
+shot city_sixth_avenue
+# Over the park toward the Bank of America Tower and Times Square.
+cam 60 150 60 -12 -120
+wait 3
+shot city_over_park
+# From the south-west, high.
+cam -450 450 250 -25 -45
+wait 4
+shot city_aerial
+quit
