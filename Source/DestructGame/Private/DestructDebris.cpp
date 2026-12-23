@@ -386,6 +386,13 @@ FString ADestructDebris::Describe() const {
                            Sim->pieceCount(), Sim->activePieces(), Lo, Hi, V);
 }
 
+void ADestructDebris::AddPieceLater(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
+                                    const FVector& SpinRadS, int32 Shape) {
+    FLaterPiece& P = Later.AddDefaulted_GetRef();
+    P.World = World, P.MassKg = MassKg, P.Velocity = VelocityCmS, P.Spin = SpinRadS, P.Shape = Shape;
+    P.Look.Append(Look.GetData(), Look.Num());
+}
+
 void ADestructDebris::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     const bool bLumen = CVarDebrisLumen.GetValueOnGameThread() != 0;
@@ -397,6 +404,12 @@ void ADestructDebris::Tick(float DeltaSeconds) {
                 C->bAffectDistanceFieldLighting = bLumen;
                 C->MarkRenderStateDirty();
             }
+    }
+    if (!Later.IsEmpty()) {
+        // (AddPiece joins the last step, which the buildings have stepped alongside by now.)
+        const TArray<FLaterPiece> Now = MoveTemp(Later);
+        Later.Reset();
+        for (const FLaterPiece& P : Now) AddPiece(P.World, P.MassKg, P.Velocity, P.Look, P.Spin, P.Shape);
     }
     if (!Sim) return;
     Join();  // (normally done: the first building to move a solid waited for it)

@@ -61,6 +61,26 @@ Briggs and van Ulden for clouds.
   over it (gasoline's flash point is far below the ground's temperature), rather than being released as a cloud
   that the fire then lights as a flash fire every second.
 
+## 2026-12-23: the building kit draws, the boxes stay the solids
+
+Buildings were engine cubes in one material. They are now drawn with a kit of Nanite meshes made in code and one
+procedural material (docs/kit.md), with each era's facade hung on the frame.
+
+- **The drawing is split from the solids.** Members, slabs and debris stay boxes for the solver, the debris world
+  and the player; a kit mesh is scaled to the same box. So the solver's and debris' behaviour don't change, and the
+  kit can change without touching the physics.
+- **Made in code, no imported art.** The meshes are built vertex by vertex (`dc.MakeKit`) and the material is one
+  Custom node, so the whole kit is our own (GPL) and rebuilt from source; textures would have meant downloads and
+  a texture budget, and procedural patterns hold up at any distance.
+- **Patterns in building metres.** The material takes each instance's frame and lower corner as custom data, so
+  courses and joints run on across instances, and broken faces show the same brick or rebar.
+- **The facade carries nothing.** It follows the frame's nodes and breaks by the frame's racking, stretch and
+  warp, by the members it hangs on, and by blast pressure; it adds no mass or stiffness to the solver. The windows
+  are light, but the 1930s tower's masonry cladding (about 1.8 t a metre of perimeter a storey, as drawn) is not in
+  the tower designer's dead load: a known gap, to be added there as a perimeter load.
+- **Glass is a one-faced pane out of shadows, Lumen and ray tracing**, not a translucent material: translucency
+  with Lumen costs a pass per layer and doesn't light the rooms, and the player inside must see out.
+
 ## 2026-12-23: friction and resting faces on slabs; equal steps; rigid ground when asleep; debris rests where it touches
 
 The steel tower cut along one side, or felled with a notch, didn't come to rest: in the game `waitrest` timed out
