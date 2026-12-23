@@ -88,6 +88,14 @@ VesselSpec workboat() {
     hatch.failHead = 3.0;
     hatch.failArea = 5.0;
     s.openings.push_back(hatch);
+    // The deckhouse over the engine room, the wheelhouse on it and the hold's hatch coaming, as the game draws them
+    // (DestructBoat.cpp): their top corners touch the bed and walls when it lies on its side or upside down.
+    for (double y : {-1.6, 1.6})
+        for (double x : {-9.0, -3.2}) s.contactPoints.emplace_back(x, y, D + 2.3);
+    for (double y : {-1.7, 1.7})
+        for (double x : {-7.8, -4.0}) s.contactPoints.emplace_back(x, y, D + 4.2);
+    for (double y : {-1.05, 1.05})
+        for (double x : {-0.8, 1.8}) s.contactPoints.emplace_back(x, y, D + 0.7);
     return s;
 }
 

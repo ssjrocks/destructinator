@@ -395,6 +395,30 @@ TEST(water_slack_water_takes_its_free_surface_moment_off_gm) {
     CHECK_NEAR(gz2 * s.mass / (s.mass + w.rho * 120) / phi, gmFluid, 2e-3);
 }
 
+// Down-flooding: a hatch in the deck 0.5 m in from the side lets no water in until the hull heels far enough to put
+// it under (26.6 degrees for its sill, wall-sided, held captive at its upright draught), then floods the hull.
+TEST(water_an_opening_on_deck_floods_the_hull_once_heeled_under) {
+    const Water w;
+    VesselSpec s = bargeSpec(4, {room("hull", Eigen::AlignedBox3d(Vec3(-30, -6, 0), Vec3(30, 6, 6)))});
+    Opening o;
+    o.a = 0;
+    o.at = Vec3(0, -5.5, 5.75);
+    o.area = 0.25;
+    o.height = 0.5;
+    s.openings.push_back(o);
+    for (double deg : {20.0, 35.0}) {
+        Vessel v(s, basin());
+        Pose p;
+        p.R = Eigen::AngleAxisd(deg * M_PI / 180, Vec3::UnitX()).toRotationMatrix();
+        p.p = Vec3(0, 0, w.level) - p.R * Vec3(0, 0, 3);
+        v.setState(p);
+        v.setCaptive(true);
+        run(v, 10);
+        if (deg < 26.6) CHECK(v.water(0) == 0);
+        else CHECK(v.water(0) > 1.0);
+    }
+}
+
 TEST(water_a_barge_with_negative_gm_lolls_to_the_wall_sided_angle) {
     // KG 5.7 m: GM = -0.2 m, BM 4 m; it lies over at tan(phi) = sqrt(-2 GM / BM) = 17.55 degrees, either way.
     const Water w;
