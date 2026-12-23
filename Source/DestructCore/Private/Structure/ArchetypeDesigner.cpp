@@ -1653,7 +1653,7 @@ ArchetypeBuilding designArchetype(const map::BuildingRecord& record, const Arche
                     break;
                 case Archetype::Supertall:
                     // A core and columns of high-strength concrete (70 MPa); composite steel floors spanning from the core
-                    // to the perimeter; outrigger and belt trusses at mid-height and the top (thirds on very tall ones).
+                    // to the perimeter; outrigger and belt trusses about every 17 storeys.
                     c.code = steelCode(std::max(year, 1990));
                     fs.steel = makeSteel(345e6);
                     fs.deadFloor = 4.3e3, fs.deadRoof = 4.5e3, fs.facade = 0.7e3;

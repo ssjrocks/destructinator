@@ -6,7 +6,9 @@
 #include "DestructCrane.h"
 #include "DestructDebris.h"
 #include "HAL/IConsoleManager.h"
+#include "Map/BuildingRecord.h"
 #include "Physics/DebrisWorld.h"
+#include "Structure/ArchetypeDesigner.h"
 #include "Structure/BlockDesigner.h"
 #include "Structure/DynamicFrame.h"
 #include "Structure/FrameSolver.h"
@@ -162,12 +164,87 @@ void ADestructBuilding::BeginPlay() {
     CreateInstances();
 }
 
+bool ADestructBuilding::SetBuildingRecord(const dc::map::BuildingRecord& Record) {
+    auto Building = MakeShared<dc::structure::ArchetypeBuilding>(dc::structure::designArchetype(Record));
+    if (Building->model.members.empty() || Building->designUtilisation <= 0) {
+        UE_LOG(LogDestructBuilding, Warning, TEXT("Building record %u: no archetype structure: %s"), Record.id,
+               UTF8_TO_TCHAR(Building->summary.c_str()));
+        return false;
+    }
+    ArchetypeDesign = Building;
+    return true;
+}
+
+FTransform ADestructBuilding::ArchetypeTransform() const {
+    if (!ArchetypeDesign) return FTransform::Identity;
+    // Core frames are right-handed and UE's left-handed (ToUE flips y), so a counter-clockwise yaw is a negative UE yaw.
+    return FTransform(FRotator(0.0, -FMath::RadiansToDegrees(ArchetypeDesign->yaw), 0.0), ToUE(ArchetypeDesign->origin));
+}
+
+bool ADestructBuilding::RunCommand(UWorld* World, const TArray<FString>& A) {
+    if (!World || A.Num() == 0) return false;
+    auto F = [&A](int32 I) { return FCString::Atod(*A[I]); };
+    if (A[0] == TEXT("archetype") && (A.Num() == 9 || A.Num() == 10)) {
+        // As the map builder will: a record, a deferred spawn, the design, then the actor finished where it stands.
+        dc::map::BuildingRecord R;
+        static uint32 NextId = 1;
+        R.id = NextId++;
+        const double Yaw = A.Num() == 10 ? FMath::DegreesToRadians(F(9)) : 0.0, C = FMath::Cos(Yaw), S = FMath::Sin(Yaw);
+        for (const Eigen::Vector2d& P : {Eigen::Vector2d(0, 0), Eigen::Vector2d(F(3), 0), Eigen::Vector2d(F(3), F(4)), Eigen::Vector2d(0, F(4))})
+            R.outer.emplace_back(F(1) + C * P.x() - S * P.y(), F(2) + S * P.x() + C * P.y());
+        R.floors = FCString::Atoi(*A[5]);
+        R.height = F(6);
+        R.yearBuilt = FCString::Atoi(*A[7]);
+        R.bldgClass = TCHAR_TO_UTF8(*A[8]);
+        const double T0 = FPlatformTime::Seconds();
+        ADestructBuilding* B = World->SpawnActorDeferred<ADestructBuilding>(ADestructBuilding::StaticClass(), FTransform::Identity);
+        if (!B) return false;
+        if (!B->SetBuildingRecord(R)) {
+            B->Destroy();
+            UE_LOG(LogDestructBuilding, Log, TEXT("DcScript: archetype %u: not designed"), R.id);
+            return true;
+        }
+        const double DesignS = FPlatformTime::Seconds() - T0;
+        B->FinishSpawning(B->ArchetypeTransform());
+        UE_LOG(LogDestructBuilding, Log, TEXT("DcScript: archetype %u: designed in %.2f s: %s"), R.id, DesignS, *B->ArchetypeSummary());
+        return true;
+    }
+    if (A[0] == TEXT("archetypeinfo")) {
+        // Each one's state: members gone, the most any node has dropped from where it was designed, and rest.
+        TArray<AActor*> All;
+        UGameplayStatics::GetAllActorsOfClass(World, ADestructBuilding::StaticClass(), All);
+        for (AActor* Actor : All) {
+            const ADestructBuilding* B = Cast<ADestructBuilding>(Actor);
+            if (!B || !B->ArchetypeDesign || !B->Frame) continue;
+            const Model& M = B->ArchetypeDesign->model;
+            int32 Gone = 0;
+            for (int32 I = 0; I < B->NumMembers(); ++I) Gone += B->IsMemberGone(I) ? 1 : 0;
+            double Drop = 0;
+            const uint32 N = static_cast<uint32>(FMath::Min<std::size_t>(M.nodes.size(), B->Frame->nodeCount()));
+            for (uint32 I = 0; I < N; ++I) Drop = FMath::Max(Drop, M.nodes[I].pos.z() - B->Frame->position(I).z());
+            UE_LOG(LogDestructBuilding, Log, TEXT("DcScript: archetype %s: %d members, %d gone, dropped %.3f m at most, %s, %.0f t; %s"),
+                   *B->GetActorNameOrLabel(), B->NumMembers(), Gone, Drop, B->IsAtRest() ? TEXT("at rest") : TEXT("moving"),
+                   B->TotalMassTonnes(), *B->ArchetypeSummary());
+        }
+        return true;
+    }
+    return false;
+}
+
+FString ADestructBuilding::ArchetypeSummary() const {
+    return ArchetypeDesign ? FString(UTF8_TO_TCHAR(ArchetypeDesign->summary.c_str())) : FString();
+}
+
 void ADestructBuilding::Design() {
     Tower.Reset();
     WalkupDesign.Reset();
     BlockDesign.Reset();
     const Model* Designed = nullptr;
-    if (System == EDestructSystem::ConcreteBlock) {
+    if (ArchetypeDesign) {
+        // Building-local metres from the grid's corner, where the actor stands (SetBuildingRecord).
+        Centre = FVector::ZeroVector;
+        Designed = &ArchetypeDesign->model;
+    } else if (System == EDestructSystem::ConcreteBlock) {
         dc::structure::BlockSpec Spec;
         Spec.bays = BaysX;
         Spec.floors = Floors;
@@ -1545,6 +1622,13 @@ bool ADestructBuilding::IsAtRest() const { return !Frame || Frame->atRest(); }
 
 int32 ADestructBuilding::LevelOf(double Z) const {
     if (BlockDesign) return FMath::RoundToInt(Z / BlockDesign->spec.storeyHeight);
+    if (ArchetypeDesign && !ArchetypeDesign->levels.empty()) {
+        const std::vector<double>& L = ArchetypeDesign->levels;
+        int32 Best = 0;
+        for (int32 I = 1; I < static_cast<int32>(L.size()); ++I)
+            if (FMath::Abs(L[I] - Z) < FMath::Abs(L[Best] - Z)) Best = I;
+        return Best;
+    }
     if (WalkupDesign) {
         const WalkupSpec& S = WalkupDesign->spec;
         return Z < 0.5 * S.groundStorey ? 0 : 1 + FMath::RoundToInt((Z - S.groundStorey) / S.storeyHeight);
@@ -1727,6 +1811,9 @@ FString ADestructBuilding::DescribeMember(int32 Member) const {
                                       : FString::Printf(TEXT("Concrete wall over the windows, floor %d"), Level))
                                : (bUp ? FString::Printf(TEXT("Concrete cross wall, storey %d"), Level + 1)
                                       : FString::Printf(TEXT("Concrete cross wall at floor %d"), Level));
+            } else if (Mat.kind == MaterialKind::ReinforcedConcrete) {
+                What = bUp ? FString::Printf(TEXT("Concrete core wall, storey %d"), Level + 1)
+                           : FString::Printf(TEXT("Concrete core wall at floor %d"), Level);
             } else {
                 What = bUp ? FString::Printf(TEXT("Brick wall, storey %d"), Level + 1)
                            : FString::Printf(TEXT("Brick wall over the windows and floor, floor %d"), Level);
