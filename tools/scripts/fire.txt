@@ -1,0 +1,20 @@
+# A fire on the 10-storey steel tower (building 0; docs/fire.md), fitted out as shops (EN 1991-1-2 Annex E: 600 MJ/m2
+# on average, fast growth), its steel's sprayed fire protection stripped: a fire thrown in through the window of a
+# corner bay of storey 1 (the first floor). At 60 fire seconds a game second it grows, breaks the windows and travels
+# across the open-plan floor; the beams over it heat, yield and sag, and the floor gives way at about 20 minutes. The
+# fire climbs through the hole and up the facade, and the storeys above follow.
+waitshaders 600
+wait 2
+fireuse 0 shopping
+fireprotect 0 0
+firespeed 60
+fire 0 1 0.04 0.12 window
+wait 10
+fireinfo 0
+wait 10
+fireinfo 0
+wait 10
+fireinfo 0
+wait 15
+fireinfo 0
+quit

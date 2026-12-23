@@ -323,6 +323,17 @@ FVector ADestructBuilding::NodeLocal(uint32 Node) const {
     return ToUE(Frame->position(Node) - Eigen::Vector3d(Centre.X, Centre.Y, Centre.Z));
 }
 
+FVector ADestructBuilding::ModelToWorld(const FVector& M) const {
+    const FTransform& T = Members ? Members->GetComponentTransform() : GetActorTransform();
+    return T.TransformPosition(ToUE(Eigen::Vector3d(M.X - Centre.X, M.Y - Centre.Y, M.Z - Centre.Z)));
+}
+
+FVector ADestructBuilding::WorldToModel(const FVector& W) const {
+    const FTransform& T = Members ? Members->GetComponentTransform() : GetActorTransform();
+    const Eigen::Vector3d M = dc::ue::ToCore(T.InverseTransformPosition(W));
+    return FVector(M.x() + Centre.X, M.y() + Centre.Y, M.z() + Centre.Z);
+}
+
 FVector ADestructBuilding::MemberCentre(int32 Member) const {
     if (!Frame || Member < 0 || Member >= static_cast<int32>(Frame->memberCount())) return GetActorLocation();
     Eigen::Vector3d A, B;

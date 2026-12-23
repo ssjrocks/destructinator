@@ -409,6 +409,25 @@ turn2=$(grep -oE 'DcUI: turned yaw -?[0-9.]+' "$log" | grep -oE '[-0-9.]+$' | he
 check2 "after a restart: the mouse turns as far" "$(echo ${turn%% *} ${turn2:-0} | awk '{print ($1 > 0 && $2 / $1 > 2.45 && $2 / $1 < 2.55)}')" "yaw turned: ${turn2:-?}"
 expect "after a restart: the grinder cuts at ten times its rate" 'tool status: (7\.[5-9]|8\.[01]) % of the section gone'
 errors
+
+# Fire (docs/fire.md): the 10-storey steel tower fitted out as shops, its fire protection stripped, a fire thrown in
+# through a corner window of storey 1. The core's test (a_fire_brings_down_a_floor_on_bare_steel_and_not_on_protected)
+# has bare beams at 715 C and the floor down at 19.5 min in a smaller frame.
+run fire "$@" || { echo "test_game: the fire run failed" >&2; exit 1; }
+expect "fire script ran to the end"              'DcScript: quit'
+expect "the tower is laid out in rooms"          'DcFire: .* laid out in 160 rooms on 10 storeys'
+expect "the fire is thrown in through a window"  'DcFire: .*fire lit in room [0-9]+ of storey 1 .*through its window'
+expect "the room flashes over"                   'DcFire: .* room [0-9]+ \(storey 1\) fully involved at'
+expect "windows break in its heat"               'DcFire: .*window of room [0-9]+ \(storey 1\) broke at .*its glass at [0-9]+ C'
+firstmin() { grep -oE "$1" "$log" | head -1 | grep -oE '[0-9.]+ min' | grep -oE '^[0-9.]+'; }
+ym=$(firstmin 'beam [0-9]+ \(storey 1\) yielding at [5-9][0-9]{2} C, [0-9.]+ min')
+gm=$(grep -oE 'beam [0-9]+ \(storey 1\) gave way at [0-9]+ C after [0-9.]+ min' "$log" | head -1 | sed -E 's/.* at ([0-9]+) C after ([0-9.]+) min/\1 \2/')
+fm=$(firstmin 'the floor over room [0-9]+ \(storey 1\) fell at [0-9.]+ min')
+check2 "the hot beams yield (sag), then give way" "$(echo "${ym:-0} ${gm:-0 0}" | awk '{print ($1 > 0 && $3 >= $1 && $2 >= 550)}')" "yield ${ym:-?} min; gave way at ${gm:-?} (C, min)"
+check2 "the floor falls, 15-40 min in"           "$(echo "${fm:-0}" | awk '{print ($1 >= 15 && $1 <= 40)}')" "${fm:-?} min"
+expect "the fire climbs to storey 2"             'DcFire: .* room [0-9]+ \(storey 2\) alight at'
+errors
+
 run archetypes "$@" || { echo "test_game: the archetypes run failed" >&2; exit 1; }
 expect "archetypes script ran to the end"       'DcScript: quit'
 # One "designed" line a building as it is spawned, then one state line each, at rest: members, gone, the most a node

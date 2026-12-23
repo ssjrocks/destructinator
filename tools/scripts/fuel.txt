@@ -1,11 +1,13 @@
 # Fuel (docs/fuel.md): a gasoline storage tank 10 m west of the 10-storey tower's corner column (building 0, column
 # 0 0, storey 0) is holed with the thermal lance near its foot; the gasoline pours out, the lance's flame lights it,
-# and the pool fire heats the column. The fuel world is then stepped on 5 minutes at once (fuelstep).
+# and the pool fire heats the column, its fire protection stripped (docs/fire.md heats it, by EN 1993-1-2). The fuel
+# world, and the tower's fire with it, are then stepped on 5 minutes at once (fuelstep).
 waitshaders 600
 wait 2
 fuelwind 2 0
 fueltank gasoline -28 18 6 6 0.8
 fuelwatch 0 0 0 0
+fireprotect 0 0
 cam -24.3 18 1.0 0 180
 aimtank 0 0.5
 tool 6
