@@ -1,0 +1,35 @@
+# The workboat in the test basin (DestructBoat.h, docs/water.md). Afloat and intact first. Two blocks of C4 on its
+# side above the water hole the engine room, and no water comes in. The thermal lance (at 5 times its rate) cuts a
+# hole through the hold's bottom and a 0.3 m2 hole is made beside it: the hold floods and the boat settles where the
+# lost-buoyancy model puts it, still afloat. Holed in every other compartment too, it sinks to the bed.
+# boataim X Y Z D: the player D m off the hull at body point (X, Y, Z) m (x forward, z up from the keel), looking at it.
+# boatrun T: T s of the boat's time at once (its 120 Hz steps, in one frame).
+wait 1
+boatinfo
+boataim -5 -3.2 2.6 1
+wait 0.2
+target
+tool 7
+use 0.1
+use 0.1
+boataim -5 -3.2 2.6 20
+wait 0.2
+alt
+wait 3
+boatinfo
+boataim 1 0 0 1
+wait 0.2
+target
+tool 6
+exec dc.ToolPower 5
+use 6
+boathole 2 0 0.05 0.3
+boatrun 600
+boatinfo
+boathole -10.5 0 0.05 0.3
+boathole -6 0 0.05 0.3
+boathole 6.5 0 0.05 0.3
+boathole 10.5 0 0.05 0.3
+boatrun 900
+boatinfo
+quit

@@ -10,6 +10,7 @@
 #include "DestructCharacter.generated.h"
 
 class ADestructBuilding;
+class ADestructBoat;
 class UCameraComponent;
 class UDestructHeldTool;
 class UInputAction;
@@ -30,6 +31,7 @@ public:
 
     // What the crosshair is on.
     TWeakObjectPtr<ADestructBuilding> TargetBuilding;
+    TWeakObjectPtr<ADestructBoat> TargetBoat;  // or a boat
     int32 TargetMember = INDEX_NONE;
     int32 TargetSlab = INDEX_NONE;  // a floor slab panel, when that is what it's on
     float TargetDistance = 0.f;  // cm
@@ -136,6 +138,7 @@ private:
         int32 Member = INDEX_NONE;
         int32 Slab = INDEX_NONE;  // or on a floor slab
         TWeakObjectPtr<AActor> Mesh;
+        TWeakObjectPtr<ADestructBoat> Boat;  // or on a boat's hull
     };
     TArray<FCharge> Charges;
 };

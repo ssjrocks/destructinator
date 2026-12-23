@@ -19,6 +19,8 @@
 # stopped by a column and aims at it (the buildings' meshes have no collision: boxes stand in near the player); then
 # tools/scripts/held_c4_test.txt, that every tool is held and moves as it works, that C4 holes a floor slab, and that two blocks of C4 blow a pier
 # out of the walk-up's brick wall, the wall above standing.
+# Then tools/scripts/boat.txt: that the workboat floats upright in the test basin, takes holes from C4 and the lance,
+# floods its hold and settles where the lost-buoyancy model puts it, and holed everywhere sinks to the bed.
 # Exit 0 if every check passes. Logs: build/logs/test_NAME.log, one a script. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -257,5 +259,24 @@ w0=$(grep -oE 'building 0: .*highest [0-9.na-]+ m.*' "$log" | tail -1)
 check2 "the tower stands after the floor blast"  "$(echo "$w0" | awk '{for (i = 1; i < NF; ++i) if ($i == "highest") h = $(i + 1)} END {print (h >= 39.8)}')" "$w0"
 fz=$(grep -oE 'DcScript: target: eye \(-?[0-9.]+, -?[0-9.]+, -?[0-9.]+\)' "$log" | tail -1 | sed -E 's/.*, (-?[0-9.]+)\)$/\1/')
 check2 "the player falls through the hole"     "$(echo "${fz:-9}" | awk '{print ($1 <= 2.0)}')" "eye at ${fz:-?} m"
+errors
+run boat "$@" || { echo "test_game: the boat run failed" >&2; exit 1; }
+expect "boat script ran to the end"             'DcScript: quit'
+# boatinfo lines, in order: intact, after the C4, after the hold has flooded, after the sinking. Fields: z m, heel deg,
+# trim deg, draught fore and aft m, floodwater m3, state, lowest point m, the actor's z m.
+bi=$(grep -oE 'DcScript: boat: t [0-9.]+ s, .*' "$log" |
+     sed -E 's/.* z (-?[0-9.]+) m, heel (-?[0-9.]+) deg, trim (-?[0-9.]+) deg, draught fore (-?[0-9.]+) aft (-?[0-9.]+) m, floodwater ([0-9.]+) m3.*; [0-9]+ holes [0-9.]+ m2; ([a-z]+).*lowest point (-?[0-9.]+) m; actor at \(-?[0-9.]+ -?[0-9.]+ (-?[0-9.]+)\) m/\1 \2 \3 \4 \5 \6 \7 \8 \9/')
+brow() { echo "$bi" | sed -n "$1p"; }
+# The model's line after each: where lost buoyancy puts it (draught fore and aft, m), or "sinks".
+bm=$(grep -oE 'DcScript: boat model with .*' "$log" |
+     sed -E 's/.*draught fore (-?[0-9.]+) aft (-?[0-9.]+) m$/\1 \2/; s/.*no equilibrium afloat, sinks$/sinks/')
+mrow() { echo "$bm" | sed -n "$1p"; }
+check2 "the boat floats upright, drawn where it floats" "$(brow 1 | awk '{h = $2 < 0 ? -$2 : $2; d = $1 - $9; d = d < 0 ? -d : d; print ($7 == "afloat" && h < 0.1 && $4 >= 1.0 && $4 <= 1.5 && $5 >= 1.1 && $5 <= 1.6 && $6 == 0 && d < 0.01)}')" "$(brow 1)"
+expect "the tools see the hull"                 'target: .*hit DestructBoat_[0-9]+ Hull'
+expect "C4 on its side holes the engine room"   'Boat: blast at .*1\.14 kg of it on the hull: a [0-9]+ cm hole into the engine room'
+check2 "no water comes in above the waterline"  "$(brow 2 | awk '{print ($6 == 0 && $7 == "afloat")}')" "$(brow 2)"
+expect "the lance cuts a hole in the hold's bottom" 'Boat: cut out a [0-9]+ cm hole into the hold, under the water'
+check2 "the hold floods, it settles as lost buoyancy says" "$(echo "$(brow 3) $(mrow 3)" | awk '{f = $4 - $10; a = $5 - $11; f = f < 0 ? -f : f; a = a < 0 ? -a : a; h = $2 < 0 ? -$2 : $2; print ($7 == "afloat" && $6 >= 50 && f < 0.02 && a < 0.02 && h < 0.5)}')" "$(brow 3); model $(mrow 3)"
+check2 "holed everywhere, it sinks to the bed"  "$(echo "$(brow 4) $(mrow 4)" | awk '{print ($7 == "sunk" && $8 >= -10.15 && $8 <= -9.95 && $10 == "sinks")}')" "$(brow 4); model $(mrow 4)"
 errors
 exit $fail
