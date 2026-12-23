@@ -259,9 +259,10 @@ int Vessel::addHole(const Vec3& worldPoint, double area, double height, const st
     return addOpening(o);
 }
 
-void Vessel::setOpeningArea(int i, double area) {
+void Vessel::setOpeningArea(int i, double area, double height) {
     spec_.openings[i].area = std::max(area, 0.0);
-    if (spec_.openings[i].height > 0) spec_.openings[i].height = std::sqrt(spec_.openings[i].area);
+    if (height >= 0) spec_.openings[i].height = height;
+    else if (spec_.openings[i].height > 0) spec_.openings[i].height = std::sqrt(spec_.openings[i].area);
 }
 
 void Vessel::setOpen(int i, bool open) { spec_.openings[i].open = open; }
@@ -438,15 +439,14 @@ void Vessel::step(double h) {
     }
 
     // Contact with the bed and the basin's walls at the hull's vertices: a stiff spring (a hull resting on its
-    // bottom sinks in a couple of centimetres), critically damped, with Coulomb friction.
+    // bottom sinks in a couple of centimetres), critically damped, with Coulomb friction. A share of the weight sets
+    // each point's stiffness.
     aground_ = false;
     {
-        const double nv = double(spec_.hull.v.size());
-        const double share = std::max(8.0, nv / 8.0);
-        const double k = m * g / (0.05 * share), c = 2 * std::sqrt(k * m / share), cfric = 10 * c;
         const double mu = spec_.bedFriction;
         const Eigen::AlignedBox2d& walls = basin_.walls;
-        for (const Vec3& vb : spec_.hull.v) {
+        auto contact = [&](const Vec3& vb, double share) {
+            const double k = m * g / (0.05 * share), c = 2 * std::sqrt(k * m / share), cfric = 10 * c;
             const Vec3 pw = P.toWorld(vb);
             auto touch = [&](const Vec3& n, double pen, bool bed) {
                 if (pen <= 0) return;
@@ -476,7 +476,11 @@ void Vessel::step(double h) {
                 touch(Vec3::UnitY(), walls.min().y() - pw.y(), true);
                 touch(-Vec3::UnitY(), pw.y() - walls.max().y(), true);
             }
-        }
+        };
+        const double share = std::max(8.0, double(spec_.hull.v.size()) / 8.0);
+        for (const Vec3& vb : spec_.hull.v) contact(vb, share);
+        // The corners of rigid parts above the deck: few points, each as stiff as a quarter of the weight needs.
+        for (const Vec3& vb : spec_.contactPoints) contact(vb, 4.0);
     }
     for (const Push& p : pushes_) {
         const Vec3 f = p.impulse ? Vec3(p.value / h) : p.value;

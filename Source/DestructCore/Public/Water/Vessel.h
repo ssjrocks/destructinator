@@ -69,6 +69,9 @@ struct DC_API VesselSpec {
     double zetaHeave = 0.25, zetaRoll = 0.03, zetaPitch = 0.25;
     double rollAddedInertia = 0.15;  // A44 / I44 (Himeno 1981: 10-30 % for ships)
     double bedFriction = 0.5;
+    // Body points of rigid parts above the hull (the corners of a deckhouse): they touch the bed and the walls, and
+    // give no buoyancy (a deckhouse isn't watertight).
+    std::vector<Vec3> contactPoints;
 };
 
 // Where it floats: still water at a level, a flat bed under it, and walls round it (a basin), if any.
@@ -104,7 +107,8 @@ public:
     // Returns the opening's index.
     int addHole(const Vec3& worldPoint, double area, double height = -1, const std::string& name = "hole");
     int addOpening(const Opening& o);
-    void setOpeningArea(int i, double area);
+    // A new area (m^2) for an opening, and its height (m) if given; otherwise a tall one stays about square.
+    void setOpeningArea(int i, double area, double height = -1);
     void setOpen(int i, bool open);
     // A push for the next step: an impulse (N s) or a force held through it (N), at a world point.
     void applyImpulse(const Vec3& worldPoint, const Vec3& impulse);
