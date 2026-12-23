@@ -121,17 +121,22 @@ double PressureTank::liquidMass() const { return M_ * (1.0 - std::clamp(quality(
 
 double PressureTank::level() const { return levelForVolume(liquidMass() / liquidDensity(*p_, T_)); }
 
-double PressureTank::swelledLevel() const {
+double PressureTank::frothVoid() const {
     const double R = spec_.radius, lvl = level();
-    if (boil_ <= 0 || lvl <= 0 || lvl >= 2.0 * R) return lvl;
+    if (boil_ <= 0 || lvl <= 0 || lvl >= 2.0 * R) return 0.0;
     const double rhoL = liquidDensity(*p_, T_), rhoV = vapourDensity(*p_, T_, pressure());
     const double sigma = surfaceTension(*p_, T_);
-    if (sigma <= 0 || rhoL <= rhoV) return lvl;
+    if (sigma <= 0 || rhoL <= rhoV) return 0.0;
     const double area = 2.0 * std::sqrt(std::max(0.0, R * R - (lvl - R) * (lvl - R))) * eqLength_;
-    if (area <= 0) return 2.0 * R;
+    if (area <= 0) return 0.0;
     const double psi = boil_ / (rhoV * area) / (1.53 * std::pow(sigma * kG * (rhoL - rhoV) / (rhoL * rhoL), 0.25));
-    const double alpha = psi / (2.0 + 1.5 * psi);
-    return levelForVolume(std::min(liquidMass() / rhoL / (1.0 - alpha), volume_));
+    return psi / (2.0 + 1.5 * psi);
+}
+
+double PressureTank::swelledLevel() const {
+    const double alpha = frothVoid();
+    if (alpha <= 0) return level();
+    return levelForVolume(std::min(liquidMass() / liquidDensity(*p_, T_) / (1.0 - alpha), volume_));
 }
 
 double PressureTank::levelForVolume(double vl) const {
@@ -172,6 +177,7 @@ void PressureTank::step(double dt, const HeatExposure& wet, const HeatExposure& 
     const double R = spec_.radius;
     for (int s = 0; s < n && !ruptured_ && M_ > 1e-6; ++s) {
         const double P = pressure(), Pg = P - kAtm, tc = T_ - kT0;
+        const double liquidStart = liquidMass();
         const double lvl = level(), share = wettedShare();
         const double Aw = share * outerArea(), Av = outerArea() - Aw;
         // Wall uncovered as the level falls joins the wall over the liquid at the wetted wall's temperature.
@@ -186,7 +192,6 @@ void PressureTank::step(double dt, const HeatExposure& wet, const HeatExposure& 
         }
         wetWall_ = tw;
         const double Qw = Aw * kBoilingCoefficient * (tw - tc);
-        boil_ = Qw / std::max(latentHeat(*p_, T_), 1.0);
         // The wall over the liquid, and its crown, heat as lumped plates.
         auto heat = [&](double& wallC) {
             const double out = wallInside(wallC, tc);
@@ -195,10 +200,14 @@ void PressureTank::step(double dt, const HeatExposure& wet, const HeatExposure& 
             return out;
         };
         const double Qv = Av > 0 ? Av * heat(vapWall_) : 0.0;
-        if (swelledLevel() >= 2.0 * R * 0.999)
-            crown_ = wetWall_;
-        else
+        if (swelledLevel() >= 2.0 * R * 0.999) {
+            // Liquid or froth wets the crown, and boiling cools it toward the liquid.
+            const double in = netHeatFlux(vap, crown_, kSteelEmissivity);
+            crown_ += h * (in - kBoilingCoefficient * (crown_ - tc)) /
+                      (kSteelDensity * steelHeatCapacity(crown_) * wall_);
+        } else {
             heat(crown_);
+        }
         // Relief valve.
         if (!reliefOpen_ && Pg >= reliefSet_) reliefOpen_ = true;
         if (reliefOpen_ && Pg < kBlowdown * reliefSet_) reliefOpen_ = false;
@@ -213,6 +222,17 @@ void PressureTank::step(double dt, const HeatExposure& wet, const HeatExposure& 
                 relief = 0.65 * reliefArea_ * std::sqrt(2.0 * rhoL * std::max(Pg, 0.0));  // liquid full: liquid relief
                 reliefH = hl;
                 outL += relief;
+            } else if (swelledLevel() >= 2.0 * R * 0.999) {
+                // The froth reaches the valve at the top and it vents a flashing two-phase mixture of the froth's
+                // quality: Fauske's equilibrium rate model, G = (h_fg / v_fg) / sqrt(cp T) (H. K. Fauske, "Flashing
+                // flows", Plant/Operations Progress 4, 1985), with API 520's preliminary two-phase Kd of 0.85.
+                const double alpha = frothVoid();
+                const double xf = alpha * rhoV / ((1.0 - alpha) * rhoL + alpha * rhoV);
+                const double G = latentHeat(*p_, T_) / (1.0 / rhoV - 1.0 / rhoL) / std::sqrt(p_->cpLiquid * T_);
+                relief = 0.85 * reliefArea_ * G;
+                reliefH = hl + xf * (hg - hl);
+                outL += relief * (1.0 - xf);
+                outV += relief * xf;
             } else {
                 relief = chokedFlow(reliefArea_, 0.975, P, rhoV, p_->gamma);
                 outV += relief;
@@ -241,8 +261,14 @@ void PressureTank::step(double dt, const HeatExposure& wet, const HeatExposure& 
         relieved_ += scale * relief * h;
         reliefFlow_ = scale * relief;
         solveTemperature();
+        // Vapour that left the liquid this substep drives the swell: what boiled off, less any liquid that left as such.
+        boil_ = std::max(0.0, (liquidStart - liquidMass() - scale * outL * h) / h);
         t_ += h;
         if (hoopStress() >= crownStrength()) ruptured_ = true;
+        // Contents at their critical point: past it the pressure of the heated fluid climbs steeply, and the shell is
+        // already at about 2.4 times its design pressure (over yield in a code-sized tank). The saturated model
+        // can't follow it, so it bursts here.
+        if (T_ >= p_->Tc - 0.6) ruptured_ = true;
     }
 }
 

@@ -118,8 +118,9 @@ private:
     bool reliefOpen_ = false, ruptured_ = false;
     double reliefFlow_ = 0, relieved_ = 0, t_ = 0;
     double outLiquid_ = 0, outVapour_ = 0;
-    double boil_ = 0;  // kg/s of vapour the wetted wall boiled off, last substep
+    double boil_ = 0;  // kg/s of vapour that left the liquid, last substep
     double levelForVolume(double v) const;
+    double frothVoid() const;  // mean void fraction of the boiling liquid (swell)
     std::vector<Hole> holes_;
 };
 
