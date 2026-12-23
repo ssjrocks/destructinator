@@ -3,6 +3,7 @@ Binaries/
 Build/*/FileOpenOrder/
 Intermediate/
 Saved/
+SavedUiTest/
 DerivedDataCache/
 Plugins/*/Binaries/
 Plugins/*/Intermediate/

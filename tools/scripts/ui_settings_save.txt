@@ -1,0 +1,22 @@
+# Settings apply at once and survive a restart. This run sets them; tools/scripts/ui_settings_load.txt reads them back in a
+# new game. tools/test_game.sh runs both with -DcUserSettings -saveddirsuffix=UiTest: they load and save as the game does,
+# in a Saved folder of their own (SavedUiTest/), never the player's.
+ui reset
+ui settings
+cam -19.1 18 1.0 0 0
+ui look 10 0
+wait 0.3
+ui turned
+ui set MouseSensitivity 2.5
+ui look 10 0
+wait 0.3
+ui turned
+ui set ToolPower 10
+ui set DebrisPieces 5000
+ui set StructureBudget 0.0166667
+ui set Shadows 1
+ui set RenderScale 67
+ui set Upscaler 2
+ui set FrameStats 0
+ui settings
+quit

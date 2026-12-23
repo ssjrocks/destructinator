@@ -36,7 +36,17 @@
 //   bench S NAME [async]  record frame times for S seconds into Saved/Bench/NAME.csv and the log; the script
 //                         waits for it, or with async goes on meanwhile (to bench a tool in use)
 //   quit
-// Each command is logged with "DcScript:" so test runners can follow it.
+//   ui state              log the screen, pause, map, tool, wheel, mouse cursor, view and view angles ("DcUI:")
+//   ui menu NAME          open a screen: main, maps, settings, credits, pause, spawn, none
+//   ui press LABEL...     run a menu button by its label; ui click LABEL... clicks it through Slate (needs a frame)
+//   ui key KEY            a key (Escape, B, T...) to the open menu, or else to the player for two frames
+//   ui lines              log the open screen's text and buttons, or the HUD's when no menu is open
+//   ui wheel open|close / ui wheel aim DX DY   the tool wheel, aimed as the mouse aims it (look input)
+//   ui set KEY VALUE / ui reset / ui settings  change, reset or log the settings (and what the engine holds)
+//   ui look DX DY / ui turned   look as the mouse does; log how far the view has turned since
+//   ui notice TEXT / ui spawn N show a notice; spawn prop N where the camera looks
+// Each command is logged with "DcScript:" so test runners can follow it. Scripted runs start in play; -DcMenu starts
+// them at the main menu as the game does. A script carries on across a change of map.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -44,6 +54,12 @@
 #include "DestructGameMode.generated.h"
 
 class ADestructBuilding;
+
+// A map the map picker lists: the test block, then the city maps (ADestructCity::ListMaps).
+struct FDestructMapEntry {
+    FString Id, Name, Detail;
+    bool bCity = false;
+};
 
 UCLASS()
 class DESTRUCTGAME_API ADestructGameMode : public AGameModeBase {
@@ -58,6 +74,16 @@ public:
     static FString Version();
     FString UpdateNotice() const;  // empty when there is nothing newer (or the check hasn't answered)
 
+    // The menu flow (docs/ui.md): the game starts at the main menu over a slow orbit of the map; Play, or a map card,
+    // starts playing; "Back to the menu" reopens the test block at the main menu.
+    static TArray<FDestructMapEntry> Maps();
+    void Play();                      // the main menu's Play: the last map picked, the one on screen if that's it
+    void PlayMap(const FString& Id);  // a map picker card
+    void BackToMenu();
+    void QuitGame();
+    bool SpawnProp(int32 Index, FString& What);  // a DestructProps() prop where the player looks, as loose debris
+    bool IsReportOpen() const { return ReportDialog.IsValid(); }
+
 protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
@@ -68,6 +94,13 @@ private:
     bool RunOne(const TArray<FString>& Args);
     bool RunFuel(const TArray<FString>& Args, class ADestructCharacter* Player);  // fuel* commands (docs/fuel.md)
     TArray<ADestructBuilding*> Buildings() const;
+    class ADestructHUD* Hud() const;
+    void StartLevel();
+    void StartAttract();
+    void TickAttract(float DeltaSeconds);
+    void StartPlaying();
+    void Travel(const FString& Map);
+    bool RunUi(const TArray<FString>& Args);
     void FinishBench();
     void CloseReportDialog();
     TMap<FString, FString> GameStateForReport() const;
@@ -91,4 +124,11 @@ private:
     double BenchUntil = 0;
     FString BenchName;
     TArray<float> BenchFrameMs, BenchSimMs;
+    bool bStarted = false;     // the first tick has decided between the main menu and play
+    bool bTravelling = false;  // a map is opening: the script waits for the new one
+    bool bAttract = false;     // the main menu's camera orbits the map
+    TWeakObjectPtr<class ACameraActor> AttractCamera;
+    FVector AttractCentre = FVector::ZeroVector;
+    double AttractRadius = 0, AttractHeight = 0, AttractAngle = 0;
+    FRotator LookFrom = FRotator::ZeroRotator;  // ui look / ui turned
 };
