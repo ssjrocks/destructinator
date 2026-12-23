@@ -24,7 +24,7 @@ Exposure gasExposure(double T, double hc, double eps) {
 
 Exposure combine(const Exposure& base, const Exposure& extra) {
     Exposure e = base;
-    e.qInc += extra.qInc;
+    e.qInc += std::max(0.0, extra.qInc - kSigma * pow4(kAmbient));
     if (extra.hc > 0 && extra.gasT > base.gasT) {
         e.gasT = extra.gasT;
         e.hc = extra.hc;

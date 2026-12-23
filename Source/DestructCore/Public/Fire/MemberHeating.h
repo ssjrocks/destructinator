@@ -37,8 +37,8 @@ DC_API Exposure ambientExposure();
 // A surface engulfed in gas at T (K) that radiates as a grey body of emissivity eps (EN 1991-1-2 3.1: theta_r =
 // theta_g, eps_f = 1 by default); hc 35 W/m^2 K for natural fires (3.3.1.1), 25 for the standard fire.
 DC_API Exposure gasExposure(double T, double hc = 35.0, double eps = 1.0);
-// Another source's exposure on top of a base one: its radiation adds (qInc of an added source is its own flux, not
-// counting the surroundings already in the base), and the hotter gas wins, with its coefficient.
+// Another source's exposure on top of a base one. Each counts the surroundings at 20 C in the part of the view its
+// flames don't fill, so the radiation adds less one ambient term; the hotter gas wins, with its coefficient.
 DC_API Exposure combine(const Exposure& base, const Exposure& extra);
 // Net heat flux into a surface at Ts (K) of emissivity eps (EN 1991-1-2 (3.1)-(3.3)), W/m^2.
 DC_API double netFlux(const Exposure& e, double Ts, double eps);
