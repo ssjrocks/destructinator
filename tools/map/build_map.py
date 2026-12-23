@@ -359,6 +359,19 @@ out body geom;""".format(b="%f,%f,%f,%f" % (self.S, self.W, self.N, self.E))
         if bad.any():
             self.dem[bad] = np.median(self.dem[~bad])
             log("elevation: %d no-data pixels filled" % bad.sum())
+        # The ground the streets lie on. Lidar bare earth keeps what the map draws itself, or a street doesn't have:
+        # kerbed sidewalks, traffic islands and malls (raised 15-20 cm, under 9 m wide), areaways, stairs and grates
+        # along the building line (pits a metre or two across), and speckle. A 5 m median takes out the pits, an
+        # opening of 9 m the narrow raised strips (a ramp or a wide terrace, such as a park's, stays as it is), and a
+        # Gaussian of 1.5 m the rest. The game puts sidewalks 15 cm above this, on their kerbs.
+        from scipy import ndimage
+        raw = self.dem
+        g = ndimage.median_filter(raw, size=5, mode="nearest")
+        g = ndimage.grey_opening(g, size=(9, 9), mode="nearest")
+        self.dem = ndimage.gaussian_filter(g, 1.5, mode="nearest")
+        d = self.dem - raw
+        log("elevation: street level (5 m median, 9 m opening, 1.5 m Gaussian): %+.2f m mean change, %.2f m RMS, "
+            "%.2f m at most" % (d.mean(), d.std(), abs(d).max()))
 
     def dem_at(self, x, y):
         lat, lon = self.proj.inverse(x, y)
@@ -1015,25 +1028,27 @@ out body geom;""".format(b="%f,%f,%f,%f" % (self.S, self.W, self.N, self.E))
                                                                          for t, p in chunks)))
 
     def spawn(self):
-        """Where the player starts: on the sidewalk nearest the map's middle, facing along the kerb there."""
-        best = None
+        """Where the player starts: on a sidewalk 2.5 m in from the kerb, as near the map's middle as there is one,
+        facing along the kerb. (The nearest kerb alone can edge a plaza or a traffic island, with no sidewalk by it.)"""
+        walks = PolygonSet(self.sidewalk_polys)
+        cand = []  # (distance from the origin, point on a kerb, unit vector along it), every 2 m
         for k in self.kerbs:
-            d = np.hypot(k[:, 0], k[:, 1])
-            i = int(np.argmin(d))
-            if best is None or d[i] < best[0]:
-                j = i + 1 if i + 1 < len(k) else i - 1
-                best = (d[i], k[i], k[j] - k[i] if j > i else k[i] - k[j])
-        if best is None:
-            return {"x": 0.0, "y": 0.0, "yaw": 0.0}
-        _, p, u = best
-        u = u / max(np.hypot(*u), 1e-9)
-        for side in (1.0, -1.0):
-            q = p + np.array([-u[1], u[0]]) * side * 2.0
-            if PolygonSet(self.sidewalk_polys).contains([q[0]], [q[1]])[0]:
-                p = q
-                break
-        return {"x": round(float(p[0]), 2), "y": round(float(p[1]), 2), "yaw": round(math.atan2(u[1], u[0]), 4)}
-
+            for a, b in zip(k[:-1], k[1:]):
+                seg = b - a
+                n = max(1, int(np.hypot(*seg) // 2.0))
+                u = seg / max(np.hypot(*seg), 1e-9)
+                for t in (np.arange(n) + 0.5) / n:
+                    p = a + seg * t
+                    cand.append((float(np.hypot(*p)), p, u))
+        cand.sort(key=lambda c: c[0])
+        for _, p, u in cand[:20000]:
+            for side in (1.0, -1.0):
+                q = p + np.array([-u[1], u[0]]) * side * 2.5
+                if walks.contains([q[0]], [q[1]])[0]:
+                    return {"x": round(float(q[0]), 2), "y": round(float(q[1]), 2),
+                            "yaw": round(math.atan2(u[1], u[0]), 4)}
+        log("spawn: no sidewalk by any kerb near the middle; the player starts at the origin")
+        return {"x": 0.0, "y": 0.0, "yaw": 0.0}
 
 def main():
     global REFRESH, OFFLINE

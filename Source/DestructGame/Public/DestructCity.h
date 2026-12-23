@@ -74,6 +74,8 @@ public:
     double GroundZ(double X, double Y) const;  // terrain, m above NAVD88
     // Counts and load times, and where the player stands (for logs and test scripts).
     FString Describe(const class ACharacter* Player = nullptr) const;
+    // The top surface at a point (map metres): its height above the terrain and what it is.
+    FString FloorAt(double X, double Y) const;
 
     double OriginZ = 0;      // m above NAVD88 at world Z = 0
     double LoadSeconds = 0;  // the whole load

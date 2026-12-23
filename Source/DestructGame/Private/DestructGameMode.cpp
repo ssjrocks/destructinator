@@ -546,6 +546,9 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("city")) {
         const ADestructCity* City = ADestructCity::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), City ? *City->Describe(Player) : TEXT("city none"));
+    } else if (Cmd == TEXT("floor") && A.Num() == 3) {
+        const ADestructCity* City = ADestructCity::Get(GetWorld());
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), City ? *City->FloorAt(F(1), F(2)) : TEXT("city none"));
     } else if (Cmd == TEXT("quit")) {
         if (PC) PC->ConsoleCommand(TEXT("quit"));
     } else {
