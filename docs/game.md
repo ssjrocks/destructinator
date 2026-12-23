@@ -208,7 +208,7 @@ low priority, stopped if a game appears on the GPU). Screenshots go to `Saved/Sc
 or more commands a line, split by `;`, and lines starting with `#` are comments. `debrisinfo` reports each
 building's motion (and what woke it), `debrisawake N` the N fastest debris pieces still awake in Jolt,
 `debrisfar B R N` how much debris lies more than R m from building B's centre, `spread B R` where building B's mass
-is (frame, debris within R m, both) off its centre, `fueltank`, `lpgtank`, `aimtank`, `fuelpour`, `fuelignite`, `fuelstep`, `fuelwatch` and `fuelinfo` place, hole, light and step fuel (docs/fuel.md), `cutrange B I0 I1 J0 J1 S0 S1` cuts a range of what `cut` cuts. Run with `DC_DEBRIS_KICKS=1`, the
+is (frame, debris within R m, both) off its centre, `fueltank`, `lpgtank`, `aimtank`, `fuelpour`, `fuelignite`, `fuelstep`, `fuelwatch` and `fuelinfo` place, hole, light and step fuel (docs/fuel.md), `fire B STOREY FX FY [window]`, `firespeed`, `firestep`, `fireuse`, `fireprotect`, `fireinfo` and `firedebug` light, speed up and watch a building fire (docs/fire.md), `cutrange B I0 I1 J0 J1 S0 S1` cuts a range of what `cut` cuts. Run with `DC_DEBRIS_KICKS=1`, the
 log names every piece that gets faster than 25 m/s in one step and what it touched. With `DC_TRACE_AFTER=T`, the
 log follows the fastest frame node at T s of simulation (or, with `DC_TRACE_MIN=V`, the first after T faster than
 V m/s) and its neighbours every step for 3 s, or `DC_TRACE_FOR` s (`trace` lines:

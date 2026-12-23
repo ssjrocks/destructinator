@@ -136,6 +136,10 @@ public:
     // A member's ends (world, cm) and its section's local y axis (world, unit; MemberDepth is along it): for the heat a
     // fire sends it (fuel and fire streams). False if there is no such member.
     bool MemberEnds(int32 Member, FVector& A, FVector& B, FVector& LocalY) const;
+    // For the fire (DestructFire.h): the frame, and points of its model (m, the core's axes) in the world (cm).
+    dc::structure::DynamicFrame* FireFrame() const { return Frame.Get(); }
+    FVector ModelToWorld(const FVector& ModelM) const;
+    FVector WorldToModel(const FVector& WorldCm) const;
     // Inspect text: what the member is and what it's carrying.
     FString DescribeMember(int32 Member) const;
 

@@ -84,9 +84,10 @@ Agreed with the fire stream (docs/fire.md): per steel member, per fire step, an 
 radiation (including sigma T_amb^4 for the view the flames leave), gasT K, hc W/(m^2 K)}`, the net flux being EN
 1991-1-2 (3.1)-(3.3) with eps_m 0.7; several sources combine by adding incident radiation above the ambient and the
 hotter gas winning with its h_c. The fire stream's `UDestructFire::For(Building)->AddExposure(Member, QInc, GasT, Hc)`
-takes it once a tick, and its member heating (EN 1993-1-2 4.2.5, also concrete and timber) weakens the frame.
-Until that is on main, `ADestructFuel` heats steel members itself as a stand-in (unprotected steel, EN 1993-1-2
-4.2.5.1, k_sh A_m/V as the box value 2 (d + b) / A) and only logs their temperature: it does not weaken them. Steel members
+holds each exposure until the next call for that member (2 s at most), and its member heating (EN 1993-1-2 4.2.5, also concrete and timber) weakens the frame.
+`ADestructFuel::HeatMembers` gives it each member's exposure once a second, and in `fuelstep`'s jumps it steps the
+building's fire along (`StepWith`). The temperature `fuelinfo` shows for the watched member is read back from it, so
+the tower's sprayed fire protection counts: `tools/scripts/fuel.txt` strips it (`fireprotect 0 0`). Steel members
 within twice a pool fire's diameter or flame length (the larger) plus 5 m, or 1.5 fireball diameters, are heated
 once a second.
 
@@ -108,7 +109,7 @@ tilted flame and a fireball is one large glow; the spill is drawn as flat cells,
 | `aimtank TANK HEIGHT` | Look at the tank's shell HEIGHT m above its bottom, on the near side. |
 | `fuelpour PRODUCT X Y M3` | Pour liquid on the ground. |
 | `fuelignite X Y Z` | A burning match there. |
-| `fuelstep SECONDS` | Step the fuel world that far at once (its fires, tanks, clouds and the steel they heat; not the frames). |
+| `fuelstep SECONDS` | Step the fuel world that far at once: its fires, tanks and clouds, and the fires of the buildings they heat (the members weakened as they go, docs/fire.md). The frames don't move during the jump; a member that lost its strength gives way on the ticks after it. |
 | `fuelwind SPEED TOWARD_YAW` | The wind (m/s at 10 m; default 2, toward +X). |
 | `fuelwatch BUILDING I J STOREY` | Log that column's temperature with `fuelinfo`. |
 | `fuelinfo` | Log tanks, spills, clouds and the watched member. |
@@ -119,4 +120,4 @@ Products: gasoline (petrol), diesel, jeta, kerosene, crude, heptane, propane (lp
 
 Road tankers and LPG trucks (they wait for the vehicles stream: a vehicle's tank is a `Compartment` or a
 `PressureTank`); C4 placed on a tank; jet-fire radiation; BLEVE fragments thrown as debris; wind and weather from the
-world; members heated by the fire stream's model (the stand-in above); the player taking heat.
+world; the player taking heat.

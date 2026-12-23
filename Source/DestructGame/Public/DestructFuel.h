@@ -117,6 +117,7 @@ private:
     };
 
     void StepWorld(double Dt);
+    bool bJumping = false;  // in Advance: the buildings' fires are stepped along with the fuel world
     FSpill& SpillFor(dc::fuel::ProductId Product, const FVector& Near);
     void StepTanks(double Dt);
     void StepFires(double Dt);

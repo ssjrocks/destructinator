@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+//
+// A building on fire in the game (docs/fire.md): DestructCore's Fire/BuildingFire (a zone fire per bay and storey,
+// spread through openings, failed floors and up the facade, and every member heated by EN 1993/1992/1995-1-2) held
+// on the building as a component, stepped in fire time and handed to its frame (DynamicFrame::setMemberFire), so the
+// floors sag and fail. Script commands fire*, a debug view (dc.Fire.Debug), and views for the effects stream.
+#pragma once
+
+#include "Components/ActorComponent.h"
+#include "CoreMinimal.h"
+#include "Fire/BuildingFire.h"
+#include "Templates/UniquePtr.h"
+
+#include "DestructFire.generated.h"
+
+class ADestructBuilding;
+
+// One compartment for the effects stream: world box (cm), its fire and its smoke.
+struct FFireRoomView {
+    FBox Box = FBox(ForceInit);
+    int32 Storey = 0;
+    dc::fire::FirePhase Phase = dc::fire::FirePhase::None;
+    double HrrW = 0;            // burning inside the room, W (not the flames out of its windows)
+    double UpperK = 293.15;     // the smoke layer's temperature, K
+    double LowerK = 293.15;     // the air under it, K
+    double LayerZ = 0;          // the smoke layer's underside, world cm (at the floor once the room is one zone)
+    double Extinction = 0;      // the smoke's light extinction, 1/m (visibility about 3/K m)
+    double Emissivity = 0;      // of the smoke layer
+    FVector FireAt = FVector::ZeroVector;  // where the fire is (or started), world cm
+};
+// One opening: a window, door, open bay line or hole between storeys.
+struct FFireOpeningView {
+    FVector Centre = FVector::ZeroVector;  // world cm
+    FVector Normal = FVector::ZeroVector;  // in plan, out of the room (world)
+    double WidthCm = 0, SillZ = 0, SoffitZ = 0;  // world cm
+    bool bWindow = false, bOutside = false, bOpen = false;
+    double OutflowKgS = 0, InflowKgS = 0;  // smoke out of the room, air into it
+    double NeutralZ = 0;                   // world cm: smoke goes out above, air comes in below
+    double FlameW = 0, FlameLengthCm = 0, FlameK = 293.15;  // flames out of it (EN 1991-1-2 Annex B), W, cm, K
+};
+
+UCLASS()
+class DESTRUCTGAME_API UDestructFire : public UActorComponent {
+    GENERATED_BODY()
+
+public:
+    UDestructFire();
+    ~UDestructFire();
+
+    // The building's fire, made on first use; nullptr if the building has no frame yet.
+    static UDestructFire* For(ADestructBuilding* Building);
+    // Already made (or nullptr).
+    static UDestructFire* Find(const ADestructBuilding* Building);
+
+    // Heat from a fire outside the building's rooms (fuel's pool fires and fireballs) on one member: incident
+    // radiation (W/m^2, including sigma T_amb^4 for the view the flames leave), the gas round it (K) and its h_c
+    // (W/m^2 K). It holds until the next call for that member, for at most 2 s: call it each tick or each second.
+    // Several fires: combine them first (dc::fire::combine), or call more than once in the same tick. It counts in
+    // game time (the fuel world's), not in the building fire's dc.Fire.Speed.
+    void AddExposure(int32 Member, double QInc, double GasT, double Hc);
+    // The building's fire Seconds further now, the exposures held all that time: for a world jumped ahead at once
+    // (fuelstep, firestep).
+    void StepWith(double Seconds);
+    double MemberTemperatureC(int32 Member) const;  // as heated here (20 C before any fire)
+
+    // A fire starting at a world point (cm), false outside the rooms; bThroughWindow: it came in through the room's
+    // nearest window, which breaks (an incendiary thrown in).
+    bool Ignite(const FVector& WorldCm, bool bThroughWindow);
+    // At a point of storey S's plan: FX, FY from 0 to 1 across the building's footprint.
+    bool IgniteStorey(int32 Storey, double FX, double FY, bool bThroughWindow);
+    void SetProtection(bool bOn);
+    // What the rooms are (fuel load and growth, EN 1991-1-2 Annex E); false once a fire has started.
+    bool SetOccupancy(dc::fire::Occupancy Use);
+    bool IsBurning() const;
+    double FireTime() const { return Time; }  // s since the first fire
+    FString Describe() const;
+
+    void Rooms(TArray<FFireRoomView>& Out) const;
+    void Openings(TArray<FFireOpeningView>& Out) const;
+    const dc::fire::BuildingFire* Core() const { return Fire.Get(); }
+
+    // Fire seconds per game second for every building (dc.Fire.Speed).
+    static double Speed();
+    // fire, firespeed, firestep, fireuse, fireprotect, fireinfo, firedebug (docs/fire.md); false: not one of them.
+    static bool RunCommand(UWorld* World, const TArray<FString>& Args, const TArray<ADestructBuilding*>& Buildings);
+    static bool ParseOccupancy(const FString& Name, dc::fire::Occupancy& Out);
+
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+private:
+    ADestructBuilding* Building() const;
+    void Make();
+    void Advance(double FireSeconds, double Budget);  // fire time on, at most Budget s of wall clock
+    void Report();                                    // what changed since the last call, to the log
+    void DrawDebug() const;
+
+    struct FHeld {
+        dc::fire::Exposure E;
+        double At = 0;    // game time it was given
+        uint64 Tick = 0;  // and the tick
+    };
+    TUniquePtr<dc::fire::BuildingFire> Fire;
+    const dc::structure::DynamicFrame* MadeFor = nullptr;  // the frame it was laid out from
+    dc::fire::Occupancy Use = dc::fire::Occupancy::Office;
+    bool bUseSet = false, bProtect = true, bProtectSet = false;
+    TMap<int32, FHeld> Held;
+    double Time = 0, Owed = 0, LogTimer = 0, GameTime = 0, QuietCheck = 0;
+    uint64 TickCount = 0;
+    bool bQuiet = true, bBehindLogged = false;
+    FVector2D PlanMin = FVector2D::ZeroVector, PlanMax = FVector2D::ZeroVector;  // the model's footprint, m
+    // Last logged: each room's phase, each window's state, members given way, floors gone.
+    TArray<uint8> RoomPhase, VentOpen, MemberGone, MemberYield, PanelGone;
+};

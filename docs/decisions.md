@@ -45,6 +45,50 @@ from the map's building record (docs/archetypes.md).
   takes from milliseconds to tens of seconds (432 Park), so maps should design when they are built, not at play
   time. A core building still can't be felled as one piece (BUILD_PLAN M2, 0.6.0 note).
 
+## 2026-12-24: fire is a zone model per bay, its members heated by the Eurocodes
+
+- **A zone model, not CFD.** Each room is a smoke layer over air, as in CFAST and OZone, and becomes one zone by
+  EN 1991-1-2 Annex D. Every room's pressure is solved together, so the vent flows come out of the physics, not out
+  of a curve. Burning is limited by the oxygen there. A building's 160 rooms run at 60 fire seconds a game second
+  within 4 ms a tick.
+- **Fuel by the code.** EN 1991-1-2 Annex E: fire loads, t² growth, heat release per area and decay by occupancy.
+  EN's parametric curve, MQH and Thomas are the tests, not the model.
+- **A room per floor panel.** The rooms come from the structural model the frame is built from, so any building
+  type burns without its own layout code. The layout is open plan between bays unless the model has walls on the
+  line.
+- **Members heated their own way.** Steel is lumped with sprayed protection sized for its rating. Concrete,
+  brick and timber are heated through 1D profiles of their faces. The frame takes the weakening through one call
+  per member (`setMemberFire`), and the frame's own failure rules do the rest: no fire-specific collapse logic.
+- **Spread across open plan by the flames.** A floor of desks lights the next bay when the burning area reaches the
+  bay line, at about 5 mm/s (travelling fires: 1.4–19 mm/s). Heating alone, as through a doorway, kept a 64-bay
+  floor from spreading.
+- **A sealed floor chokes.** Behind intact glass a fire on a big open floor runs out of air before it can break a
+  pane, as real ones do. The `fire` command can throw the fire in through a window instead.
+- **Fuel's heat is sample-and-hold.** `AddExposure` holds until the next call for at most 2 s, so the fuel stream
+  can call it once a tick or once a second. Fuel's stand-in steel heating is gone: a member is heated once, by
+  the fire's model, from its rooms and fuel's fires together. In `fuelstep`'s jumps the buildings' fires are
+  stepped along and weaken their members, but the frames only move after the jump.
+
+## 2026-12-23: city maps are our own files built from open data, loaded at run time
+
+Midtown (M2) and later any place a player picks (M8) need maps made from real data by a tool, not by hand.
+
+- **Our own file, not Unreal assets.** `tools/map/build_map.py` writes `maps/<id>.dcmap` (docs/maps.md): a JSON
+  header the map picker reads alone, then binary chunks (terrain, buildings, building parts, street surfaces,
+  centrelines, props). The game reads it with plain file reads in both the editor and the packaged game, so a map
+  needs no editor, no cook and no engine version, and M8's in-game builder can write the same file.
+- **Sources.** OpenStreetMap for streets, tags and furniture; NYC Open Data for what the city surveys better
+  (building footprints with roof heights, tax lots with floors and building class, sidewalk and roadbed polygons,
+  curbs, every street tree); USGS 3DEP for the ground. Values are kept raw, 0 meaning unknown: the archetype
+  designer (docs/maps.md, `dc::map::BuildingRecord`) decides what fills a gap.
+- **Frame.** Local transverse Mercator metres round the map's middle, NAVD88 heights: exact enough over a few km
+  and the same axes as the solver's (x east, y north, z up), so a building record goes straight to the designer.
+- **Played on the empty Entry level.** The game mode spawns `ADestructCity`, which builds the scene from the file
+  in 250 m tiles (procedural meshes for the ground and building massing, instanced meshes for props): one code
+  path for every map, and tiles are the unit for streaming later.
+- **Licence.** A map is a Derivative Database of OpenStreetMap, so `maps/*.dcmap` are offered under the ODbL 1.0,
+  with each map's credits in its header and in THIRD_PARTY_NOTICES.md.
+
 ## 2026-12-23: vehicles are node-beam soft bodies, stepped inside the debris world
 
 - **A node-beam lattice, not rigid bodies with damage.** Crash deformation is the point of the game's vehicles, so
@@ -97,9 +141,8 @@ Briggs and van Ulden for clouds.
   mass. Only the cloud inside congested space (building frames, medium congestion) explodes; the rest is a flash
   fire.
 - **Heat reaches members through the fire stream's exposure** (`{qInc, gasT, hc}` per member per step), agreed with
-  that stream, so one model (EN 1993-1-2) heats and weakens steel whatever the fire. Until it lands the fuel actor
-  only logs a stand-in steel temperature and does not weaken members, so the two streams never heat the same
-  member twice.
+  that stream, so one model (EN 1993-1-2) heats and weakens steel whatever the fire. The fuel actor keeps no
+  temperatures of its own: it reads them back from the fire's model.
 - **Burning spills don't feed clouds.** Vapour from the wet edge of a burning pool burns at the flame spreading
   over it (gasoline's flash point is far below the ground's temperature), rather than being released as a cloud
   that the fire then lights as a flash fire every second.

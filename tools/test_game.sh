@@ -32,6 +32,8 @@
 # Then tools/scripts/archetypes.txt: that buildings designed from map records (archetypes) stand and come to rest.
 # Then tools/scripts/dust.txt, that the felled steel tower raises a dust cloud that spreads, drifts with the wind and
 # settles, with its mass accounted for, and throws rubble.
+# Then tools/scripts/city_test.txt on the Bryant Park map (docs/maps.md): that it loads and the player starts on a
+# sidewalk, 15 cm over the street, and walks along it.
 # Exit 0 if every check passes. Logs: build/logs/test_NAME.log, one a script. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -426,6 +428,25 @@ check2 "the dust's mass is all accounted for"   "$(echo "$d0" | tail -1 | awk '{
 rub=$(grep -oE 'rubble: [0-9]+ fragments' "$log" | sed -n 2p | grep -oE '[0-9]+')
 check2 "rubble fragments are thrown"           "$([ "${rub:-0}" -ge 500 ] && echo 1 || echo 0)" "${rub:-?} fragments"
 errors
+
+# Fire (docs/fire.md): the 10-storey steel tower fitted out as shops, its fire protection stripped, a fire thrown in
+# through a corner window of storey 1. The core's test (a_fire_brings_down_a_floor_on_bare_steel_and_not_on_protected)
+# has bare beams at 715 C and the floor down at 19.5 min in a smaller frame.
+run fire "$@" || { echo "test_game: the fire run failed" >&2; exit 1; }
+expect "fire script ran to the end"              'DcScript: quit'
+expect "the tower is laid out in rooms"          'DcFire: .* laid out in 160 rooms on 10 storeys'
+expect "the fire is thrown in through a window"  'DcFire: .*fire lit in room [0-9]+ of storey 1 .*through its window'
+expect "the room flashes over"                   'DcFire: .* room [0-9]+ \(storey 1\) fully involved at'
+expect "windows break in its heat"               'DcFire: .*window of room [0-9]+ \(storey 1\) broke at .*its glass at [0-9]+ C'
+firstmin() { grep -oE "$1" "$log" | head -1 | grep -oE '[0-9.]+ min' | grep -oE '^[0-9.]+'; }
+ym=$(firstmin 'beam [0-9]+ \(storey 1\) yielding at [5-9][0-9]{2} C, [0-9.]+ min')
+gm=$(grep -oE 'beam [0-9]+ \(storey 1\) gave way at [0-9]+ C after [0-9.]+ min' "$log" | head -1 | sed -E 's/.* at ([0-9]+) C after ([0-9.]+) min/\1 \2/')
+fm=$(firstmin 'the floor over room [0-9]+ \(storey 1\) fell at [0-9.]+ min')
+check2 "the hot beams yield (sag), then give way" "$(echo "${ym:-0} ${gm:-0 0}" | awk '{print ($1 > 0 && $3 >= $1 && $2 >= 550)}')" "yield ${ym:-?} min; gave way at ${gm:-?} (C, min)"
+check2 "the floor falls, 15-40 min in"           "$(echo "${fm:-0}" | awk '{print ($1 >= 15 && $1 <= 40)}')" "${fm:-?} min"
+expect "the fire climbs to storey 2"             'DcFire: .* room [0-9]+ \(storey 2\) alight at'
+errors
+
 run archetypes "$@" || { echo "test_game: the archetypes run failed" >&2; exit 1; }
 expect "archetypes script ran to the end"       'DcScript: quit'
 # One "designed" line a building as it is spawned, then one state line each, at rest: members, gone, the most a node
@@ -440,4 +461,18 @@ bc=$(grep -oE 'DcScript: archetype [^:]+: .*base centre at map \(-?[0-9.]+, -?[0
 check2 "each stands where its record is"        "$(echo "$bc" | awk 'BEGIN {split("-190.01 -103.59 -183.75 -50.25 -140.86 -56.19", e)} NF {n++; ok = 0; for (k = 1; k <= 3; ++k) {dx = $1 - e[2 * k - 1]; dy = $2 - e[2 * k]; if (dx * dx + dy * dy <= 0.25) ok = 1}; if (!ok) f = 1} END {print (n == 3 && !f)}')" "$(echo "$bc" | tr '\n' ';')"
 grep -oE 'DcScript: archetype [0-9]+: designed in [0-9.]+ s: [^,]+' "$log" | sed 's/^/info /'
 errors
+
+# A city map: a package staged without maps/ skips it.
+if [[ " $* " == *" --packaged "* && ! -f $root/build/package/Linux/Destructinator/maps/bryant-park.dcmap ]]; then
+    echo "skip the city map: the package has no maps/"
+else
+    run city_test "$@" --map "/Engine/Maps/Entry?DcMap=bryant-park" || { echo "test_game: the city run failed" >&2; exit 1; }
+    expect "the Bryant Park map loads"           'LogDestructCity: city bryant-park \(Bryant Park\): [0-9]+ buildings'
+    # Each "city" line: x y, m over the floor, the floor's m over the terrain, movement mode.
+    pl=$(grep -oE 'player at .*' "$log" | sed -E 's/player at x (-?[0-9.]+) y (-?[0-9.]+), feet -?[0-9.]+ m above the terrain, (-?[0-9.]+) m above the floor \([^,]*, (-?[0-9.]+) m above the terrain, normal z [0-9.]+\), ([A-Za-z]+).*/\1 \2 \3 \4 \5/')
+    first=$(echo "$pl" | head -1) last=$(echo "$pl" | tail -1)
+    check2 "the player starts on the sidewalk"   "$(echo "$first" | awk '{print ($4 >= 0.1 && $4 <= 0.2 && $3 <= 0.05 && $5 == "Walking")}')" "x y, m over the floor, floor over the terrain, movement: $first"
+    check2 "and walks 10 m along it"             "$(echo "$first $last" | awk '{print (sqrt(($6 - $1)^2 + ($7 - $2)^2) >= 10 && $9 >= 0.1 && $9 <= 0.2 && $10 == "Walking")}')" "from $first to $last"
+    errors
+fi
 exit $fail
