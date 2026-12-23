@@ -86,8 +86,9 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 
 ## M4: Road vehicles and trains
 
-- [ ] Node-beam soft-body solver (shared with aircraft and ships' superstructures).
-- [ ] Drivable cars, trucks, buses with crash deformation; tankers driving.
+- [x] Node-beam soft-body solver (shared with aircraft and ships' superstructures). Core `SoftBody/NodeBeam`; docs/vehicles.md.
+- [x] Drivable cars, trucks, buses with crash deformation; tankers driving. Sedan, truck, bus, road tanker (four
+  compartments); G to get in; checked against the 56 km/h frontal and the side pole (docs/vehicles.md).
 - [ ] Trains on the map's rail network, couplers, derailment.
 
 ## M5: Water and ships

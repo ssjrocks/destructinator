@@ -81,7 +81,7 @@ comes in. Script commands `boatinfo`, `boathole`, `boataim`, `boatrun` and `boat
 | 1-8, mouse wheel | pick a tool |
 | Left mouse | use the tool on what the crosshair is on (C4: place a block; wrecking ball: on the ground, bring the crane there; on a wall or column, bring it in rigged there; then hold to haul the ball back, let go to swing) |
 | Right mouse | detonate the placed C4; send the crane away |
-| G | get into the crane's cab (within 8 m of it) or out of it |
+| G | get into the nearest car (within 5 m) or the crane's cab (within 8 m), or out; at a car's wheel W/S throttle and brake (S backs up once stopped), A/D steer, Space hand brake (docs/vehicles.md) |
 | I or Tab | inspect: the member's role, section, grade, axial force, moment, utilisation, damage; members coloured by utilisation (blue -> green -> yellow -> red, magenta buckled or released) |
 | `,` / `.` / `/` | slower / faster / real time (0.01x to 4x) |
 | P | freeze all structures |

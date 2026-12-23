@@ -77,7 +77,7 @@ void ADestructHUD::DrawHUD() {
               X, HY, Dim, Scale * 0.9f);
     else
         Lines(TEXT("WASD move  Space jump  F fly (E/Q up/down)  1-8 / wheel tools  LMB use  RMB detonate / crane away  "
-                   "G crane  I inspect  , . time  / real time  P freeze  F8 report a problem"),
+                   "G car or crane  I inspect  , . time  / real time  P freeze  F8 report a problem"),
               X, HY, Dim, Scale * 0.9f);
     float VY = Canvas->ClipY - 30.f * Scale;
     Lines(FString::Printf(TEXT("Destructinator %s"), *ADestructGameMode::Version()), Canvas->ClipX - 200.f * Scale, VY, Dim,
