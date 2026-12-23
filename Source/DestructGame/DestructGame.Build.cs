@@ -16,5 +16,10 @@ public class DestructGame : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[] {
 			"DestructReports", "EngineSettings", "HTTP", "Json", "ProceduralMeshComponent", "Slate", "SlateCore"
 		});
+		if (Target.bBuildEditor)
+		{
+			// dc.MakeKit builds the kit's meshes in the editor (DestructKitBuilder.cpp).
+			PrivateDependencyModuleNames.AddRange(new string[] { "AssetRegistry", "MeshDescription", "StaticMeshDescription" });
+		}
 	}
 }

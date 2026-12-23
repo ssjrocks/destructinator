@@ -40,12 +40,12 @@ public:
     // The world's debris actor, spawned on first use (game worlds only).
     static ADestructDebris* Get(UWorld* World);
 
-    // A falling box: World's scale is its size in metres along its own axes (the engine's 1 m cube, scaled).
-    // Look: base colour RGB, metallic, roughness, as M_Structure reads from instance data.
-    // SpinRadS: angular velocity, rad/s, in world axes.
-    // Returns its slot, or INDEX_NONE.
+    // A falling box: World's scale is its size in metres along its own axes (the 1 m unit, scaled).
+    // Look: the kit's instance data (FKitLook, DestructKit.h); the first five (base colour RGB, metallic, roughness) are
+    // enough. SpinRadS: angular velocity, rad/s, in world axes. Shape: the kit mesh it is drawn as (EKitMesh; the box
+    // is still what collides). Returns its slot, or INDEX_NONE.
     int32 AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
-                   const FVector& SpinRadS = FVector::ZeroVector);
+                   const FVector& SpinRadS = FVector::ZeroVector, int32 Shape = 0);
     // An explosion of KgTnt of TNT at a world location (cm): pieces in reach are thrown (DestructCore's
     // DebrisWorld::applyBlast), except the slots in Skip. Returns how many moved.
     int32 ApplyBlast(const FVector& WorldLocation, double KgTnt, TArray<uint32> Skip = {});
@@ -130,8 +130,21 @@ private:
     int32 OrderHead = 0;
     TArray<int32> Changed;       // slots to redraw outside the simulation's own list (added, removed)
 
+    // Each piece is drawn as an instance of its shape's mesh (Shapes[0], Pieces, the plain box).
+    TArray<uint8> SlotShape;  // per slot
+    TArray<int32> SlotInst;   // per slot: its instance in Shapes[SlotShape], INDEX_NONE when it has none
+    struct FShapeInstances {
+        TArray<int32> Slot;  // per instance: the slot it draws, INDEX_NONE when free
+        TArray<int32> Free;
+    };
+    TArray<FShapeInstances> ShapeInstances;
+    UInstancedStaticMeshComponent* ShapeComponent(int32 Shape);
+    void ReleaseInstance(int32 Slot);
+
     UPROPERTY()
     TObjectPtr<UInstancedStaticMeshComponent> Pieces;
+    UPROPERTY()
+    TArray<TObjectPtr<UInstancedStaticMeshComponent>> Shapes;
     UPROPERTY()
     TObjectPtr<UStaticMesh> Cube;
 };
