@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "DestructFire.h"
 
+#include "DcConvert.h"
 #include "DestructBuilding.h"
+#include "DestructEffects.h"
+#include "DestructFuel.h"
+#include "EngineUtils.h"
+#include "Fuel/Bleve.h"
+#include "Physics/Blast.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
 #include "Fire/FireCurves.h"
@@ -27,6 +33,15 @@ constexpr double kMaxOwed = 120.0;     // s of fire time a building may fall beh
 constexpr double kLogEvery = 60.0;     // s of fire time between progress lines
 
 double C(double K) { return K - 273.15; }
+
+// Fires outside buildings (UDestructFireWorld).
+constexpr double kOutsideStep = 1.0;  // s of game time between fires outside handed to the buildings
+constexpr double kOutsideMin = 2.5e3; // W/m^2 over the surroundings' below which a window is let go (far below
+                                      // what cracks glass or lights wood: 12 kW/m^2 piloted, Babrauskas)
+constexpr double kReachFlux = 5e3;    // W/m^2: a pool fire reaches a building as far as its flames give this, point-source
+constexpr double kFlashLocal = 2.0;   // s a flash fire burns at a point as its front goes by (a few seconds: TNO, CPR 14E)
+constexpr double kFlashSep = 173e3;   // W/m^2: a hydrocarbon flash fire's surface emissive power (TNO Yellow Book)
+constexpr double kFlameGasK = 273.15 + 900.0;  // in a hydrocarbon flame: EN 1991-1-2 Annex C's cap
 
 const TCHAR* PhaseName(FirePhase P) {
     switch (P) {
@@ -126,6 +141,15 @@ void UDestructFire::Make() {
            TEXT("DcFire: %s laid out in %d rooms on %d storeys, %d openings (%d windows); %s fuel, steel protection %s (%.1f ms)"),
            *B->GetName(), Z.compartmentCount(), Fire->storeyCount(), Z.ventCount(), Windows, OccupancyName(Use),
            bProtect ? TEXT("on") : TEXT("off"), (FPlatformTime::Seconds() - T0) * 1e3);
+    // Where its rooms stand in the world, for scripts placing fires against it.
+    FBox W(ForceInit);
+    for (int32 C = 0; C < Z.compartmentCount(); ++C) {
+        const CompartmentSpec& S = Z.spec(C);
+        W += B->ModelToWorld(FVector(S.x0, S.y0, S.z0));
+        W += B->ModelToWorld(FVector(S.x1, S.y1, S.z1));
+    }
+    UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s stands from (%.1f, %.1f) to (%.1f, %.1f) m, up to %.1f m"), *B->GetName(),
+           W.Min.X / 100, W.Min.Y / 100, W.Max.X / 100, W.Max.Y / 100, W.Max.Z / 100);
 }
 
 void UDestructFire::AddExposure(int32 Member, double QInc, double GasT, double Hc) {
@@ -214,6 +238,203 @@ void UDestructFire::TickComponent(float DeltaTime, ELevelTick TickType, FActorCo
     }
     if (!bQuiet) Advance(FireSeconds, kBudget);
     if (CVarFireDebug.GetValueOnGameThread()) DrawDebug();
+    if (Fire && Fire->zones().active()) DrawFlames(DeltaTime);
+}
+
+bool UDestructFire::HeatFromOutside(const TArray<dc::fuel::PoolFire>& Pools, const ADestructFuel& Fuel) {
+    Make();
+    ADestructBuilding* B = Building();
+    if (!Fire || !B) return false;
+    using dc::ue::DirToCore;
+    using dc::ue::ToCore;
+    const ZoneFire& Z = Fire->zones();
+    const double Sky = kSigma * std::pow(kAmbient, 4);
+    // Flash fires burning now, and the cells of them inside the building's bounds.
+    const FBox Box = B->GetComponentsBoundingBox().ExpandBy(300.0);
+    TArray<TPair<FVector, double>> Flash;  // cell centre (world cm), its half size (cm)
+    for (const ADestructFuel::FFlashFireView& F : Fuel.FlashFires())
+        for (int32 K = 0; K < F.Cells.Num(); ++K)
+            if (F.AgeS >= F.Arrival[K] && F.AgeS <= F.Arrival[K] + kFlashLocal && Box.IsInside(F.Cells[K]))
+                Flash.Add({F.Cells[K], 50.0 * F.CellM});
+    TArray<int32> Now;
+    double Most = 0;
+    for (int32 V = 0; V < Z.ventCount(); ++V) {
+        const VentSpec& S = Z.ventSpec(V);
+        if (Z.isLeak(V) || S.b != kOutside) continue;
+        const double Zm = 0.5 * (S.sill + S.soffit);
+        const FVector Mid = B->ModelToWorld(FVector(S.x, S.y, Zm));
+        const FVector Nw = (B->ModelToWorld(FVector(S.x + S.nx, S.y + S.ny, Zm)) - Mid).GetSafeNormal();
+        const Eigen::Vector3d P = ToCore(Mid), N = DirToCore(Nw);
+        dc::fuel::HeatExposure E;
+        if (Pools.Num()) E = dc::fuel::surfaceExposure(Pools.GetData(), Pools.Num(), P, N);
+        for (const ADestructFuel::FFireballView& F : Fuel.Fireballs()) {
+            const Eigen::Vector3d Cc = ToCore(F.Centre());
+            E.irradiance += dc::fuel::fireballIrradiance(F.DiameterM, F.EmissivePowerWm2, Cc, P, N);
+            if ((Cc - P).norm() < 0.5 * F.DiameterM) {  // inside it: its flame's gas
+                E.gasTempC = FMath::Max(E.gasTempC, C(std::pow(F.EmissivePowerWm2 / kSigma, 0.25)));
+                E.hc = FMath::Max(E.hc, 50.0);
+            }
+        }
+        for (const auto& [Cell, Half] : Flash)
+            if (FVector::Dist(Cell, Mid) < 2.0 * Half) {  // the flash fire's flame at the opening
+                E.irradiance = FMath::Max(E.irradiance, kFlashSep + Sky);
+                E.gasTempC = FMath::Max(E.gasTempC, C(kFlameGasK));
+                E.hc = FMath::Max(E.hc, 50.0);
+            }
+        if (E.irradiance - Sky < kOutsideMin && E.gasTempC < 40.0) continue;
+        Fire->setOutsideFire(V, Exposure{E.gasTempC + 273.15, E.hc, E.irradiance});
+        Now.Add(V);
+        Most = FMath::Max(Most, E.irradiance - Sky);
+    }
+    for (int32 V : OutsideSet)
+        if (!Now.Contains(V)) Fire->setOutsideFire(V, ambientExposure());
+    if (Now.Num() && !OutsideSet.Num()) {
+        UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: a fire outside on %d of its windows and doors, up to %.0f kW/m2"),
+               *B->GetName(), Now.Num(), Most / 1e3);
+    }
+    // A flash fire whose flame goes into a room through an open window or door lights what is in it.
+    for (const auto& [Cell, Half] : Flash) {
+        const FVector M = B->WorldToModel(Cell);
+        const int32 R = Fire->compartmentAt(Eigen::Vector3d(M.X, M.Y, M.Z));
+        if (R < 0 || Z.state(R).phase != FirePhase::None) continue;
+        bool bOpen = false;
+        for (int32 V = 0; V < Z.ventCount() && !bOpen; ++V)
+            bOpen = !Z.isLeak(V) && Z.ventSpec(V).a == R && Z.ventSpec(V).b == kOutside && Z.vent(V).open;
+        if (!bOpen) continue;
+        Fire->ignite(Eigen::Vector3d(M.X, M.Y, M.Z));
+        UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: the flash fire came in and lit room %d (storey %d)"), *B->GetName(), R,
+               Fire->storeyOf(R));
+    }
+    OutsideSet = MoveTemp(Now);
+    if (OutsideSet.Num()) bQuiet = false;
+    return OutsideSet.Num() > 0;
+}
+
+void UDestructFire::OnBlast(ADestructBuilding* Building, const FVector& At, double KgTnt) {
+    if (!Building || KgTnt <= 0 || !Building->FireFrame()) return;
+    // Only a building the blast can break glass on: the weakest pane's overpressure at its nearest point.
+    const double R = FMath::Sqrt(Building->GetComponentsBoundingBox().ComputeSquaredDistanceToPoint(At)) / 100.0;
+    if (dc::physics::blastOverpressure(FMath::Max(R, 0.1), KgTnt) < kGlassBlastLo) return;
+    UDestructFire* F = For(Building);
+    if (F) F->Make();
+    if (!F || !F->Fire) return;
+    const FVector P = Building->WorldToModel(At);
+    const int32 N = F->Fire->blast(Eigen::Vector3d(P.X, P.Y, P.Z), KgTnt);
+    if (N > 0) {
+        UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: a blast of %.1f kg TNT broke %d of its windows"), *Building->GetName(),
+               KgTnt, N);
+    }
+}
+
+FString UDestructFire::InspectLine(int32 Member) const {
+    if (!Fire || Member < 0 || Member >= static_cast<int32>(Fire->memberCount()) ||
+        !Fire->memberHeated(static_cast<uint32>(Member)))
+        return FString();
+    const MemberFire& F = Fire->memberFire(static_cast<uint32>(Member));
+    return FString::Printf(TEXT("fire: %.0f C, strength %.0f %%, stiffness %.0f %% left"),
+                           C(Fire->memberTemperature(static_cast<uint32>(Member))), 100.0 * F.strength, 100.0 * F.stiffness);
+}
+
+int32 UDestructFire::BurningCount(UWorld* World) {
+    int32 N = 0;
+    if (!World) return 0;
+    for (TActorIterator<ADestructBuilding> It(World); It; ++It)
+        if (const UDestructFire* F = Find(*It); F && F->IsBurning()) ++N;
+    return N;
+}
+
+void UDestructFire::DrawFlames(float Dt) {
+    FlameTimer += Dt;
+    if (FlameTimer < 0.2f) return;
+    FlameTimer = 0;
+    ADestructEffects* FX = ADestructEffects::Get(GetWorld());
+    if (!FX) return;
+    const FLinearColor Flame(1.0f, 0.45f, 0.1f);
+    TArray<FFireRoomView> Rs;
+    Rooms(Rs);
+    for (const FFireRoomView& R : Rs) {
+        if (R.HrrW < 2e4) continue;
+        // Growing: flames round where it started, as big as its heat release; fully involved: all over the floor.
+        const bool bAll = R.Phase == FirePhase::Developed || R.Phase == FirePhase::Decay;
+        const double Mw = R.HrrW / 1e6, Spread = 100.0 * FMath::Sqrt(Mw);
+        const int32 N = FMath::Clamp(static_cast<int32>(Mw / 0.5) + 1, 1, 6);
+        for (int32 K = 0; K < N; ++K) {
+            const FVector P = bAll ? FVector(FMath::FRandRange(R.Box.Min.X, R.Box.Max.X), FMath::FRandRange(R.Box.Min.Y, R.Box.Max.Y),
+                                             R.Box.Min.Z + FMath::FRandRange(20.0, 150.0))
+                                   : R.FireAt + FVector(FMath::FRandRange(-Spread, Spread), FMath::FRandRange(-Spread, Spread),
+                                                        FMath::FRandRange(20.0, 40.0 + 80.0 * FMath::Sqrt(Mw)));
+            FX->Glow(P, static_cast<float>(FMath::Clamp(40.0 + 60.0 * FMath::Sqrt(Mw), 40.0, 200.0)), Flame, 5e3f, 0.3f);
+        }
+    }
+    TArray<FFireOpeningView> Os;
+    Openings(Os);
+    for (const FFireOpeningView& O : Os) {
+        if (O.FlameW <= 0 || O.FlameLengthCm <= 0) continue;
+        // Flames out of the window, up the facade (EN 1991-1-2 Annex B's length above the soffit).
+        const int32 N = FMath::Clamp(static_cast<int32>(O.FlameLengthCm / 100.0) + 1, 1, 5);
+        const FVector Side = FVector::CrossProduct(O.Normal, FVector::UpVector).GetSafeNormal();
+        for (int32 K = 0; K < N; ++K) {
+            const double Along = FMath::FRand() * O.FlameLengthCm;
+            const FVector P = FVector(O.Centre.X, O.Centre.Y, O.SoffitZ) + O.Normal * (30.0 + 0.3 * Along) +
+                              FVector::UpVector * Along + Side * FMath::FRandRange(-0.4, 0.4) * O.WidthCm;
+            FX->Glow(P, static_cast<float>(60.0 + 0.2 * O.WidthCm), Flame, 6e3f, 0.3f);
+        }
+    }
+}
+
+void UDestructFireWorld::Tick(float DeltaTime) {
+    Timer += DeltaTime;
+    if (Timer < kOutsideStep) return;
+    Timer = 0;
+    UWorld* World = GetWorld();
+    ADestructFuel* Fuel = World ? ADestructFuel::Get(World) : nullptr;
+    using dc::ue::DirToCore;
+    using dc::ue::ToCore;
+    // Fuel's pool fires, rebuilt in the core frame from its views, each with how far it reaches.
+    TArray<dc::fuel::PoolFire> Pools;
+    TArray<TPair<FVector, double>> Reach;  // world cm, cm
+    if (Fuel) {
+        for (const ADestructFuel::FPoolFireView& V : Fuel->PoolFires()) {
+            dc::fuel::PoolFire F;
+            F.base = ToCore(V.Base);
+            F.diameter = V.DiameterM;
+            F.hrr = V.HrrW;
+            F.flameLength = V.FlameLengthM;
+            F.tilt = V.TiltRad;
+            F.tiltDir = DirToCore(V.TiltDir);
+            F.emissivePower = V.EmissivePowerWm2;
+            Pools.Add(F);
+            // A point source radiating 30 % of its heat (fuel's pool fires: 25-35 %): as far as that gives kReachFlux.
+            const double R = FMath::Max(3.0 * V.DiameterM + V.FlameLengthM + 5.0, FMath::Sqrt(0.3 * V.HrrW / (4.0 * PI * kReachFlux)));
+            Reach.Add({V.Base, 100.0 * R});
+        }
+        for (const ADestructFuel::FFireballView& F : Fuel->Fireballs()) Reach.Add({F.Centre(), 150.0 * F.DiameterM});
+        for (const ADestructFuel::FFlashFireView& F : Fuel->FlashFires())
+            if (F.AgeS <= F.DurationS + kFlashLocal)
+                for (const FVector& Cell : F.Cells) Reach.Add({Cell, 100.0 * F.CellM});
+    }
+    TSet<TWeakObjectPtr<ADestructBuilding>> Now;
+    if (Reach.Num()) {
+        for (TActorIterator<ADestructBuilding> It(World); It; ++It) {
+            ADestructBuilding* B = *It;
+            if (!B->FireFrame()) continue;
+            const FBox Box = B->GetComponentsBoundingBox();
+            bool bNear = false;
+            for (const auto& [At, R] : Reach)
+                if (Box.ComputeSquaredDistanceToPoint(At) < R * R) {
+                    bNear = true;
+                    break;
+                }
+            if (!bNear) continue;
+            if (UDestructFire* F = UDestructFire::For(B); F && F->HeatFromOutside(Pools, *Fuel)) Now.Add(B);
+        }
+    }
+    // Let go of the buildings the fires outside have left.
+    for (const TWeakObjectPtr<ADestructBuilding>& W : Heated)
+        if (!Now.Contains(W))
+            if (ADestructBuilding* B = W.Get())
+                if (UDestructFire* F = UDestructFire::Find(B); F && Fuel) F->HeatFromOutside({}, *Fuel);
+    Heated = MoveTemp(Now);
 }
 
 void UDestructFire::StepWith(double Seconds) {

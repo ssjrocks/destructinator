@@ -360,12 +360,6 @@ int BuildingFire::compartmentAt(const Eigen::Vector3d& p) const {
     return -1;
 }
 
-// Window glass under a blast's side-on overpressure (Clancey 1972, as tabulated in CCPS's guidelines for vapour
-// cloud explosions): about 1 kPa (0.15 psi) breaks the weakest panes, and by 6.9 kPa (1 psi) large and small windows
-// are nearly all shattered. Each window takes a strength in that range, fixed by its index, so a blast breaks a
-// spread of them rather than all at one distance.
-constexpr double kGlassBlastLo = 1.0e3, kGlassBlastHi = 6.9e3;
-
 int BuildingFire::blast(const Eigen::Vector3d& p, double kgTnt) {
     if (kgTnt <= 0) return 0;
     int broken = 0;

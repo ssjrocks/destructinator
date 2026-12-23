@@ -224,6 +224,8 @@ errors
 
 run block "$@" || { echo "test_game: the block run failed" >&2; exit 1; }
 expect "block script ran to the end"           'DcScript: quit'
+# Its C4 breaks windows of the towers nearby by its overpressure (docs/fire.md: 1-6.9 kPa, Clancey).
+expect "the C4's blast breaks windows nearby"  'DcFire: .* a blast of [0-9.]+ kg TNT broke [1-9][0-9]* of its windows'
 # Building 4 is the 12-storey concrete block of flats (33.6 m), its front to +Y. "building 4:" lines: before the
 # cuts, at rest after the front ends' cut, at rest after the C4, after the 8 s bench of the fall, at rest.
 # "spread 4:" lines: where its mass is, off its centre (m): before, after the first cut, after the fall, at rest.
@@ -550,6 +552,19 @@ fm=$(firstmin 'the floor over room [0-9]+ \(storey 1\) fell at [0-9.]+ min')
 check2 "the hot beams yield (sag), then give way" "$(echo "${ym:-0} ${gm:-0 0}" | awk '{print ($1 > 0 && $3 >= $1 && $2 >= 550)}')" "yield ${ym:-?} min; gave way at ${gm:-?} (C, min)"
 check2 "the floor falls, 15-40 min in"           "$(echo "${fm:-0}" | awk '{print ($1 >= 15 && $1 <= 40)}')" "${fm:-?} min"
 expect "the fire climbs to storey 2"             'DcFire: .* room [0-9]+ \(storey 2\) alight at'
+errors
+
+# Fire from outside (docs/fire.md): burning gasoline against the steel tower's west wall breaks the ground floor's
+# windows, lights the rooms behind, and the fire spreads across that floor.
+run fire_outside "$@" || { echo "test_game: the fire_outside run failed" >&2; exit 1; }
+expect "fire_outside script ran to the end"      'DcScript: quit'
+out=$(grep -oE 'DcFire: DestructBuilding_2: a fire outside on [0-9]+ of its windows and doors, up to [0-9]+ kW/m2' "$log" | head -1 | grep -oE '[0-9]+ kW' | grep -oE '^[0-9]+')
+check2 "the pool fire's flames reach its windows" "$(echo "${out:-0}" | awk '{print ($1 >= 50)}')" "${out:-?} kW/m2"
+expect "their glass falls out"                   'DcFire: DestructBuilding_2: window of room [0-9]+ \(storey 0\) broke'
+lit=$(grep -oE 'DcFire: DestructBuilding_2 room [0-9]+ \(storey 0\) alight at [0-9.]+ min' "$log" | head -1 | grep -oE '[0-9.]+ min' | grep -oE '^[0-9.]+')
+check2 "the room behind catches within a minute" "$(echo "${lit:-9}" | awk '{print ($1 <= 1.0)}')" "${lit:-?} min"
+spread=$(grep -oE 'DcFire: building 0: .* at 1\.0 min: [0-9]+ rooms burning \([0-9.]+ MW\), hottest smoke [0-9]+ C' "$log" | sed -E 's/.*: ([0-9]+) rooms burning \(([0-9.]+) MW\), hottest smoke ([0-9]+) C/\1 \2 \3/')
+check2 "and spreads across the floor"           "$(echo "${spread:-0 0 0}" | awk '{print ($1 >= 3 && $3 >= 200)}')" "rooms, MW, smoke C at 1 min: ${spread:-?}"
 errors
 
 run archetypes "$@" || { echo "test_game: the archetypes run failed" >&2; exit 1; }

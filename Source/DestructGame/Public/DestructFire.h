@@ -9,11 +9,14 @@
 #include "Components/ActorComponent.h"
 #include "CoreMinimal.h"
 #include "Fire/BuildingFire.h"
+#include "Fuel/PoolFire.h"
+#include "Subsystems/WorldSubsystem.h"
 #include "Templates/UniquePtr.h"
 
 #include "DestructFire.generated.h"
 
 class ADestructBuilding;
+class ADestructFuel;
 
 // One compartment for the effects stream: world box (cm), its fire and its smoke.
 struct FFireRoomView {
@@ -83,6 +86,17 @@ public:
     static double Speed();
     // fire, firespeed, firestep, fireuse, fireprotect, fireinfo, firedebug (docs/fire.md); false: not one of them.
     static bool RunCommand(UWorld* World, const TArray<FString>& Args, const TArray<ADestructBuilding*>& Buildings);
+
+    // Fires outside the building on its windows and doors (UDestructFireWorld, once a second): fuel's pool fires and
+    // fireballs, and flash fires through its openings. The glass heats and falls out, and the rooms behind take the
+    // flames' heat and catch. Returns whether any of it reached the building.
+    bool HeatFromOutside(const TArray<dc::fuel::PoolFire>& Pools, const ADestructFuel& Fuel);
+    // A blast of KgTnt of TNT at At (cm) on the building (ADestructBuilding::ApplyBlast): the windows it breaks.
+    static void OnBlast(ADestructBuilding* Building, const FVector& At, double KgTnt);
+    // Inspect mode: the member's temperature and what is left of its strength and stiffness ("" while it is cold).
+    FString InspectLine(int32 Member) const;
+    // Buildings with a room alight, for the HUD.
+    static int32 BurningCount(UWorld* World);
     static bool ParseOccupancy(const FString& Name, dc::fire::Occupancy& Out);
 
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
@@ -93,6 +107,9 @@ private:
     void Advance(double FireSeconds, double Budget);  // fire time on, at most Budget s of wall clock
     void Report();                                    // what changed since the last call, to the log
     void DrawDebug() const;
+    void DrawFlames(float Dt);  // the simplest flames that show where the fire is, until the effects stream's
+    TArray<int32> OutsideSet;   // vents given a fire outside at the last HeatFromOutside
+    float FlameTimer = 0;
 
     struct FHeld {
         dc::fire::Exposure E;
@@ -110,4 +127,22 @@ private:
     FVector2D PlanMin = FVector2D::ZeroVector, PlanMax = FVector2D::ZeroVector;  // the model's footprint, m
     // Last logged: each room's phase, each window's state, members given way, floors gone.
     TArray<uint8> RoomPhase, VentOpen, MemberGone, MemberYield, PanelGone;
+};
+
+// Hands fires outside buildings (fuel's pool fires, fireballs and flash fires) to the buildings near them, once a
+// second, so that a burning spill or a car against a wall spreads into the building.
+UCLASS()
+class DESTRUCTGAME_API UDestructFireWorld : public UTickableWorldSubsystem {
+    GENERATED_BODY()
+
+public:
+    virtual void Tick(float DeltaTime) override;
+    virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UDestructFireWorld, STATGROUP_Tickables); }
+    virtual bool DoesSupportWorldType(const EWorldType::Type Type) const override {
+        return Type == EWorldType::Game || Type == EWorldType::PIE;
+    }
+
+private:
+    double Timer = 0;
+    TSet<TWeakObjectPtr<ADestructBuilding>> Heated;  // buildings given fires outside last time
 };

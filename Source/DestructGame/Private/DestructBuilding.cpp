@@ -5,6 +5,7 @@
 #include "DcConvert.h"
 #include "DestructCrane.h"
 #include "DestructDebris.h"
+#include "DestructFire.h"
 #include "HAL/IConsoleManager.h"
 #include "Map/BuildingRecord.h"
 #include "Physics/DebrisWorld.h"
@@ -752,7 +753,9 @@ double ADestructBuilding::ApplyBlast(const FVector& WorldLocation, double KgTnt)
     const FTransform& ToWorld = Members->GetComponentTransform();
     const Eigen::Vector3d P =
         dc::ue::ToCore(ToWorld.InverseTransformPosition(WorldLocation)) + Eigen::Vector3d(Centre.X, Centre.Y, Centre.Z);
-    return Frame->applyBlast(P, KgTnt);
+    const double Impulse = Frame->applyBlast(P, KgTnt);
+    UDestructFire::OnBlast(this, WorldLocation, KgTnt);  // the windows its overpressure breaks (docs/fire.md)
+    return Impulse;
 }
 
 void ADestructBuilding::MembersNear(const FVector& WorldLocation, double RadiusM, TArray<TPair<int32, double>>& Out) const {
@@ -1891,8 +1894,11 @@ FString ADestructBuilding::DescribeMember(int32 Member) const {
     else if (St.hinge[0].yielding || St.hinge[1].yielding) State = FString::Printf(TEXT("yielding, hinge %.0f mrad"), Hinge * 1e3);
     else if (Hinge > 1e-4) State = FString::Printf(TEXT("bent, hinge %.0f mrad"), Hinge * 1e3);
     else State = TEXT("intact");
-    return FString::Printf(TEXT("%s\n%s, %s\naxial %.0f kN %s, moment %.0f kN m, utilisation %.0f %%\nsection left %.0f %%, %s"),
-                           *What, *Shape, *Grade, FMath::Abs(St.axial) / 1e3,
-                           St.axial >= 0 ? TEXT("tension") : TEXT("compression"), Mmax / 1e3, St.utilisation * 100.0,
-                           St.remaining * 100.0, *State);
+    FString Text = FString::Printf(TEXT("%s\n%s, %s\naxial %.0f kN %s, moment %.0f kN m, utilisation %.0f %%\nsection left %.0f %%, %s"),
+                                   *What, *Shape, *Grade, FMath::Abs(St.axial) / 1e3,
+                                   St.axial >= 0 ? TEXT("tension") : TEXT("compression"), Mmax / 1e3, St.utilisation * 100.0,
+                                   St.remaining * 100.0, *State);
+    if (const UDestructFire* Fi = UDestructFire::Find(this))
+        if (const FString Line = Fi->InspectLine(Member); !Line.IsEmpty()) Text += TEXT("\n") + Line;  // docs/fire.md
+    return Text;
 }

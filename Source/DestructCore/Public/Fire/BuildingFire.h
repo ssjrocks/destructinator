@@ -40,6 +40,12 @@ struct BuildingFireSpec {
 // offices, concrete cross-wall blocks flats.
 DC_API BuildingFireSpec fireSpecFor(const structure::Model& model);
 
+// Window glass under a blast's side-on overpressure (Clancey 1972, as tabulated in CCPS's guidelines for vapour
+// cloud explosions): about 1 kPa (0.15 psi) breaks the weakest panes, and by 6.9 kPa (1 psi) large and small windows
+// are nearly all shattered. Each window takes a strength in that range, fixed by its index, so a blast breaks a
+// spread of them rather than all at one distance.
+constexpr double kGlassBlastLo = 1.0e3, kGlassBlastHi = 6.9e3;  // Pa
+
 class DC_API BuildingFire {
 public:
     explicit BuildingFire(const structure::Model& model, const BuildingFireSpec& spec = {});
