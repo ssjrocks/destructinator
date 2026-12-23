@@ -64,7 +64,14 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 ## M2: Midtown Manhattan
 
 - [ ] Map builder: OSM + NYC building footprints + MapPLUTO + USGS 3DEP for a bounding box, to our map format.
-- [ ] Archetype structures for every building (DESIGN.md section 3.3), sized by load.
+- [x] Archetype structures for every building (DESIGN.md section 3.3), sized by load.
+  *2026-12-24 (docs/archetypes.md, docs/decisions.md): `ArchetypeDesigner` turns a map building record into one of six
+  systems by year, use and height (brick and joists, riveted steel, steel frame with a concrete core, supertall with
+  outriggers, concrete flat slab, steel portals), fitted to its footprint and designed by analysis to its era's code.
+  All six stand in `FrameSolver` and come to rest in `DynamicFrame`. Seagram, Lever House, 432 Park, a walk-up and a
+  warehouse get sensible grids and members (core/tests/ArchetypeTests.cpp). The game builds one from a record
+  (`ADestructBuilding::SetBuildingRecord`, tools/scripts/archetypes.txt). Not yet: setbacks, podiums and transfer
+  floors, foundations, and the speed to design a whole map at load time.*
 - [x] A building that falls over the way it is cut, as one piece (directed felling).
   *0.6.0: a 12-storey concrete cross-wall block of flats in the test block (docs/decisions.md, 2026-12-22). Cut
   away the front of its ground storey and the whole block leans over and comes down that way; a notch three
