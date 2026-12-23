@@ -554,8 +554,8 @@ void ADestructCharacter::UseStopped() {
 }
 
 void ADestructCharacter::HaulBall() {
-    // Aimed at a new spot on a wall or column (and the ball still, or another one chosen), the crane is brought in there, rigged, first;
-    // aimed at open ground, it is brought there on its wheels. Then the drag line hauls.
+    // Aimed at a new spot on a wall or column (and the ball still, or another one chosen), the crane is brought in there,
+    // rigged, first; aimed at open ground, it is brought there on its wheels. Then the drag line hauls.
     ADestructCrane* Crane = ADestructCrane::Get(GetWorld(), true);
     if (!Crane) return;
     const double Reach = DestructToolSpec(EDestructTool::WreckingBall).Reach * 100.0;

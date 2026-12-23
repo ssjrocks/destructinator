@@ -79,9 +79,11 @@ comes in. Script commands `boatinfo`, `boathole`, `boataim`, `boatrun` and `boat
 | Space | jump |
 | F | free camera (fly, no collision); E / Q up and down |
 | 1-8, mouse wheel | pick a tool |
+| Shift + mouse wheel | the tool's setting: a bigger or smaller disc, head, breaker, tip, rod, charge or ball (docs/tools.md) |
+| Ctrl + mouse wheel | with C4: its detonator's delay, 0 to 1000 ms |
 | T or middle mouse, held | the tool wheel: point at a tool with the mouse, let go to take it (let go in the middle to keep yours) |
-| Left mouse | use the tool on what the crosshair is on (C4: place a block; wrecking ball: on the ground, bring the crane there; on a wall or column, bring it in rigged there; then hold to haul the ball back, let go to swing) |
-| Right mouse | detonate the placed C4; send the crane away |
+| Left mouse | use the tool on what the crosshair is on (C4: place a charge; wrecking ball: on the ground, bring the crane there; on a wall or column, bring it in rigged there; then hold to haul the ball back, let go to swing) |
+| Right mouse | fire the placed C4, each charge going off when its delay is up; send the crane away |
 | G | get into the nearest car (within 5 m) or the crane's cab (within 8 m), or out; at a car's wheel W/S throttle and brake (S backs up once stopped), A/D steer, Space hand brake (docs/vehicles.md) |
 | I or Tab | inspect: the member's role, section, grade, axial force, moment, utilisation, damage; members coloured by utilisation (blue -> green -> yellow -> red, magenta buckled or released) |
 | `,` / `.` / `/` | slower / faster / real time (0.01x to 4x) |
@@ -106,17 +108,18 @@ In the crane's cab:
 
 ## Tools
 
-Rates are what each tool removes from a member's cross-section (DestructTools.cpp has the sources):
+Rates are what each tool removes from a member's cross-section on its default setting (DestructTools.cpp has the
+sources). Every tool has others, chosen with Shift and the mouse wheel: docs/tools.md has them, with their sources.
 
 | Tool | Reach | Steel | Concrete | Notes |
 |---|---|---|---|---|
 | Hammer | 1.5 m | none | 4 mm²/s | 2 blows a second, 5 N·s each |
 | Sledgehammer | 2 m | none | 70 mm²/s | 0.7 blows a second, 50 N·s |
 | Jackhammer | 1.5 m | none | 1 100 mm²/s | |
-| Angle grinder | 1.2 m | 30 mm²/s | 100 mm²/s | |
-| Oxy-fuel torch | 1.2 m | 170 mm²/s | none | |
+| Angle grinder | 1.2 m | 30 mm²/s | 100 mm²/s | in concrete, brick and timber only as deep as its disc reaches, 33 mm from each face |
+| Oxy-fuel torch | 1.2 m | 170 mm²/s | none | steel up to 38 mm thick; bigger tips cut thicker |
 | Thermal lance | 1.5 m | 300 mm²/s | 150 mm²/s | |
-| C4 | 2 m | 0.57 kg blocks | | the charge needed scales with the member's section, after published demolition tables; on a floor slab it blows a hole as large as its breach |
+| C4 | 2 m | 0.57 kg blocks, 1 to 16 a click | | the charge needed scales with the member's section, after published demolition tables; on a floor slab it blows a hole as large as its breach |
 | Wrecking ball | 150 m | crushes and breaks | crushes and breaks | a 2.7 t ball on a crane; see below |
 | Tool power | | x1 to x100 | | `dc.ToolPower` (console) multiplies the cutting rates above; 1, real rates, by default. Not C4 or the ball |
 
@@ -152,8 +155,9 @@ roof and the brake let off for 1.6 s, the ball breaks through the roof's boards 
 0.17 MN), which fall as 112 pieces of debris onto the floor below, and the brake catches the ball inside the
 building.
 
-**C4** (tool 7): left mouse sticks a 0.57 kg block where the crosshair is, on a member or a floor slab; right
-mouse sets off every block placed. Blocks within 50 cm go off as one charge. It cuts the share of each member's
+**C4** (tool 7): left mouse sticks a charge where the crosshair is, on a member or a floor slab: one 0.57 kg block, or
+up to 16 (Shift and the wheel). Right mouse fires every charge placed, at once or each after its detonator's delay
+(Ctrl and the wheel; docs/tools.md). Blocks within 50 cm go off as one charge. It cuts the share of each member's
 section it is on that its mass is of a full cut's, breaks out brick and concrete within its breach radius as
 fragments it throws, and its blast pushes the frames, the debris and you, with a flash, fireball, smoke and dust
 (docs/blast.md). On a floor slab, a charge whose breach goes through it blows a square hole as large as the
@@ -191,11 +195,12 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/test_block.txt              # scr
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # every tool, by effect
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
-tools/test_game.sh [--packaged]                                            # headless: tools, held tools, C4 on brick and on a floor, debris, a lost column carried, concrete and walk-up collapses, a steel tower cut along one side and felled with a notch, the block of flats felled, wrecking ball, crane, standing on a floor, the menus and settings; pass/fail
+tools/test_game.sh [--packaged]                                            # headless: tools, held tools, the tools' settings, C4 on brick and on a floor, debris, a lost column carried, concrete and walk-up collapses, a steel tower cut along one side and felled with a notch, the block of flats felled, wrecking ball, crane, standing on a floor, the menus and settings; pass/fail
 tools/game.sh --nullrhi -DcScriptFile=$PWD/tools/scripts/fuel_bleve.txt  # an LPG tank in a fire BLEVEs (docs/fuel.md)
 tools/game.sh --nullrhi -DcScriptFile=$PWD/tools/scripts/tanker.txt      # road tankers: holed, crashed, an LPG truck BLEVEs
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/block_shots.txt             # screenshots of the block of flats falling
 tools/game.sh -DcMenu -DcScriptFile=$PWD/tools/scripts/ui.txt              # screenshots of every menu and the HUD
+tools/game.sh -DcScriptFile=$PWD/tools/scripts/tool_settings_shots.txt     # screenshots of the tools' settings
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/notch_shots.txt             # screenshots of the steel tower felled with a notch
 tools/video.sh tools/scripts/collapse_video_face.txt build/videos/collapse.mp4  # a 12 s collapse as an MP4
 ```

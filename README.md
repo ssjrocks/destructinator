@@ -26,6 +26,7 @@ bring down; the block of flats' fall at 4.9 ms and 7.2 ms.
 - Decisions and reasons: [docs/decisions.md](docs/decisions.md)
 - Structure solver status and measurements: [docs/structure-solver.md](docs/structure-solver.md)
 - The game so far (controls, tools, test scripts, frame time): [docs/game.md](docs/game.md)
+- The tools' settings, their figures and sources: [docs/tools.md](docs/tools.md)
 
 Targets: 120 fps on an RTX 5080-class PC, Linux first, Windows later. The first map is Midtown Manhattan,
 built from OpenStreetMap and NYC open data.
