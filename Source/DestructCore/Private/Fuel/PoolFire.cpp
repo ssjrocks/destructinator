@@ -225,7 +225,7 @@ HeatExposure exposureAt(const PoolFire* fires, int count, const Vector3d& p, dou
         const double z = p.z() - f.base.z();
         if (insideFlame(f, p)) {
             e.gasTempC = std::max(e.gasTempC, plumeTemperatureC(f.hrr, f.diameter, z));
-            e.hc = std::max(e.hc, 25.0);
+            e.hc = std::max(e.hc, 50.0);  // in the flame of a hydrocarbon fire: EN 1991-1-2 3.2.3
             engulfed = true;
             continue;
         }

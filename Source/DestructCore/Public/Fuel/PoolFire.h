@@ -80,7 +80,8 @@ DC_API double plumeTemperatureC(double hrrW, double D, double z);
 // Exposure of a long member's section at p (its axis and local y given; outline `depth` along local y, `width` along
 // local z), from every fire: flame radiation averaged over the outline (each face takes what faces it: the projected
 // width toward each flame element over the perimeter), plus the ambient's for what the flames leave; inside a flame
-// or its plume, the Annex C gas temperature with hc 25 and its radiation.
+// or its plume, the Annex C gas temperature and its radiation, with hc 50 in the flame (EN 1991-1-2 3.2.3: a
+// hydrocarbon fire) and 25 in the plume above it.
 DC_API HeatExposure sectionExposure(const PoolFire* fires, int count, const Eigen::Vector3d& p,
                                     const Eigen::Vector3d& axis, const Eigen::Vector3d& localY, double depth,
                                     double width, double ambientK = kAmbient, double relHumidity = 0.7);

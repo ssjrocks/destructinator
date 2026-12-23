@@ -6,6 +6,7 @@
 #include "DestructCrane.h"
 #include "DestructDebris.h"
 #include "DestructEffects.h"
+#include "DestructFuel.h"
 #include "DestructHeldTool.h"
 #include "Physics/Blast.h"
 #include "DestructGameMode.h"
@@ -477,6 +478,7 @@ void ADestructCharacter::UpdateTarget() {
     TargetBoat.Reset();
     TargetMember = INDEX_NONE;
     TargetSlab = INDEX_NONE;
+    TargetTank = INDEX_NONE;
     TargetDistance = 0.f;
     const FVector Start = Camera->GetComponentLocation();
     // Where the player looks (the controller's view), not the camera component's own rotation: that only follows
@@ -488,6 +490,13 @@ void ADestructCharacter::UpdateTarget() {
         TargetBoat = Boat;
         TargetDistance = TargetHit.Distance;
         return;
+    }
+    if (ADestructFuel* Fuel = ADestructFuel::Get(GetWorld())) {
+        if (const int32 T = Fuel->TankFromHit(TargetHit); T != INDEX_NONE) {
+            TargetTank = T;
+            TargetDistance = TargetHit.Distance;
+            return;
+        }
     }
     if (ADestructBuilding* B = Cast<ADestructBuilding>(TargetHit.GetActor())) {
         const int32 M = B->MemberFromHit(TargetHit);
@@ -520,6 +529,13 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
             for (BlowTimer += DeltaSeconds; BlowTimer >= 1.f / Spec.BlowsPerSecond; BlowTimer -= 1.f / Spec.BlowsPerSecond) ++Blows;
         ToolEffects(DeltaSeconds, Blows, EDestructMaterial::Steel, Rate);
         ToolStatus = Boat->Cut(TargetHit.ImpactPoint, TargetHit.ImpactNormal, Rate * DeltaSeconds, Kerf);
+        return;
+    }
+    if (ADestructFuel* Fuel = TargetTank != INDEX_NONE ? ADestructFuel::Get(GetWorld()) : nullptr;
+        Fuel && TargetDistance <= Spec.Reach * 100.f) {
+        const float Power = FMath::Clamp(CVarToolPower.GetValueOnGameThread(), 1.f, 100.f);
+        ToolStatus = Fuel->WorkTank(TargetTank, Tool, DeltaSeconds * Power, TargetHit.ImpactPoint, TargetHit.ImpactNormal);
+        ToolEffects(DeltaSeconds, 0, EDestructMaterial::Steel, Spec.CutRate[static_cast<int>(EDestructMaterial::Steel)] * Power);
         return;
     }
     ADestructBuilding* B = TargetBuilding.Get();
@@ -781,6 +797,8 @@ void ADestructCharacter::Detonate() {
         if (ADestructBoat* Boat = ADestructBoat::Get(GetWorld())) Boat->ApplyBlast(G.At, G.Normal, G.OnHull, KgTnt);
         TakeBlast(G.At, KgTnt);
         if (FX) FX->Explosion(G.At, G.Normal, KgTnt, Dust);
+        // The charge's fireball, about a metre across a kilogram (an estimate), lights fuel it reaches.
+        if (ADestructFuel* Fuel = ADestructFuel::Get(GetWorld())) Fuel->Ignite(G.At, 1.0 + FMath::Pow(G.Kg, 1.0 / 3.0));
         UE_LOG(LogDestructPlayer, Log,
                TEXT("Blast of %.2f kg of C4 at (%.0f %.0f %.0f): %d fragments thrown from a %.2f m breach, %d debris pieces "
                     "pushed, %.0f N s on the buildings"),

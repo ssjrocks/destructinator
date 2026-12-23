@@ -160,8 +160,13 @@ double PressureTank::hoopStress() const { return std::max(0.0, gaugePressure()) 
 
 double PressureTank::crownStrength() const { return steelUltimate(spec_.yield, spec_.tensile, crown_); }
 
-void PressureTank::addHole(double area, double heightShare) {
-    if (area > 0) holes_.push_back({area, std::clamp(heightShare, 0.0, 1.0)});
+int PressureTank::addHole(double area, double heightShare) {
+    holes_.push_back({std::max(area, 0.0), std::clamp(heightShare, 0.0, 1.0)});
+    return static_cast<int>(holes_.size()) - 1;
+}
+
+void PressureTank::setHoleArea(int hole, double area) {
+    if (hole >= 0 && hole < static_cast<int>(holes_.size())) holes_[hole].area = std::max(area, 0.0);
 }
 
 void PressureTank::takeReleased(double& liquidKg, double& vapourKg) {
