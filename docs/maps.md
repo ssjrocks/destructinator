@@ -128,8 +128,24 @@ What it takes from where:
 A map is played on the engine's empty Entry level: `/Engine/Maps/Entry?DcMap=<id>` as the level URL, or
 `-DcMap=<id>` on the command line. The game mode spawns `ADestructCity` before the player; it loads the file and
 builds the scene in tiles of 250 m: one procedural mesh per tile for the solid surfaces (with collision) and one
-for the paint, instanced meshes for the props, then sun, sky and fog, and the map's player start.
+for the paint, instanced meshes for the props, then sun, sky and fog, and the map's player start. The props' parts
+one bumps into (trunks, poles, hydrants, bins, bollards, bench seats, car bodies) collide; crowns, wheels, car
+cabins and lamp and signal heads don't. Past the map's edge the ground goes on, easing to one height over the
+first kilometre and then flat to 20 km, so streets don't end at a drop.
 `ADestructCity::ListMaps()` gives the picker every map's header, and `OpenMap()` travels to one.
+
+Measured on this PC (RTX 5080, 1920x1080, editor build, `tools/scripts/bench_city.txt`, medians of 8 s each):
+
+| map | triangles | prop instances (solid) | load | frame at street level | from 600 m up |
+|---|---|---|---|---|---|
+| Bryant Park | 123 000 | 9 500 | 0.1-0.2 s | | |
+| Midtown | 980 000 | 81 000 (20 000) | 1.3-1.5 s | 11.2-11.8 ms (GPU 11.0-11.5, render thread 4.9, game 2.0) | 7.2 ms (GPU 6.2) |
+
+![Midtown from 600 m up over the Hudson side, the Empire State Building in the middle, tools/scripts/city_midtown_shots.txt](images/midtown-skyline.jpg)
+![42nd Street looking east toward the Chrysler Building, at eye height on the roadway](images/midtown-42nd-street.jpg)
+
+Midtown is all loaded at once; streaming it in pieces is still to do. At street level the GPU sets the pace, with the
+virtual shadow map's marking queue overflowing (it warns on screen): the buildings and props aren't Nanite.
 
 The script command `city` (for `-DcScriptFile=`) logs the map's counts and load times and where the player stands:
 height above the terrain and above the floor, and the movement mode; `floor X Y` the top surface at a map point and
