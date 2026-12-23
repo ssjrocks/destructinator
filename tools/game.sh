@@ -36,7 +36,7 @@ while [[ $# -gt 0 ]]; do
 done
 w=${size%x*} h=${size#*x}
 mkdir -p "$root/build/logs"
-log=$root/build/logs/game.log
+log=${GAME_LOG:-$root/build/logs/game.log}  # (GAME_LOG: runs side by side each need their own)
 : > "$log"
 # fps 0: uncapped, vsync off (frame-time benchmarks). --nullrhi: no rendering and no GPU (logic tests).
 gpu=()

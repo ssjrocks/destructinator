@@ -47,9 +47,27 @@ from crushing pieces between them and the ground (its answer to two immovable bo
 out at 100+ m/s). Structure that drives into a piece faster than 3 m/s, and faster than the piece moves away,
 passes through it, as does structure that holds a piece more than 3 cm deep for three steps running; the
 piece passes until it is clear. A piece falling onto structure, or riding on a floor that falls or swings,
-still lands and rests on it. The player's capsule shoves what it walks into at any speed (only the pinch rule
-applies to it). Debris uses Jolt's swept collision (linear cast), so a falling board 4 cm thick
-doesn't go through a floor between steps.
+still lands and rests on it. The player's capsule shoves pieces under 25 kg aside at any speed (only the pinch rule
+applies to it); heavier pieces don't touch it in the debris world (below). Debris uses Jolt's swept collision (linear
+cast), so a falling board 4 cm thick doesn't go through a floor between steps.
+
+The player among heavy debris (`UDestructPlayerDebris`, DestructCore's `Physics/PlayerBody.h`). In the debris world
+the player's capsule is a kinematic body, as immovable as a wall: it used to shove a 300 kg beam aside at walking
+speed, and the player walked through a pile of steel and stood on the ground under it. Now pieces of 25 kg and more
+don't touch it there. Instead, the ones within 4 m of the player get collision-only boxes in Unreal, as the
+buildings' members and slabs do, and Unreal's own character movement does the rest. A heavy pile stops the player,
+and the player steps up onto a piece up to 45 cm high (Unreal's step height) and climbs a pile. Standing on a piece
+that moves, the player should ride it as on any moving base (the boxes carry the pieces' speeds), but nothing checks
+that yet. A piece moving into the player pushes them out and gives them its speed as a plastic impact would: mp /
+(mp + 80 kg) of the speed they close at. A player on the ground isn't pushed down into it: a piece coming down on
+them knocks them out from under it. The player's 80 kg bears on the piece they stand on, and it reaches whatever
+holds that piece up, the way the mass of what lies on a piece does. Stepping onto a piece, or 0.25 m along it, wakes
+it, so a beam balanced on an edge tips when the player walks out on its overhang. Walking into a piece pushes it
+with what a person can push, 0.6 of their weight (shoes on rubble): 470 N, which by the debris' friction (0.7)
+slides a piece of up to about 70 kg along the ground and not a 100 kg beam (worked out, and the heavy pile's check
+shows the 100 kg pieces staying put; lighter ones aren't checked). `tools/scripts/push_debris.txt` checks a light
+pile shoved aside, a heavy piece stepped onto, a heavy pile climbed and not walked through or shoved about, and
+heavy pieces dropped onto the player knocking them aside.
 
 The buildings' meshes have no collision in Unreal's own physics. Each mesh instance used to carry a collision
 body that Unreal moved whenever the instance moved, and in the 30-storey drop that was 13-21 ms a frame for
@@ -353,9 +371,10 @@ solver) the fall takes 9.1-9.2 ms of solver a frame at the median and 15-16.5 ms
 ## Known problems
 
 - The first 10-20 s of the first run stutter while the driver compiles pipelines (no bundled pipeline cache yet).
-- Debris loads the structure it rests on and strikes it on landing (docs/structure-solver.md). The player
-  pushes debris aside (`tools/test_game.sh` walks into a pile), but debris doesn't push back: the player walks
-  through a pile of steel like a bulldozer, and stands on the ground under it.
+- Debris loads the structure it rests on and strikes it on landing (docs/structure-solver.md). Heavy debris
+  stops, carries and pushes the player, but the player doesn't push back on a piece hitting them: a falling beam
+  that knocks the player aside goes on as if they weren't there, and nothing hurts the player yet. The player's
+  weight on a floor (not on debris) doesn't load the structure either.
 - Frames take 15-95 s to come to rest after a cut: the 10-storey steel tower brought down whole, 27-43 s after its
   side cut and 31-95 s after its notch (2026-12-23, 0.7.1, three and four runs; in 0.7.0 most of those runs were
   still moving after 3 minutes).

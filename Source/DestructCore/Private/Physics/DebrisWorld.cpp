@@ -2,10 +2,16 @@
 #include "Physics/DebrisWorld.h"
 #include "Physics/Blast.h"
 #include "Physics/JoltAccess.h"
+#include "Physics/PlayerBody.h"
 
 #if defined(DC_UNREAL) && DC_UNREAL
 THIRD_PARTY_INCLUDES_START
 #endif
+#include <string>
+#include <memory>
+#include <initializer_list>
+#include <functional>
+#include <atomic>
 #include <Jolt/Jolt.h>
 
 #include <Jolt/Core/Factory.h>
@@ -33,6 +39,8 @@ THIRD_PARTY_INCLUDES_END
 #endif
 
 #include <algorithm>
+#include <deque>
+#include <sstream>
 #include <unordered_map>
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +56,35 @@ THIRD_PARTY_INCLUDES_END
 namespace dc::physics {
 
 namespace {
+
+// DC_DEBRIS_JOURNAL=PATH: every call that changes the debris world, with its numbers, as it is made. Replayed
+// (replayJournal) they repeat a whole game run in a test, without the game. A record: what, how many whole numbers,
+// how many doubles, then those. Costs an append to a buffer, so it doesn't disturb the run it records.
+enum class Op : std::uint8_t {
+    Settings, AddPiece, RemovePiece, Blast, AddSolid, AddCapsule, AddSphere, MoveSolid, TeleportSolid, RemoveSolid,
+    PushLimit, BearOn, Optimize, Threads, Advance, Blow, ThawNear
+};
+struct Journal {
+    FILE* f = nullptr;
+    Journal() = default;
+    Journal(const Journal&) = delete;
+    Journal& operator=(const Journal&) = delete;
+    ~Journal() { if (f) std::fclose(f); }
+    void open() {
+        static std::atomic<int> worlds{0};
+        if (const char* path = std::getenv("DC_DEBRIS_JOURNAL")) {
+            const int n = worlds++;  // (each world its own file: PATH, PATH.1, ...)
+            f = std::fopen(n ? (std::string(path) + "." + std::to_string(n)).c_str() : path, "wb");
+        }
+    }
+    void put(Op op, std::initializer_list<std::uint32_t> ints, std::initializer_list<double> nums) {
+        if (!f) return;
+        const std::uint8_t head[3] = {std::uint8_t(op), std::uint8_t(ints.size()), std::uint8_t(nums.size())};
+        std::fwrite(head, 1, 3, f);
+        std::fwrite(ints.begin(), sizeof(std::uint32_t), ints.size(), f);
+        std::fwrite(nums.begin(), sizeof(double), nums.size(), f);
+    }
+};
 
 constexpr JPH::ObjectLayer kSolid = 0, kMoving = 1;
 constexpr JPH::BroadPhaseLayer kBpSolid(0), kBpMoving(1);
@@ -198,7 +235,8 @@ struct DebrisWorld::Impl {
     void thaw(std::uint32_t sl);
     void thawInBox(const JPH::AABox& b);
     // Thaws the frozen pieces within margin of a shape placed at a transform.
-    void thawNearShape(const JPH::Shape* shape, const JPH::RMat44& at, float margin);
+    void thawNearShape(const JPH::Shape* shape, const JPH::RMat44& at, float margin,
+                       float heavierThan = std::numeric_limits<float>::infinity());
     void thawHits();
     std::vector<std::uint32_t> stamp;  // per slot: the advance that last moved it
     std::uint32_t advanceNo = 0;
@@ -233,9 +271,18 @@ struct DebrisWorld::Impl {
         std::uint32_t movedAt = 0;  // diagnostics: the advance that last moved it, and how far, m
         float movedBy = 0;
         JPH::AABox anchor;  // its box when frozen pieces near it were last thawed: they thaw when it has moved 5 mm
+        float pushLimit = std::numeric_limits<float>::infinity();  // heavier pieces don't touch it (setPushLimit)
     };
     std::vector<Solid> solid;
     std::vector<std::uint32_t> freeSolids, pendingSolids;
+    // bearOn: forces from outside on pieces, for the next advance (bearNow: during it).
+    struct Bearing {
+        std::uint32_t slot = 0;
+        JPH::Vec3 force;
+        JPH::RVec3 point;
+    };
+    std::vector<Bearing> bearNext, bearNow;
+    std::vector<double> borne;  // per slot, in computeLoads: the kg the bearing adds
     std::uint32_t solids = 0;
 
     double accum = 0, lastMs = 0;
@@ -299,9 +346,10 @@ struct DebrisWorld::Impl {
     double lastSeconds = 0;
 
     // Solids each piece overlapped when it appeared, passed through until it is clear of them.
+    // (As many as there are: felled floors lie inside one another, and a piece among them touches 15 at once.)
     struct Ignore {
-        std::array<std::uint32_t, 4> solid{};
-        int n = 0;
+        std::vector<std::uint32_t> solid;
+        bool has(std::uint32_t id) const { return std::find(solid.begin(), solid.end(), id) != solid.end(); }
     };
     std::vector<Ignore> ignore;
     std::vector<std::uint32_t> ignoring;
@@ -309,16 +357,17 @@ struct DebrisWorld::Impl {
     std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> swept =
         std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>>(kThreadSlots);
     std::vector<std::pair<std::uint32_t, std::uint32_t>> sweptOverflow;
-    // Piece and solid contacts deeper than kPinchDepth this step (per thread), and per piece its deepest one
-    // in the steps before.
+    // Piece and solid contacts deeper than kPinchDepth this step (per thread), and each such pair of the last step:
+    // how deep, and for how many steps in a row (sorted by piece, then solid).
     std::vector<std::vector<Rec>> deep = std::vector<std::vector<Rec>>(kThreadSlots);
     std::vector<Rec> deepOverflow;
     struct Pinch {
-        std::uint32_t solid = 0, step = 0;
+        std::uint32_t slot = 0, solid = 0;
         float depth = 0;
-        int steps = 0;
+        int steps = 1;
     };
-    std::vector<Pinch> pinch;
+    std::vector<Pinch> pinch, pinchNow;
+    std::vector<std::uint32_t> deepStep;  // per piece: the last step it was held deep in a solid (stepNo)
     std::uint32_t stepNo = 0;
     std::uint64_t sweptCount = 0, pinchedCount = 0;
     void passSwept();
@@ -347,6 +396,13 @@ struct DebrisWorld::Impl {
                 if (drive > kSweepSpeed && drive - vb.GetPointVelocity(at).Dot(out) > kSweepSpeed)
                     return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
                 return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+            }
+            // A piece heavier than a solid's push limit doesn't touch it (the player's capsule: the game's movement
+            // meets those, Physics/PlayerBody.h).
+            {
+                const std::uint64_t sid = ((a & kSolidBit) ? a : b) & ~kSolidBit, pc = (a & kSolidBit) ? b : a;
+                if (sid < w->solid.size() && pc < w->mass.size() && w->mass[pc] > w->solid[sid].pushLimit)
+                    return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
             }
             // Structure driving into a piece fast (over kSweepSpeed, and faster than the piece moves away) passes
             // through it. The structure is moved by its own solver and debris can't hold it back: a falling floor
@@ -377,9 +433,7 @@ struct DebrisWorld::Impl {
                 return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
             }
             if (a & kSolidBit) std::swap(a, b);
-            const Ignore& ig = w->ignore[a];
-            for (int k = 0; k < ig.n; ++k)
-                if (ig.solid[k] == std::uint32_t(b & ~kSolidBit)) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+            if (w->ignore[a].has(std::uint32_t(b & ~kSolidBit))) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
             return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
         }
         void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold& mf,
@@ -501,6 +555,9 @@ struct DebrisWorld::Impl {
     // Diagnostics (DC_DEBRIS_KICKS): pieces that just went past 25 m/s, with what they touch.
     std::vector<float> kickSpeed;
     int kickStep = 0;
+    Journal journal;  // DC_DEBRIS_JOURNAL
+    std::vector<int> thawStep;            // per slot: the kick step it last thawed in (DC_DEBRIS_KICKS), -1 never
+    std::vector<std::uint8_t> thawWhy;    // and thawCause then
     void reportKicks();
 
     // Jolt doesn't wake what rests on a body when it is removed: wake everything near it first, or pieces
@@ -588,6 +645,10 @@ void DebrisWorld::Impl::reportKicks() {
         if (sp < 25.f || before >= 25.f) continue;
         const JPH::RVec3 c = nl.GetCenterOfMassPosition(id);
         const JPH::Vec3 hx = nl.GetShape(id)->GetLocalBounds().GetExtent();
+        if (thawStep.size() < piece.size()) thawStep.resize(piece.size(), -1), thawWhy.resize(piece.size(), 0);
+        std::fprintf(stderr, "DC kick: step %d: piece %u (made %u advances ago, thawed %s%d steps ago, cause %d) ", kickStep,
+                     unsigned(slot), advanceNo - born[slot].advance, thawStep[slot] < 0 ? "never " : "", thawStep[slot] < 0 ? 0 : kickStep - thawStep[slot],
+                     int(thawWhy[slot]));
         std::fprintf(stderr, "DC kick: step %d: piece %u %.1f -> %.1f m/s at (%.2f %.2f %.2f) half (%.2f %.2f %.2f) v (%.1f %.1f %.1f) "
                      "mass %.0f kg, w %.1f rad/s\n",
                      kickStep, unsigned(slot), double(before), double(sp), double(c.GetX()), double(c.GetY()), double(c.GetZ()),
@@ -615,8 +676,7 @@ void DebrisWorld::Impl::reportKicks() {
                                  double(sv.GetY()), double(sv.GetZ()), double(nl.GetAngularVelocity(solid[sid].body).Length()),
                                  double(r.p.x()), double(r.p.y()), double(r.p.z()), double(r.depth),
                                  solid[sid].kind == SolidKind::Ground ? " ground" : "");
-                    for (int k = 0; k < ignore[slot].n; ++k)
-                        if (ignore[slot].solid[std::size_t(k)] == sid) std::fprintf(stderr, "      (passing it now)\n");
+                    if (ignore[slot].has(std::uint32_t(sid))) std::fprintf(stderr, "      (passing it now)\n");
                 }
             } else if (other < piece.size() && !piece[other].IsInvalid()) {
                 const JPH::Vec3 pv = nl.GetLinearVelocity(piece[other]);
@@ -626,7 +686,8 @@ void DebrisWorld::Impl::reportKicks() {
                              unsigned(other), double(ph.GetX()), double(ph.GetY()), double(ph.GetZ()), double(pc.GetX()),
                              double(pc.GetY()), double(pc.GetZ()), double(pv.GetX()), double(pv.GetY()), double(pv.GetZ()),
                              double(nl.GetAngularVelocity(piece[other]).Length()),
-                             double(r.p.x()), double(r.p.y()), double(r.p.z()), double(r.depth), nl.IsActive(piece[other]) ? "" : " asleep");
+                             double(r.p.x()), double(r.p.y()), double(r.p.z()), double(r.depth),
+                             other < frozen.size() && frozen[other] ? " frozen" : nl.IsActive(piece[other]) ? "" : " asleep");
             }
         };
         for (const std::vector<Rec>& rv : recs)
@@ -823,8 +884,11 @@ void DebrisWorld::Impl::computeLoads(int steps) {
     auto holds = [this](const Support& sp) {
         return sp.weight > 0 && sp.solid < solid.size() && !solid[sp.solid].body.IsInvalid();
     };
+    borne.assign(n, 0.0);
+    for (const Bearing& b : bearNow)
+        if (b.slot < n) borne[b.slot] += std::max(0.0, -double(b.force.GetZ())) / g;
     for (const std::uint32_t sl : order) {
-        carried[sl] += double(mass[sl]);
+        carried[sl] += double(mass[sl]) + borne[sl];
         const std::uint32_t rk = rank[sl];
         double total = 0;
         for (const Support& sp : links[sl].solids)
@@ -873,11 +937,9 @@ void DebrisWorld::Impl::passSwept() {
     auto add = [&](std::uint32_t sl, std::uint32_t id) {
         if (sl >= ignore.size() || piece[sl].IsInvalid()) return false;
         Ignore& ig = ignore[sl];
-        for (int k = 0; k < ig.n; ++k)
-            if (ig.solid[std::size_t(k)] == id) return false;
-        if (ig.n == int(ig.solid.size())) return false;
-        if (ig.n == 0) ignoring.push_back(sl);
-        ig.solid[std::size_t(ig.n++)] = id;
+        if (ig.has(id)) return false;
+        if (ig.solid.empty()) ignoring.push_back(sl);
+        ig.solid.push_back(id);
         return true;
     };
     for (auto& v : swept) {
@@ -888,32 +950,20 @@ void DebrisWorld::Impl::passSwept() {
     sweptOverflow.clear();
 
     // Pinches: a piece held deep in a solid that the position solver doesn't get it out of. Landing on a floor
-    // also goes deep for a step or two, but each step leaves it less deep.
-    if (pinch.size() < piece.size()) pinch.resize(piece.size());
+    // also goes deep for a step or two, but each step leaves it less deep. Every solid it is deep in counts by itself:
+    // jammed among several that don't move, each step adds to the forces they hold it with (the solver starts from the
+    // last step's), and the first one to go lets the others throw it. (Counted for one solid a piece, and with four at
+    // most passed through, pieces under a felled tower's floors were held by ten at 50 to 200 times their weight, and
+    // left at 60 to 150 m/s.)
+    if (deepStep.size() < piece.size()) deepStep.resize(piece.size());
+    pinchNow.clear();
     auto take = [&](const Rec& r) {
         const bool solidA = (r.a & kSolidBit) != 0;
         const std::uint64_t sl = solidA ? r.b : r.a;
         const std::uint32_t id = std::uint32_t((solidA ? r.a : r.b) & ~kSolidBit);
-        if (sl >= pinch.size() || id >= solid.size() || solid[id].kind == SolidKind::Ground) return;
-        Pinch& p = pinch[sl];
-        if (p.step == stepNo) {  // a second contact this step: follows the solid it follows
-            if (p.solid == id) p.depth = std::max(p.depth, r.depth);
-            return;
-        }
-        const bool held = p.step + 1 == stepNo && p.solid == id && r.depth > p.depth - 0.001f;
-        p.steps = held ? p.steps + 1 : 1;
-        p.solid = id;
-        p.depth = r.depth;
-        p.step = stepNo;
-        if (p.steps >= kPinchSteps) {
-            const bool added = add(std::uint32_t(sl), id);
-            pinchedCount += added;
-            if (added) {
-                if (pinches.size() <= sl) pinches.resize(piece.size(), 0);
-                ++pinches[sl];
-            }
-            p.steps = 0;
-        }
+        if (sl >= deepStep.size() || id >= solid.size() || solid[id].kind == SolidKind::Ground) return;
+        deepStep[sl] = stepNo;
+        pinchNow.push_back({std::uint32_t(sl), id, r.depth, 1});
     };
     for (auto& v : deep) {
         for (const Rec& r : v) take(r);
@@ -921,6 +971,25 @@ void DebrisWorld::Impl::passSwept() {
     }
     for (const Rec& r : deepOverflow) take(r);
     deepOverflow.clear();
+    std::sort(pinchNow.begin(), pinchNow.end(), [](const Pinch& a, const Pinch& b) {
+        return a.slot != b.slot ? a.slot < b.slot : a.solid != b.solid ? a.solid < b.solid : a.depth > b.depth;
+    });
+    pinchNow.erase(std::unique(pinchNow.begin(), pinchNow.end(),  // (a pair's deepest contact)
+                               [](const Pinch& a, const Pinch& b) { return a.slot == b.slot && a.solid == b.solid; }),
+                   pinchNow.end());
+    auto was = pinch.begin();
+    for (Pinch& p : pinchNow) {
+        while (was != pinch.end() && (was->slot < p.slot || (was->slot == p.slot && was->solid < p.solid))) ++was;
+        if (was != pinch.end() && was->slot == p.slot && was->solid == p.solid && p.depth > was->depth - 0.001f)
+            p.steps = was->steps + 1;
+        if (p.steps < kPinchSteps) continue;
+        p.steps = 0;
+        if (!add(p.slot, p.solid)) continue;
+        ++pinchedCount;
+        if (pinches.size() <= p.slot) pinches.resize(piece.size(), 0);
+        ++pinches[p.slot];
+    }
+    pinch.swap(pinchNow);
 }
 
 void DebrisWorld::Impl::dropClearIgnores() {
@@ -948,19 +1017,19 @@ void DebrisWorld::Impl::dropClearIgnores() {
                     if (r.mPenetrationDepth > kClearDepth) return true;
                 return false;
             };
-            for (int k = 0; k < ig.n;) {
-                const std::uint32_t id = ig.solid[std::size_t(k)];
+            for (std::size_t k = 0; k < ig.solid.size();) {
+                const std::uint32_t id = ig.solid[k];
                 if (id < solid.size() && !solid[id].body.IsInvalid() && inside(solid[id].body)) {
                     ++k;
                 } else {
-                    ig.solid[std::size_t(k)] = ig.solid[std::size_t(ig.n - 1)];
-                    --ig.n;
+                    ig.solid[k] = ig.solid.back();
+                    ig.solid.pop_back();
                 }
             }
         } else {
-            ig.n = 0;
+            ig.solid.clear();
         }
-        if (ig.n == 0) {
+        if (ig.solid.empty()) {
             ignoring[i] = ignoring.back();
             ignoring.pop_back();
         } else {
@@ -992,6 +1061,8 @@ void DebrisWorld::Impl::thaw(std::uint32_t sl) {
     if (thawCause == 2) ++moveThawsBySolid[moveSolid];
     stillTime[sl] = 0;
     anchor[sl] = cur[sl];
+    if (thawStep.size() < piece.size()) thawStep.resize(piece.size(), -1), thawWhy.resize(piece.size(), 0);
+    thawStep[sl] = kickStep, thawWhy[sl] = std::uint8_t(thawCause);
     sys.GetBodyInterface().SetMotionType(piece[sl], JPH::EMotionType::Dynamic, JPH::EActivation::Activate);
 }
 
@@ -1007,18 +1078,20 @@ void DebrisWorld::Impl::thawInBox(const JPH::AABox& b) {
     }
 }
 
-void DebrisWorld::Impl::thawNearShape(const JPH::Shape* shape, const JPH::RMat44& at, float margin) {
+void DebrisWorld::Impl::thawNearShape(const JPH::Shape* shape, const JPH::RMat44& at, float margin, float heavierThan) {
     if (frozenCount == 0) return;
     // Only the frozen are tested shape against shape: in a falling building the moving pieces near each falling
-    // beam are many, and testing them all took 10 ms an advance.
+    // beam are many, and testing them all took 10 ms an advance. (And none heavier than what the solid touches.)
     struct OnlyFrozen : JPH::BodyFilter {
         const std::vector<std::uint8_t>& frozen;
-        explicit OnlyFrozen(const std::vector<std::uint8_t>& f) : frozen(f) {}
+        const std::vector<float>& mass;
+        float limit;
+        OnlyFrozen(const std::vector<std::uint8_t>& f, const std::vector<float>& m, float l) : frozen(f), mass(m), limit(l) {}
         bool ShouldCollideLocked(const JPH::Body& b) const override {
             const std::uint64_t ud = b.GetUserData();
-            return !(ud & (kSolidBit | kVehicleBit)) && ud < frozen.size() && frozen[ud];
+            return !(ud & (kSolidBit | kVehicleBit)) && ud < frozen.size() && frozen[ud] && !(mass[ud] > limit);
         }
-    } only(frozen);
+    } only(frozen, mass, heavierThan);
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings cs;
     cs.mMaxSeparationDistance = margin;
@@ -1046,6 +1119,11 @@ DebrisWorld::DebrisWorld(const DebrisSettings& s) : m(std::make_unique<Impl>()) 
     initJolt();
     m->s = s;
     m->h = 1.0 / std::max(1.0, s.stepHz);
+    m->journal.open();
+    m->journal.put(Op::Settings, {std::uint32_t(s.maxStepsPerAdvance), std::uint32_t(s.threads), s.maxPieces, s.maxSolids,
+                                  std::uint32_t(s.velocitySteps), std::uint32_t(s.positionSteps)},
+                   {s.stepHz, s.friction, s.restitution, s.sleepSpeed, s.sleepTime, s.freezeTime, s.freezeSpeed,
+                    s.thawSpeed, s.fallOut, s.warmStartCap});
     const std::uint32_t maxBodies = s.maxPieces + s.maxSolids;
     // Contacts: a piece in a pile touches 6-10 others. The temporary allocator holds a step's contact data.
     const std::uint32_t maxContacts = std::min<std::uint32_t>(16u * s.maxPieces + 4096u, 1u << 20);
@@ -1059,6 +1137,7 @@ DebrisWorld::DebrisWorld(const DebrisSettings& s) : m(std::make_unique<Impl>()) 
     ps.mNumPositionSteps = static_cast<JPH::uint>(std::max(1, s.positionSteps));
     ps.mPointVelocitySleepThreshold = static_cast<float>(s.sleepSpeed);
     ps.mTimeBeforeSleep = static_cast<float>(s.sleepTime);
+    ps.mMaxWarmStartVelocity = static_cast<float>(s.warmStartCap);
     m->sys.SetPhysicsSettings(ps);
     m->listener.w = m.get();
     m->sys.SetContactListener(&m->listener);
@@ -1067,6 +1146,7 @@ DebrisWorld::DebrisWorld(const DebrisSettings& s) : m(std::make_unique<Impl>()) 
         for (JPH::CollisionGroup::SubGroupID j = i + 1; j < JoltAccess::kVehicleSubGroups; ++j) m->groups->DisableCollision(i, j);
 }
 
+void JoltAccess::init() { initJolt(); }
 JPH::PhysicsSystem& JoltAccess::system(DebrisWorld& w) { return w.m->sys; }
 JPH::ObjectLayer JoltAccess::movingLayer() { return kMoving; }
 const JPH::GroupFilterTable* JoltAccess::groups(DebrisWorld& w) { return w.m->groups.GetPtr(); }
@@ -1089,6 +1169,8 @@ DebrisWorld::~DebrisWorld() {
 std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot,
                                     const Eigen::Vector3d& half, double massKg, const Eigen::Vector3d& velocity,
                                     const Eigen::Vector3d& angularVelocity) {
+    m->journal.put(Op::AddPiece, {},
+                   {centre.x(), centre.y(), centre.z(), rot.w(), rot.x(), rot.y(), rot.z(), half.x(), half.y(), half.z(), massKg, velocity.x(), velocity.y(), velocity.z(), angularVelocity.x(), angularVelocity.y(), angularVelocity.z()});
     if (m->pieces >= m->s.maxPieces) return kNone;
     const JPH::RefConst<JPH::Shape> shape = m->box(half);
     JPH::BodyCreationSettings bs(shape, toR(centre), toJ(rot), JPH::EMotionType::Dynamic, kMoving);
@@ -1137,7 +1219,9 @@ std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::
     m->links[slot] = Impl::Links{};
     // Structure it appears inside of (it was part of the same joint) is passed through until it is clear.
     m->ignore[slot] = Impl::Ignore{};
-    if (slot < m->pinch.size()) m->pinch[slot] = Impl::Pinch{};
+    if (slot < m->deepStep.size()) m->deepStep[slot] = 0;
+    m->pinch.erase(std::remove_if(m->pinch.begin(), m->pinch.end(), [&](const Impl::Pinch& p) { return p.slot == slot; }),
+                   m->pinch.end());
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings cs;
     m->sys.GetNarrowPhaseQuery().CollideShape(
@@ -1148,11 +1232,11 @@ std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::
         const std::uint64_t ud = bi.GetUserData(r.mBodyID2);
         const std::uint32_t id = std::uint32_t(ud & ~kSolidBit);
         if (r.mPenetrationDepth < 0.005f || !(ud & kSolidBit) || id >= m->solid.size() ||
-            m->solid[id].kind == SolidKind::Ground || ig.n == int(ig.solid.size()))
+            m->solid[id].kind == SolidKind::Ground || ig.has(id))
             continue;
-        ig.solid[std::size_t(ig.n++)] = id;
+        ig.solid.push_back(id);
     }
-    if (m->ignore[slot].n > 0) m->ignoring.push_back(slot);
+    if (!m->ignore[slot].solid.empty()) m->ignoring.push_back(slot);
     m->piece[slot] = b->GetID();
     bi.AddBody(b->GetID(), JPH::EActivation::Activate);
     m->cur[slot] = m->prev[slot] = m->anchor[slot] = m->read(b->GetID());
@@ -1170,6 +1254,8 @@ Eigen::Vector3d DebrisWorld::velocity(std::uint32_t slot) const {
 }
 
 int DebrisWorld::applyBlast(const Eigen::Vector3d& at, double kgTnt, const std::vector<std::uint32_t>& skip) {
+    for (const std::uint32_t slot : skip) m->journal.put(Op::Blast, {slot}, {});  // (first the slots it skips)
+    m->journal.put(Op::Blast, {}, {at.x(), at.y(), at.z(), kgTnt});
     if (kgTnt <= 0) return 0;
     const double reach = blastReach(kgTnt);
     const float rf = float(reach);
@@ -1219,6 +1305,7 @@ int DebrisWorld::applyBlast(const Eigen::Vector3d& at, double kgTnt, const std::
 }
 
 void DebrisWorld::removePiece(std::uint32_t slot) {
+    m->journal.put(Op::RemovePiece, {slot}, {});
     if (!hasPiece(slot)) return;
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
     m->wakeAround(m->piece[slot]);  // (thaws it too, with what it holds up)
@@ -1239,10 +1326,13 @@ std::uint32_t DebrisWorld::slotCount() const { return std::uint32_t(m->piece.siz
 
 std::uint32_t DebrisWorld::addSolid(const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot,
                                     const Eigen::Vector3d& half, SolidKind kind) {
+    m->journal.put(Op::AddSolid, {std::uint32_t(kind)},
+                   {centre.x(), centre.y(), centre.z(), rot.w(), rot.x(), rot.y(), rot.z(), half.x(), half.y(), half.z()});
     return m->addSolidShape(m->box(half), centre, rot, kind);
 }
 
 std::uint32_t DebrisWorld::addCapsuleSolid(const Eigen::Vector3d& centre, double halfHeight, double radius) {
+    m->journal.put(Op::AddCapsule, {}, {centre.x(), centre.y(), centre.z(), halfHeight, radius});
     // Jolt's capsules run along Y; this one stands up along Z.
     const Eigen::Quaterniond upright(Eigen::AngleAxisd(0.5 * 3.14159265358979, Eigen::Vector3d::UnitX()));
     JPH::Shape::ShapeResult made =
@@ -1254,12 +1344,14 @@ std::uint32_t DebrisWorld::addCapsuleSolid(const Eigen::Vector3d& centre, double
 }
 
 std::uint32_t DebrisWorld::addSphereSolid(const Eigen::Vector3d& centre, double radius) {
+    m->journal.put(Op::AddSphere, {}, {centre.x(), centre.y(), centre.z(), radius});
     JPH::Shape::ShapeResult made = JPH::SphereShapeSettings(float(radius)).Create();
     if (made.HasError()) return kNone;
     return m->addSolidShape(made.Get(), centre, Eigen::Quaterniond::Identity(), SolidKind::Body);
 }
 
 void DebrisWorld::moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot) {
+    m->journal.put(Op::MoveSolid, {id}, {centre.x(), centre.y(), centre.z(), rot.w(), rot.x(), rot.y(), rot.z()});
     if (id >= m->solid.size() || m->solid[id].body.IsInvalid()) return;
     Impl::Solid& sd = m->solid[id];
     if (!sd.pending) m->pendingSolids.push_back(id);
@@ -1269,6 +1361,8 @@ void DebrisWorld::moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, con
 }
 
 void DebrisWorld::teleportSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot) {
+    m->journal.put(Op::TeleportSolid, {id},
+                   {centre.x(), centre.y(), centre.z(), rot.w(), rot.x(), rot.y(), rot.z()});
     if (id >= m->solid.size() || m->solid[id].body.IsInvalid()) return;
     Impl::Solid& sd = m->solid[id];
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
@@ -1312,6 +1406,7 @@ bool DebrisWorld::castRay(const Eigen::Vector3d& from, const Eigen::Vector3d& to
 }
 
 void DebrisWorld::removeSolid(std::uint32_t id) {
+    m->journal.put(Op::RemoveSolid, {id}, {});
     if (id >= m->solid.size() || m->solid[id].body.IsInvalid()) return;
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
     m->wakeAround(m->solid[id].body);
@@ -1324,9 +1419,12 @@ void DebrisWorld::removeSolid(std::uint32_t id) {
 
 std::uint32_t DebrisWorld::solidCount() const { return m->solids; }
 
-void DebrisWorld::optimize() { m->sys.OptimizeBroadPhase(); }
+void DebrisWorld::optimize() {
+    m->journal.put(Op::Optimize, {}, {});
+    m->sys.OptimizeBroadPhase(); }
 
 void DebrisWorld::setThreads(int n) {
+    m->journal.put(Op::Threads, {std::uint32_t(std::max(1, n))}, {});
     n = std::max(1, n);
     if (n == m->s.threads) return;
     m->s.threads = n;
@@ -1336,9 +1434,12 @@ void DebrisWorld::setThreads(int n) {
 int DebrisWorld::threads() const { return m->s.threads; }
 
 int DebrisWorld::advance(double dt) {
+    m->journal.put(Op::Advance, {}, {dt});
     const auto t0 = std::chrono::steady_clock::now();
     m->accum = std::min(m->accum + std::max(0.0, dt), m->h * m->s.maxStepsPerAdvance);
     const int steps = int(m->accum / m->h + 1e-9);
+    m->bearNow.swap(m->bearNext);  // (bearOn: for this advance only)
+    m->bearNext.clear();
     if (steps == 0) {
         m->lastMs = 0;
         return 0;
@@ -1380,7 +1481,7 @@ int DebrisWorld::advance(double dt) {
                 ++m->moveQueries;
                 m->moveMarginSum += 0.02 + d.ReduceMax();
                 m->moveMarginMax = std::max(m->moveMarginMax, 0.02 + double(d.ReduceMax()));
-                m->thawNearShape(shape, at, 0.02f + d.ReduceMax());
+                m->thawNearShape(shape, at, 0.02f + d.ReduceMax(), sd.pushLimit);
                 m->thawCause = 0;
                 sd.anchor = to;
             }
@@ -1402,6 +1503,12 @@ int DebrisWorld::advance(double dt) {
             m->prev[slot] = m->cur[slot];
         }
         for (WorldActor* a : m->actors) a->beforeStep(m->h);
+        {
+            JPH::BodyInterface& fl = m->sys.GetBodyInterfaceNoLock();
+            for (const Impl::Bearing& b : m->bearNow)
+                if (b.slot < m->piece.size() && !m->piece[b.slot].IsInvalid())
+                    fl.AddForce(m->piece[b.slot], b.force, b.point, JPH::EActivation::DontActivate);
+        }
         const Clock::time_point tu = Clock::now();
         times.read += ms(tl, tu);
         m->sys.Update(float(m->h), 1, m->temp.get(), m->jobs.get());
@@ -1528,9 +1635,9 @@ int DebrisWorld::advance(double dt) {
             if (m->piece[s].IsInvalid() || m->frozen[s]) continue;
             const JPH::Vec3 h = nl.GetShape(m->piece[s])->GetLocalBounds().GetExtent();
             const float sp = nl.GetLinearVelocity(m->piece[s]).Length() + nl.GetAngularVelocity(m->piece[s]).Length() * h.Length();
-            // Not held deep in structure in the last step (Pinch::steps is only counted again at the next deep contact).
+            // Not held deep in structure in the last step (a pinch is only counted again at the next deep contact).
             // One still while passing through structure freezes as well: it lies there.
-            const bool slow = sp < float(m->s.freezeSpeed), clear = s >= m->pinch.size() || m->pinch[s].step != m->stepNo;
+            const bool slow = sp < float(m->s.freezeSpeed), clear = s >= m->deepStep.size() || m->deepStep[s] != m->stepNo;
             const bool still = slow && m->supported[s] && clear;
             m->notStill += !slow;
             m->notSupported += slow && !m->supported[s];
@@ -1580,7 +1687,7 @@ std::uint32_t DebrisWorld::activePieces() const { return m->awake; }
 std::uint32_t DebrisWorld::activeBodies() const { return m->sys.GetNumActiveBodies(JPH::EBodyType::RigidBody); }
 std::uint32_t DebrisWorld::frozenPieces() const { return m->frozenCount; }
 std::uint64_t DebrisWorld::pinches() const { return m->pinchedCount; }
-int DebrisWorld::passingThrough(std::uint32_t slot) const { return slot < m->ignore.size() ? m->ignore[slot].n : 0; }
+int DebrisWorld::passingThrough(std::uint32_t slot) const { return slot < m->ignore.size() ? int(m->ignore[slot].solid.size()) : 0; }
 
 namespace {
 FrozenBox frozenBoxOf(const JPH::BodyInterface& bi, JPH::BodyID id, std::uint32_t slot, const Pose& at) {
@@ -1593,7 +1700,7 @@ void DebrisWorld::frozenBoxes(std::vector<FrozenBox>& out) const {
     out.clear();
     const JPH::BodyInterface& bi = m->sys.GetBodyInterfaceNoLock();
     for (std::uint32_t s = 0; s < m->frozen.size(); ++s)
-        if (m->frozen[s] && !m->piece[s].IsInvalid() && m->ignore[s].n == 0) out.push_back(frozenBoxOf(bi, m->piece[s], s, m->cur[s]));
+        if (m->frozen[s] && !m->piece[s].IsInvalid() && m->ignore[s].solid.empty()) out.push_back(frozenBoxOf(bi, m->piece[s], s, m->cur[s]));
 }
 
 void DebrisWorld::takeFrozenChanges(std::vector<FrozenBox>& frozenNow, std::vector<std::uint32_t>& gone) {
@@ -1602,7 +1709,7 @@ void DebrisWorld::takeFrozenChanges(std::vector<FrozenBox>& frozenNow, std::vect
     const JPH::BodyInterface& bi = m->sys.GetBodyInterfaceNoLock();
     for (const std::uint32_t s : m->frozenChanged) {
         m->frozenChangedMark[s] = 0;
-        if (s < m->frozen.size() && m->frozen[s] && !m->piece[s].IsInvalid() && m->ignore[s].n == 0)
+        if (s < m->frozen.size() && m->frozen[s] && !m->piece[s].IsInvalid() && m->ignore[s].solid.empty())
             frozenNow.push_back(frozenBoxOf(bi, m->piece[s], s, m->cur[s]));
         else
             gone.push_back(s);
@@ -1610,12 +1717,55 @@ void DebrisWorld::takeFrozenChanges(std::vector<FrozenBox>& frozenNow, std::vect
     m->frozenChanged.clear();
 }
 const std::vector<SolidLoad>& DebrisWorld::solidLoads() const { return m->loads; }
+void DebrisWorld::setPushLimit(std::uint32_t id, double kg) {
+    m->journal.put(Op::PushLimit, {id}, {kg});
+    if (id < m->solid.size() && !m->solid[id].body.IsInvalid()) m->solid[id].pushLimit = float(std::max(0.0, kg));
+}
+
+void DebrisWorld::piecesNear(const Eigen::Vector3d& centre, double radius, double minMass,
+                             std::vector<NearPiece>& out) const {
+    out.clear();
+    const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();
+    for (std::uint32_t sl = 0; sl < std::uint32_t(m->piece.size()); ++sl) {
+        if (m->piece[sl].IsInvalid() || double(m->mass[sl]) < minMass) continue;
+        const Pose at = pose(sl);  // as drawn
+        const Eigen::Vector3d c = at.p.cast<double>(), half = m->born[sl].half.cast<double>();
+        if ((c - centre).norm() > radius + half.norm()) continue;
+        NearPiece p;
+        p.slot = sl;
+        p.centre = c;
+        p.rot = at.q.cast<double>();
+        p.half = half;
+        p.mass = double(m->mass[sl]);
+        if (!m->frozen[sl] && nl.IsActive(m->piece[sl])) {
+            const JPH::Vec3 v = nl.GetLinearVelocity(m->piece[sl]), w = nl.GetAngularVelocity(m->piece[sl]);
+            p.velocity = Eigen::Vector3d(v.GetX(), v.GetY(), v.GetZ());
+            p.angularVelocity = Eigen::Vector3d(w.GetX(), w.GetY(), w.GetZ());
+        }
+        out.push_back(p);
+    }
+}
+
+void DebrisWorld::bearOn(std::uint32_t slot, const Eigen::Vector3d& force, const Eigen::Vector3d& point, bool wake) {
+    m->journal.put(Op::BearOn, {slot, std::uint32_t(wake)},
+                   {force.x(), force.y(), force.z(), point.x(), point.y(), point.z()});
+    if (slot >= m->piece.size() || m->piece[slot].IsInvalid() || !force.allFinite() || !point.allFinite()) return;
+    if (wake) {
+        if (m->frozen[slot]) m->thaw(slot);
+        else m->sys.GetBodyInterface().ActivateBody(m->piece[slot]);
+    }
+    m->bearNext.push_back({slot, toJ(force), toR(point)});
+}
+
 void DebrisWorld::addBlow(std::uint32_t solid, const Eigen::Vector3d& impulse, const Eigen::Vector3d& point) {
+    m->journal.put(Op::Blow, {solid}, {impulse.x(), impulse.y(), impulse.z(), point.x(), point.y(), point.z()});
     if (solid >= m->solid.size() || m->solid[solid].kind != SolidKind::Structure) return;
     std::lock_guard<std::mutex> l(m->overflowMtx);
     m->vehicleBlows.push_back({solid, impulse, point});
 }
 void DebrisWorld::thawNear(const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot, const Eigen::Vector3d& half) {
+    m->journal.put(Op::ThawNear, {},
+                   {centre.x(), centre.y(), centre.z(), rot.w(), rot.x(), rot.y(), rot.z(), half.x(), half.y(), half.z()});
     const Eigen::Vector3d reach = rot.toRotationMatrix().cwiseAbs() * half.cwiseAbs();  // its bounds' half extents
     const Eigen::Vector3d lo = centre - reach, hi = centre + reach;
     m->thawInBox(JPH::AABox(JPH::Vec3(float(lo.x()), float(lo.y()), float(lo.z())),
@@ -1651,6 +1801,70 @@ std::string DebrisWorld::describeFar(double x, double y, double radius, int n) c
         out += line;
     }
     return out;
+}
+
+bool DebrisWorld::replayJournal(const std::string& path, const std::function<void(DebrisWorld&)>& each,
+                                const std::function<void(DebrisSettings&)>& change) {
+    std::unique_ptr<FILE, int (*)(FILE*)> f(std::fopen(path.c_str(), "rb"), &std::fclose);
+    if (!f) return false;
+    std::unique_ptr<DebrisWorld> w;
+    std::vector<std::uint32_t> n, skip;
+    std::vector<double> d;
+    using V = Eigen::Vector3d;
+    std::uint8_t head[3];
+    while (std::fread(head, 1, 3, f.get()) == 3) {
+        n.assign(head[1], 0);
+        d.assign(head[2], 0.0);
+        if (std::fread(n.data(), sizeof(std::uint32_t), n.size(), f.get()) != n.size() ||
+            std::fread(d.data(), sizeof(double), d.size(), f.get()) != d.size())
+            break;  // (cut off: the game was stopped)
+        const Op op = Op(head[0]);
+        auto v = [&](std::size_t i) { return V(d.at(i), d.at(i + 1), d.at(i + 2)); };
+        auto q = [&](std::size_t i) { return Eigen::Quaterniond(d.at(i), d.at(i + 1), d.at(i + 2), d.at(i + 3)); };
+        if (op == Op::Settings) {
+            DebrisSettings st;
+            st.maxStepsPerAdvance = int(n.at(0)), st.threads = int(n.at(1)), st.maxPieces = n.at(2), st.maxSolids = n.at(3);
+            st.velocitySteps = int(n.at(4)), st.positionSteps = int(n.at(5));
+            st.stepHz = d.at(0), st.friction = d.at(1), st.restitution = d.at(2), st.sleepSpeed = d.at(3);
+            st.sleepTime = d.at(4), st.freezeTime = d.at(5), st.freezeSpeed = d.at(6), st.thawSpeed = d.at(7);
+            st.fallOut = d.at(8);
+            if (d.size() > 9) st.warmStartCap = d[9];
+            if (change) change(st);
+            w = std::make_unique<DebrisWorld>(st);
+            continue;
+        }
+        if (!w) return false;
+        switch (op) {
+            case Op::Settings: break;
+            case Op::AddPiece: w->addPiece(v(0), q(3), v(7), d.at(10), v(11), v(14)); break;
+            case Op::RemovePiece: w->removePiece(n.at(0)); break;
+            case Op::Blast:
+                if (!n.empty()) {
+                    skip.push_back(n[0]);
+                } else {
+                    w->applyBlast(v(0), d.at(3), skip);
+                    skip.clear();
+                }
+                break;
+            case Op::AddSolid: w->addSolid(v(0), q(3), v(7), SolidKind(n.at(0))); break;
+            case Op::AddCapsule: w->addCapsuleSolid(v(0), d.at(3), d.at(4)); break;
+            case Op::AddSphere: w->addSphereSolid(v(0), d.at(3)); break;
+            case Op::MoveSolid: w->moveSolid(n.at(0), v(0), q(3)); break;
+            case Op::TeleportSolid: w->teleportSolid(n.at(0), v(0), q(3)); break;
+            case Op::RemoveSolid: w->removeSolid(n.at(0)); break;
+            case Op::PushLimit: w->setPushLimit(n.at(0), d.at(0)); break;
+            case Op::BearOn: w->bearOn(n.at(0), v(0), v(3), n.at(1) != 0); break;
+            case Op::Optimize: w->optimize(); break;
+            case Op::Threads: break;  // (the replay's own: one thread repeats exactly)
+            case Op::Advance:
+                w->advance(d.at(0));
+                if (each) each(*w);
+                break;
+            case Op::Blow: w->addBlow(n.at(0), v(0), v(3)); break;
+            case Op::ThawNear: w->thawNear(v(0), q(3), v(7)); break;
+        }
+    }
+    return w != nullptr;
 }
 
 std::size_t DebrisWorld::massNear(double x, double y, double radius, double& kg, Eigen::Vector3d& centre) const {
@@ -1690,7 +1904,7 @@ std::string DebrisWorld::describeSolid(std::uint32_t id) const {
                           double(c.GetX()), double(c.GetY()), double(c.GetZ()), double(h.GetX()), double(h.GetY()),
                           double(h.GetZ()), double(m->mass[s]), nl.IsActive(m->piece[s]) ? "" : " asleep", sp.contacts,
                           double(sp.weight), double(sp.depth) * 1e3,
-                          [&] { for (int q = 0; q < m->ignore[s].n; ++q) if (m->ignore[s].solid[std::size_t(q)] == id) return true; return false; }()
+                          m->ignore[s].has(id)
                               ? ", passing" : "");
             out += line;
         }
@@ -1753,7 +1967,7 @@ std::string DebrisWorld::describeAwake(int n) const {
     int bands[5] = {}, passing = 0;
     for (const auto& [sp, s] : awake) {
         ++bands[sp > 1.f ? 0 : sp > 0.1f ? 1 : sp > float(m->s.sleepSpeed) ? 2 : sp > 0.005f ? 3 : 4];
-        passing += s < m->ignore.size() && m->ignore[s].n > 0;
+        passing += s < m->ignore.size() && !m->ignore[s].solid.empty();
     }
     out += "awake by point speed: " + std::to_string(bands[0]) + " over 1 m/s, " + std::to_string(bands[1]) + " 0.1-1, " +
            std::to_string(bands[2]) + " sleep speed-0.1, " + std::to_string(bands[3]) + " 5 mm/s-sleep speed, " +
@@ -1768,7 +1982,7 @@ std::string DebrisWorld::describeAwake(int n) const {
                       "%.3f) passing %d, moving %.1f s of the last 5, pinched %u times\n",
                       s, double(speed), double(c.GetX()), double(c.GetY()), double(c.GetZ()), double(h.GetX()),
                       double(h.GetY()), double(h.GetZ()), double(v.GetX()), double(v.GetY()), double(v.GetZ()),
-                      double(w.GetX()), double(w.GetY()), double(w.GetZ()), s < m->ignore.size() ? m->ignore[s].n : 0,
+                      double(w.GetX()), double(w.GetY()), double(w.GetZ()), s < m->ignore.size() ? int(m->ignore[s].solid.size()) : 0,
                       s < m->fastTime.size() ? double(m->fastTime[s]) : 0.0, s < m->pinches.size() ? m->pinches[s] : 0u);
         out += line;
         // What it touched in the last step: structure (when it last moved, passed through or not) and other pieces.
@@ -1781,7 +1995,7 @@ std::string DebrisWorld::describeAwake(int n) const {
             if (sp.solid >= m->solid.size() || m->solid[sp.solid].body.IsInvalid()) continue;
             const Impl::Solid& sd = m->solid[sp.solid];
             bool pass = false;
-            for (int q = 0; q < m->ignore[s].n; ++q) pass |= m->ignore[s].solid[std::size_t(q)] == sp.solid;
+            pass |= m->ignore[s].has(sp.solid);
             const JPH::AABox sb = m->bounds(sd.body);
             std::snprintf(line, sizeof line, "\n      solid %u%s %d contacts holding %.2f, %.0f mm deep%s, z %.2f-%.2f, last moved %u advances ago by %.2f mm",
                           sp.solid, sd.kind == SolidKind::Ground ? " (ground)" : "", sp.contacts, double(sp.weight), double(sp.depth) * 1e3,
