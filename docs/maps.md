@@ -143,6 +143,7 @@ Measured on this PC (RTX 5080, 1920x1080, editor build, `tools/scripts/bench_cit
 
 ![Midtown from 600 m up over the Hudson side, the Empire State Building in the middle, tools/scripts/city_midtown_shots.txt](images/midtown-skyline.jpg)
 ![42nd Street looking east toward the Chrysler Building, at eye height on the roadway](images/midtown-42nd-street.jpg)
+![Bryant Park map: Sixth Avenue looking north along the park, tools/scripts/city_shots.txt](images/bryant-park-sixth-avenue.jpg)
 
 Midtown is all loaded at once; streaming it in pieces is still to do. At street level the GPU sets the pace, with the
 virtual shadow map's marking queue overflowing (it warns on screen): the buildings and props aren't Nanite.
