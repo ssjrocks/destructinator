@@ -234,7 +234,8 @@ TEST(midtown_footprints_get_sensible_grids_and_members) {
         CHECK(b.gridX.size() == 7 && b.gridY.size() == 3 && b.coreI1 == 0);
         CHECK(b.designUtilisation <= 1.0);
     }
-    // 432 Park Avenue (2015): 28.5 m square, 85 storeys, 426 m; a core of about 9 m square in the middle.
+    // 432 Park Avenue (2015): 28.5 m square, 85 storeys, 426 m. (Its own core is about 9 m square inside a perimeter tube;
+    // the archetype's is half the floor's width, with outriggers about every 17 storeys.)
     {
         const ArchetypeBuilding b = designArchetype(record(28.5, 28.5, 85, 426, 2015, "R4"));
         std::printf("    432 Park: %s\n", b.summary.c_str());
@@ -243,8 +244,8 @@ TEST(midtown_footprints_get_sensible_grids_and_members) {
         for (const int l : b.outriggerLevels) std::printf(" %d", l);
         std::printf("\n");
         CHECK(b.choice.archetype == Archetype::Supertall);
-        CHECK(b.gridX.size() == 4 && b.gridY.size() == 4 && b.coreI0 == 1 && b.coreI1 == 2 && b.coreJ0 == 1 && b.coreJ1 == 2);
-        CHECK(b.outriggerLevels.size() == 3);
+        CHECK(b.gridX.size() == 5 && b.gridY.size() == 5 && b.coreI0 == 1 && b.coreI1 == 3 && b.coreJ0 == 1 && b.coreJ1 == 3);
+        CHECK(b.outriggerLevels.size() == 5);
         CHECK(largest(b, Part::Column, true, true) >= 1.0 && largest(b, Part::Column, true, true) <= 3.0);
         CHECK(largest(b, Part::CoreWall, false, true) >= 0.5 && largest(b, Part::CoreWall, false, true) <= 2.0);
         CHECK(b.designUtilisation <= 1.0);

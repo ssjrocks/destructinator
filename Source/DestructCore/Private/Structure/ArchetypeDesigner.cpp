@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 
 namespace dc::structure {
@@ -293,16 +294,22 @@ Ladder steelBeamLadder(const Material& steel, double span) {
     return frontier(std::move(all));
 }
 
-// Square tied concrete columns, 1-4 % bars, by their buckling load over `length`.
-Ladder concreteColumnLadder(const Material& c, double length, double minWidth, double maxWidth) {
+// Heavy wide-flange (jumbo H) sections for an outrigger's chords, by their buckling load over `span`: the chords
+// carry the trusses' thrust as well as their floor.
+Ladder steelChordLadder(const Material& steel, double span) {
     std::vector<std::pair<Section, double>> all;
-    for (double b = minWidth; b <= maxWidth + 1e-9; b += 0.05)
-        for (const double rho : {0.01, 0.015, 0.02, 0.025, 0.03, 0.04}) {
-            const Section s = makeConcreteRect(c, b, b, rho, kConcreteCover);
-            all.emplace_back(s, rankine(s, c, length));
+    for (double h = 0.30; h <= 1.0 + 1e-9; h += 0.05)
+        for (const double k : {0.7, 1.0, 1.4, 2.0, 2.8}) {
+            const Section s = makeSteelI(steel, h, 0.9 * h, std::max(0.008, k * h / 30.0), std::max(0.012, k * h / 18.0));
+            all.emplace_back(s, rankine(s, steel, span));
         }
     return frontier(std::move(all));
 }
+
+// Concrete columns' bars, a share of the section: ACI 318-19 10.6.1.1 allows 1-8 %; 4 % is about the most that is
+// placed in an ordinary column, 6 % in the mega-columns of a supertall.
+constexpr double kColumnRho[] = {0.01, 0.015, 0.02, 0.025, 0.03, 0.035, 0.04, 0.05, 0.06};
+constexpr int kColumnRhoSteps = static_cast<int>(sizeof kColumnRho / sizeof kColumnRho[0]);
 
 // ---------------------------------------------------------------------------------------------------------------
 // The design in progress
@@ -315,6 +322,8 @@ struct Group {
     std::function<void(int)> apply;
     int bumps = 0;
     double lastWorst = 0;
+    int kind = 0;  // which members' ratios raise it: 0 all, 1 those failing in tension or bending (bars), 2 the others
+    int partner = -1;  // the group sized with it the other way; once that one is at its top, this takes its members too
 };
 
 struct Ctx {
@@ -330,7 +339,6 @@ struct Ctx {
     std::vector<Group> groups;
     std::vector<std::vector<NodalLoad>> wind;  // per direction, at factor 1
     std::map<std::pair<int, long>, Ladder> ladders;
-    bool uplift = false;  // design for wind against the dead load too (light roofs)
 
     std::uint32_t node(double x, double y, double z) {
         const std::array<long long, 3> k{std::llround(x * 1000), std::llround(y * 1000), std::llround(z * 1000)};
@@ -420,7 +428,11 @@ void describeWorst(Ctx& c, const std::vector<double>& ratio, const std::vector<F
     char buf[160];
     std::snprintf(buf, sizeof buf, "%s, storey %d, %s", partName(c.out.parts[w]), storey + 1, toString(mode[w]));
     c.out.governing = buf;
-    if (std::getenv("DC_ARCHETYPE_DEBUG")) {
+}
+
+// With DC_ARCHETYPE_DEBUG set, the eight members nearest failing, to stderr (for tuning the archetypes).
+void dumpWorst(const Ctx& c, const std::vector<double>& ratio, const std::vector<FailureMode>& mode) {
+    {
         std::vector<std::size_t> order(ratio.size());
         for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
         std::partial_sort(order.begin(), order.begin() + std::min<std::size_t>(8, order.size()), order.end(),
@@ -444,7 +456,7 @@ bool design(Ctx& c) {
     if (c.opt.wind)
         for (int d = 0; d < static_cast<int>(c.wind.size()); ++d) {
             combos.push_back({c.code.wD, c.code.wL, d, c.code.wW});
-            if (c.uplift) combos.push_back({c.code.uD, 0.0, d, c.code.uW});
+            combos.push_back({c.code.uD, 0.0, d, c.code.uW});  // overturning, uplift
         }
     std::vector<double> ratio;
     std::vector<FailureMode> mode;
@@ -459,22 +471,51 @@ bool design(Ctx& c) {
                 return false;
             }
             for (std::size_t i = 0; i < r.members.size(); ++i) {
-                const double x = r.members[i].active ? r.members[i].utilisation / phiOf(c, i, r.members[i].governing) : 0.0;
-                if (x > ratio[i]) ratio[i] = x, mode[i] = r.members[i].governing;
+                const MemberResult& mr = r.members[i];
+                const double x = mr.active ? mr.utilisation / phiOf(c, i, mr.governing) : 0.0;
+                if (x <= ratio[i]) continue;
+                ratio[i] = x, mode[i] = mr.governing;
             }
         }
         c.out.passes = pass;
         describeWorst(c, ratio, mode);
         if (pass > c.opt.designPasses) break;
+        if (std::getenv("DC_ARCHETYPE_DEBUG")) std::fprintf(stderr, "    pass %d: %.2f %s\n", pass, c.out.designUtilisation, c.out.governing.c_str());
+        if (std::getenv("DC_ARCHETYPE_DEBUG2") && pass == 1) {
+            // Which case: re-run them to find the one that gives the worst member its ratio, and print its forces.
+            std::size_t w = 0;
+            for (std::size_t i = 1; i < ratio.size(); ++i)
+                if (ratio[i] > ratio[w]) w = i;
+            for (const Combo& k : combos) {
+                setLoads(c, k.D, k.L, k.dir, k.W);
+                const SolveResult r = solveStatic(c.m);
+                const MemberResult& mr = r.members[w];
+                const Section& sec = c.m.sections[c.m.members[w].section];
+                std::fprintf(stderr, "      case D%.2f L%.2f W%.2f dir %d: util %.2f %s N+ %.2f N- %.2f MN, My %.2f Mz %.2f MNm, V %.2f %.2f MN; "
+                             "Nc %.1f Nt %.1f My %.2f Mz %.2f Mby %.2f Mbz %.2f Nby %.1f Nbz %.1f depth %.2f width %.2f\n",
+                             k.D, k.L, k.W, k.dir, mr.utilisation, toString(mr.governing), mr.maxTension / 1e6, mr.maxCompression / 1e6,
+                             mr.maxMy / 1e6, mr.maxMz / 1e6, mr.maxVy / 1e6, mr.maxVz / 1e6, sec.Nc / 1e6, sec.Nt / 1e6, sec.My / 1e6,
+                             sec.Mz / 1e6, sec.Mby / 1e6, sec.Mbz / 1e6, sec.Nby / 1e6, sec.Nbz / 1e6, sec.depth, sec.width);
+            }
+            const Member& mem = c.m.members[w];
+            std::fprintf(stderr, "      member %zu (%.1f %.1f %.1f)-(%.1f %.1f %.1f) up (%.0f %.0f %.0f)\n", w, c.m.nodes[mem.n0].pos.x(),
+                         c.m.nodes[mem.n0].pos.y(), c.m.nodes[mem.n0].pos.z(), c.m.nodes[mem.n1].pos.x(), c.m.nodes[mem.n1].pos.y(),
+                         c.m.nodes[mem.n1].pos.z(), mem.upHint.x(), mem.upHint.y(), mem.upHint.z());
+        }
         bool changed = false;
         for (Group& g : c.groups) {
+            const bool spent = g.partner >= 0 && c.groups[g.partner].step + 1 >= c.groups[g.partner].steps;
             double worst = 0;
-            for (const std::uint32_t i : g.members) worst = std::max(worst, ratio[i]);
+            for (const std::uint32_t i : g.members)
+                if (g.kind == 0 || spent || (g.kind == 1) == (mode[i] == FailureMode::Tension || mode[i] == FailureMode::Bending))
+                    worst = std::max(worst, ratio[i]);
             if (worst <= 1.0 || g.step + 1 >= g.steps) continue;
             // A member whose demand grows with its size is forced (by its neighbours' shortening), not loaded: more
             // of it doesn't help.
             if (g.bumps >= 3 && worst > 0.97 * g.lastWorst) continue;
-            const double target = g.metric(g.step) * worst * 1.04;
+            // As if strength went with the metric, at most half as much again in one pass: a member near its tension
+            // strength shows a ratio far beyond what it needs.
+            const double target = g.metric(g.step) * std::min(worst, 1.5) * 1.04;
             int k = g.step + 1;
             while (k + 1 < g.steps && g.metric(k) < target) ++k;
             g.step = k;
@@ -485,6 +526,7 @@ bool design(Ctx& c) {
         }
         if (!changed) break;
     }
+    if (std::getenv("DC_ARCHETYPE_DEBUG")) dumpWorst(c, ratio, mode);
     return true;
 }
 
@@ -655,11 +697,34 @@ bool placeCore(ArchetypeBuilding& out, double share) {
 // Each bay's slab as an X of pinned concrete struts in the floor's plane (TowerDesigner's diaphragm, for any bay):
 // together as stiff in shear as the slab cracked (a quarter of G t), as strong as an unreinforced strut in compression
 // (ACI 318-19 Table 23.4.3: 0.85 x 0.6 f'c), in tension as the bars across its cracks. Massless: the floor's weight is in
-// the beams' loads.
+// the beams' loads. The bars are designed floor by floor from `mesh` up: an outrigger's floors carry its chord forces.
 void addDiaphragms(Ctx& c, double t, double fc, double fy, double mesh) {
+    static constexpr double kMesh[] = {0.001, 0.0015, 0.0018, 0.0025, 0.0035, 0.005, 0.007, 0.01, 0.014, 0.02, 0.025, 0.03};
+    constexpr int kSteps = static_cast<int>(sizeof kMesh / sizeof kMesh[0]);
     const Material slab = makeConcrete(fc, fy);
     const std::uint32_t mat = c.m.addMaterial(slab);
-    std::map<std::pair<long, long>, std::uint32_t> secs;
+    int first = 0;
+    while (first + 1 < kSteps && kMesh[first] < mesh - 1e-12) ++first;
+    auto cache = std::make_shared<std::map<std::array<long, 3>, std::uint32_t>>();
+    Model* m = &c.m;
+    auto section = [cache, m, t, fc, fy, E = slab.E](double Ad, double L, int k) {
+        auto [it, fresh] = cache->try_emplace({std::lround(Ad * 1e4), std::lround(L * 10), k}, 0u);
+        if (fresh) {
+            Section st;
+            st.depth = st.width = t;
+            st.A = 0.25 * Ad;
+            st.Nc = 0.85 * 0.6 * fc * Ad;
+            st.Nt = kMesh[k] * Ad * fy;
+            st.Iy = st.Iz = 100.0 * st.Nc * L * L / (kPi * kPi * E);
+            st.J = 1e-9;
+            st.My = st.Mz = st.Nc * L;
+            st.Vy = st.Vz = st.Nc;
+            it->second = m->addSection(st);
+        }
+        return it->second;
+    };
+    struct Strut { std::uint32_t id; double Ad, L; };
+    std::map<long long, std::vector<Strut>> levels;
     const std::size_t panels = c.m.panels.size();
     for (std::size_t p = 0; p < panels; ++p) {
         const auto q = c.m.panels[p];
@@ -667,24 +732,23 @@ void addDiaphragms(Ctx& c, double t, double fc, double fy, double mesh) {
         const double sa = (b - a).norm(), sb = (d - a).norm(), L = std::hypot(sa, sb);
         // Two diagonals at angle th to side a are 2 E Ad cos^2 th sin th / sb stiff in shear; the slab is G t sa / sb.
         const double Ad = slab.G * t * L * L * L / (2.0 * slab.E * sa * sb);
-        auto [it, fresh] = secs.try_emplace({std::lround(Ad * 1e4), std::lround(L * 10)}, 0u);
-        if (fresh) {
-            Section st;
-            st.depth = st.width = t;
-            st.A = 0.25 * Ad;
-            st.Nc = 0.85 * 0.6 * fc * Ad;
-            st.Nt = mesh * Ad * fy;
-            st.Iy = st.Iz = 100.0 * st.Nc * L * L / (kPi * kPi * slab.E);
-            st.J = 1e-9;
-            st.My = st.Mz = st.Nc * L;
-            st.Vy = st.Vz = st.Nc;
-            it->second = c.m.addSection(st);
-        }
         for (int k = 0; k < 2; ++k) {
-            const std::uint32_t id = c.member(q[k], q[k + 2], it->second, mat, MemberRole::SlabStrip, Vec3::UnitZ(), Part::Slab);
+            const std::uint32_t id = c.member(q[k], q[k + 2], section(Ad, L, first), mat, MemberRole::SlabStrip, Vec3::UnitZ(), Part::Slab);
             c.m.members[id].pinned = 3;
             c.m.members[id].panel = static_cast<std::int32_t>(p);
+            levels[std::llround(a.z() * 1000)].push_back({id, Ad, L});
         }
+    }
+    for (auto& [level, struts] : levels) {
+        Group g;
+        for (const Strut& s : struts) g.members.push_back(s.id);
+        g.step = first;
+        g.steps = kSteps;
+        g.metric = [](int k) { return kMesh[k]; };
+        g.apply = [struts, section, m](int k) {
+            for (const Strut& s : struts) m->members[s.id].section = section(s.Ad, s.L, k);
+        };
+        c.groups.push_back(std::move(g));
     }
 }
 
@@ -790,12 +854,32 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
 
     // The core's walls from the top down: gravity at most half a tied column's design strength (ACI 318-19 22.4.2:
     // 0.65 x 0.80 x 0.85 f'c, bars left out), at least 250 mm, in 50 mm steps (TowerSpec::core's rule).
-    std::vector<double> wallT(F, 0.0);
-    double coreStress = 0;  // the ground storey's stress under the game's loads, Pa
+    // What each grid point carries of the floor: each bay shared equally among its corners that stand on something (a
+    // column or the core); on long-span floors the points round the core have no column, and their share goes to the
+    // others.
+    auto hasColumn = [&](int i, int j) {
+        return point(i, j) && !onCore(i, j) && !(fs.perimeterColumns && !boundary(i, j) && ring(i, j) <= 1);
+    };
+    auto supports = [&](int i, int j) { return point(i, j) && (onCore(i, j) || hasColumn(i, j)); };
+    auto tributary = [&](int i, int j) {
+        double a = 0;
+        for (int dj = -1; dj <= 0; ++dj)
+            for (int di = -1; di <= 0; ++di) {
+                const int bi = i + di, bj = j + dj;
+                if (!out.bay(bi, bj)) continue;
+                const int n = int(supports(bi, bj)) + int(supports(bi + 1, bj)) + int(supports(bi, bj + 1)) + int(supports(bi + 1, bj + 1));
+                if (n > 0) a += (X[bi + 1] - X[bi]) * (Y[bj + 1] - Y[bj]) / n;
+            }
+        return a;
+    };
+    std::vector<double> wallT(F, 0.0), coreStress(F, 0.0);  // the core's stress storey by storey under the game's loads, Pa
     if (core) {
         const double x0 = X[ci0], x1 = X[ci1], y0 = Y[cj0], y1 = Y[cj1];
         const double perimeter = 2.0 * ((x1 - x0) + (y1 - y0));
-        const double area = (x1 - x0 + (X[1] - X[0])) * (y1 - y0 + (Y[1] - Y[0]));  // the core and half a bay round it
+        double area = 0;
+        for (int j = cj0; j <= cj1; ++j)
+            for (int i = ci0; i <= ci1; ++i)
+                if (onCore(i, j)) area += tributary(i, j);
         const double strength = 0.65 * 0.80 * 0.85 * fs.wallConcrete.fc;
         double above = 0, service = 0;
         for (int st = F - 1; st >= 0; --st) {
@@ -805,27 +889,42 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
             wallT[st] = t;
             above = Pu + 1.2 * t * wall;
             service += area * (estDead(st + 1) + c.opt.liveFraction * liveAt(st + 1)) + t * wall;
+            coreStress[st] = service / (perimeter * t);
         }
-        coreStress = service / (perimeter * wallT[0]);
     }
 
     // Columns, sized from the floors they carry; on long-span floors (no columns round the core) the perimeter's carry
     // twice their quarter bays.
-    Ladder& colLadder = c.ladder(concreteColumns ? 2 : 1, storey, [&] {
-        return concreteColumns ? concreteColumnLadder(colMaterial, storey, fs.concreteFloors ? 0.40 : 0.35, fs.maxColumn)
-                               : steelBoxLadder(colMaterial, storey, fs.maxColumn);
-    });
+    Ladder& colLadder = c.ladder(1, storey, [&] { return steelBoxLadder(colMaterial, storey, fs.maxColumn); });
     const double phiCol = concreteColumns ? c.code.concAxial : c.code.steel;
+    // Concrete columns are square, sized two ways: their width for compression, buckling and shear, their bars (1-4 %,
+    // 6 % in mega-columns) for tension and bending. Ties: makeConcreteRect's, or for mega-columns ACI's most (Vs =
+    // 0.66 sqrt(f'c) b d, 22.5.1.2) with the outriggers' thrust in mind.
+    struct ColumnSizes {
+        Material mat;
+        double ties;
+        std::vector<double> widths;
+        std::map<std::pair<int, int>, std::uint32_t> secs;
+    };
+    auto sizes = std::make_shared<ColumnSizes>(ColumnSizes{colMaterial, fs.balancedColumns ? 0.66 / 0.17 : 1.0, {}, {}});
+    for (double w = fs.concreteFloors ? 0.40 : 0.35; w <= fs.maxColumn + 1e-9; w += 0.05) sizes->widths.push_back(w);
+    const int widthSteps = static_cast<int>(sizes->widths.size()), barSteps = fs.balancedColumns ? kColumnRhoSteps : kColumnRhoSteps - 2;
+    Model* mp = &m;
+    auto columnSection = [sizes, mp](int wi, int ri) {
+        auto [it, fresh] = sizes->secs.try_emplace({wi, ri}, 0u);
+        if (fresh) {
+            const double w = sizes->widths[wi];
+            Section s = makeConcreteRect(sizes->mat, w, w, kColumnRho[ri], kConcreteCover);
+            s.Vy = (1.0 + sizes->ties) * s.Vcy, s.Vz = (1.0 + sizes->ties) * s.Vcz;
+            it->second = mp->addSection(s);
+        }
+        return it->second;
+    };
     for (int j = 0; j <= ny; ++j)
         for (int i = 0; i <= nx; ++i) {
-            if (!point(i, j) || onCore(i, j)) continue;
+            if (!hasColumn(i, j)) continue;
             const bool edge = boundary(i, j);
-            if (fs.perimeterColumns && !edge && ring(i, j) <= 1) continue;
-            double trib = 0;
-            for (int dj = -1; dj <= 0; ++dj)
-                for (int di = -1; di <= 0; ++di)
-                    if (out.bay(i + di, j + dj)) trib += 0.25 * (X[i + di + 1] - X[i + di]) * (Y[j + dj + 1] - Y[j + dj]);
-            if (fs.perimeterColumns) trib *= 2.0;
+            const double trib = tributary(i, j);
             for (int st = 0; st < F; ++st) {
                 double Pu = 0, Ps = 0;
                 for (int l = st + 1; l <= F; ++l) {
@@ -834,15 +933,37 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
                     Pu += c.code.gD * (estDead(l) * trib + facade) + c.code.gL * liveAt(l) * trib;
                     Ps += estDead(l) * trib + facade + c.opt.liveFraction * liveAt(l) * trib;
                 }
-                double need = Pu / (0.85 * phiCol);  // a margin for the moments it takes
-                if (fs.balancedColumns && coreStress > 0) {
-                    const double A = Ps / coreStress;
-                    int k = 0;
-                    while (k + 1 < static_cast<int>(colLadder.sections.size()) && colLadder.sections[k].A < A) ++k;
-                    need = std::max(need, colLadder.metric[k]);
-                }
+                const double need = Pu / (0.85 * phiCol);  // a margin for the moments it takes
                 const std::uint32_t a = c.node(X[i], Y[j], z[st]), b = c.node(X[i], Y[j], z[st + 1]);
-                c.laddered(colLadder, need, a, b, colMat, MemberRole::Column, Vec3::UnitX(), Part::Column);
+                if (!concreteColumns) {
+                    c.laddered(colLadder, need, a, b, colMat, MemberRole::Column, Vec3::UnitX(), Part::Column);
+                    continue;
+                }
+                // Balanced columns are at the core's stress, so the outriggers see little of their shortening.
+                const double area = fs.balancedColumns && coreStress[st] > 0 ? Ps / coreStress[st] : 0.0;
+                int wi = 0;
+                while (wi + 1 < widthSteps) {
+                    const double w = sizes->widths[wi];
+                    if (w * w >= area && rankine(makeConcreteRect(colMaterial, w, w, kColumnRho[0], kConcreteCover), colMaterial,
+                                                 z[st + 1] - z[st]) >= need)
+                        break;
+                    ++wi;
+                }
+                auto at = std::make_shared<std::array<int, 2>>(std::array<int, 2>{wi, 0});
+                const std::uint32_t id = c.member(a, b, columnSection(wi, 0), colMat, MemberRole::Column, Vec3::UnitX(), Part::Column);
+                Group size, bars;
+                size.members = bars.members = {id};
+                size.kind = 2, bars.kind = 1;
+                size.step = wi, size.steps = widthSteps;
+                size.metric = [sizes](int k) { return sizes->widths[k] * sizes->widths[k]; };
+                size.apply = [at, id, mp, columnSection](int k) { (*at)[0] = k, mp->members[id].section = columnSection(k, (*at)[1]); };
+                bars.steps = barSteps;
+                bars.metric = [](int k) { return kColumnRho[k]; };
+                bars.apply = [at, id, mp, columnSection](int k) { (*at)[1] = k, mp->members[id].section = columnSection((*at)[0], k); };
+                size.partner = static_cast<int>(c.groups.size()) + 1;
+                bars.partner = static_cast<int>(c.groups.size());
+                c.groups.push_back(std::move(size));
+                c.groups.push_back(std::move(bars));
             }
         }
 
@@ -860,10 +981,25 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
         const std::uint32_t a = c.node(X[i0], Y[j0], z[l]), b = c.node(X[i1], Y[j1], z[l]);
         const double span = std::hypot(X[i1] - X[i0], Y[j1] - Y[j0]);
         if (!fs.concreteFloors) {
-            Ladder& L = c.ladder(3, span, [&] { return steelBeamLadder(fs.steel, span); });
-            const double wu = c.code.gD * deadLine + c.code.gL * liveLine;
-            const std::uint32_t id = c.laddered(L, wu * span * span / 10.0 / c.code.steel, a, b, floorMat, MemberRole::Beam, Vec3::UnitZ(),
-                                                Part::Beam, deadLine, liveLine);
+            // The floors above and below an outrigger storey are its trusses' chords along their lines and the belt's,
+            // and so, less, are the next floors out: the stiff columns pass them part of the diagonals' thrust.
+            const bool alongX = j0 == j1;
+            const bool outriggerFloor = core && std::any_of(fs.outriggers.begin(), fs.outriggers.end(),
+                                                            [l](int lo) { return l >= lo - 2 && l <= lo + 1; });
+            const bool chord = outriggerFloor &&
+                               (alongX ? ((j0 == cj0 || j0 == cj1) && (i1 <= ci0 || i0 >= ci1)) || out.bay(i0, j0 - 1) != out.bay(i0, j0)
+                                       : ((i0 == ci0 || i0 == ci1) && (j1 <= cj0 || j0 >= cj1)) || out.bay(i0 - 1, j0) != out.bay(i0, j0));
+            Ladder& L = chord ? c.ladder(9, span, [&] { return steelChordLadder(fs.steel, span); })
+                              : c.ladder(3, span, [&] { return steelBeamLadder(fs.steel, span); });
+            const double wu = c.code.gD * deadLine + c.code.gL * liveLine, Mu = wu * span * span / 10.0 / c.code.steel;
+            double need = Mu;
+            if (chord)
+                for (std::size_t k = 0; k < L.sections.size(); ++k)
+                    if (L.sections[k].Mz >= Mu) {
+                        need = L.metric[k];
+                        break;
+                    }
+            const std::uint32_t id = c.laddered(L, need, a, b, floorMat, MemberRole::Beam, Vec3::UnitZ(), Part::Beam, deadLine, liveLine);
             // Beams frame into a core on shear plates (pinned): otherwise they couple the core's turning to the columns, and
             // take its share of the wind.
             m.members[id].pinned = (onCore(i0, j0) ? 1 : 0) | (onCore(i1, j1) ? 2 : 0);
@@ -923,14 +1059,31 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
     // faces), tied at every floor by a band through them. So every node along a band has a strip's mass and no band is
     // shorter than the strips are wide (the dynamic solver's step, decisions 2026-12-22).
     std::vector<std::vector<std::uint32_t>> strips(F), bands(F + 1);
-    struct Station { double x, y, width; Vec3 up; };
+    struct Station { double x, y, wx, wy; Vec3 up; };  // wx, wy: the wall it stands for along faces in x and in y
     std::vector<Station> stations;
-    constexpr double kWallRho = 0.005, kBand = 1.0, kWallCover = 0.04;
-    std::map<std::array<long, 4>, std::uint32_t> wallSecs;
-    auto wallSection = [&](double t, double len, double mass, double drawn) {
-        auto [it, fresh] = wallSecs.try_emplace({std::lround(t * 1000), std::lround(len * 1000), std::lround(mass), std::lround(drawn * 1000)}, 0u);
+    static constexpr double kWallRho[] = {0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.025, 0.03, 0.035, 0.04};
+    constexpr int kWallSteps = static_cast<int>(sizeof kWallRho / sizeof kWallRho[0]);
+    constexpr double kBand = 1.0, kWallCover = 0.04;
+    std::vector<int> wallBars(F, 0);  // per storey, a step of kWallRho
+    std::map<std::array<long, 6>, std::uint32_t> wallSecs;
+    // A piece of wall `len` along local y; at a corner, with `side` more of the other face along local z (an L: each
+    // face's piece takes the bending and shear in its own plane, and both carry the load).
+    auto wallSection = [&](double t, double len, double side, double rho, double mass, double drawn) {
+        const std::array<long, 6> key{std::lround(t * 1000), std::lround(len * 1000), std::lround(side * 1000), std::lround(rho * 1e5),
+                                      std::lround(mass), std::lround(drawn * 1000)};
+        auto [it, fresh] = wallSecs.try_emplace(key, 0u);
         if (fresh) {
-            Section s = makeConcreteWall(fs.wallConcrete, t, len, kWallRho, kWallCover);
+            Section s = makeConcreteWall(fs.wallConcrete, t, len, rho, kWallCover);
+            if (side > 0) {
+                const Section o = makeConcreteWall(fs.wallConcrete, t, side, rho, kWallCover);
+                s.A += o.A, s.Nc += o.Nc, s.Nt += o.Nt, s.J += o.J;
+                s.Iz += o.Iy, s.Iy += o.Iz;
+                s.Mz += o.My, s.My += o.Mz;
+                s.Nbz += o.Nby, s.Mbz += o.Mby, s.Nby += o.Nbz, s.Mby += o.Mbz;
+                s.Vy += o.Vz, s.Vcy += o.Vcz, s.Vz += o.Vy, s.Vcz += o.Vcy;
+                s.Asy += o.Asy, s.Asz += o.Asz;
+                s.depth = len + side;
+            }
             if (drawn > 0) {
                 // A band can't hinge along an upright line of the solid wall it stands for: it bends up to its shear
                 // strength over a strip's spacing (BlockDesigner's fold).
@@ -949,14 +1102,20 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
     auto applyBand = [&](int l) {
         const double tb = wallT[l - 1], tu = l < F ? wallT[l] : tb;
         const double full = 0.5 * (z[l] - z[l - 1]) + (l < F ? 0.5 * (z[l + 1] - z[l]) : 0.0);
-        const std::uint32_t sec = wallSection(std::min(tb, tu), full, wallDensity * 0.5 * (tb + tu) * kBand, kBand);
+        const double rho = kWallRho[std::max(wallBars[l - 1], l < F ? wallBars[l] : 0)];
+        const std::uint32_t sec = wallSection(std::min(tb, tu), full, 0.0, rho, wallDensity * 0.5 * (tb + tu) * kBand, kBand);
         for (const std::uint32_t id : bands[l]) m.members[id].section = sec;
     };
     auto applyStorey = [&](int st) {
         const double t = wallT[st], H = z[st + 1] - z[st];
         const double clear = std::max(0.0, H - (st == 0 ? 0.5 : 1.0) * kBand) / H;
-        for (std::size_t k = 0; k < stations.size(); ++k)
-            m.members[strips[st][k]].section = wallSection(t, stations[k].width, wallDensity * t * stations[k].width * clear, 0.0);
+        for (std::size_t k = 0; k < stations.size(); ++k) {
+            const Station& q = stations[k];
+            const bool x = q.up.x() != 0;
+            const double len = x ? q.wx : q.wy, side = x ? q.wy : q.wx;
+            m.members[strips[st][k]].section =
+                wallSection(t, len, side, kWallRho[wallBars[st]], wallDensity * t * (len + side) * clear, 0.0);
+        }
         applyBand(st + 1);
         if (st > 0) applyBand(st);
     };
@@ -980,8 +1139,11 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
                 const double x = f.alongX ? at[a] : fixed, y = f.alongX ? fixed : at[a];
                 auto it = std::find_if(stations.begin(), stations.end(),
                                        [&](const Station& s) { return std::abs(s.x - x) + std::abs(s.y - y) < 1e-6; });
-                if (it != stations.end()) it->width += w;
-                else stations.push_back({x, y, w, f.alongX ? Vec3::UnitX() : Vec3::UnitY()});
+                if (it == stations.end()) {
+                    stations.push_back({x, y, 0.0, 0.0, f.alongX ? Vec3::UnitX() : Vec3::UnitY()});
+                    it = stations.end() - 1;
+                }
+                (f.alongX ? it->wx : it->wy) += w;
             }
         }
         for (int st = 0; st < F; ++st)
@@ -1026,12 +1188,25 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
             }
             const std::vector<double> base(wallT.begin() + t0, wallT.begin() + t1);
             g.steps = 20;
+            g.kind = 2;
             g.metric = [base](int s) { return base.front() + 0.05 * s; };
             g.apply = [&, t0, t1, base](int s) {
                 for (int st = t0; st < t1; ++st) wallT[st] = base[st - t0] + 0.05 * s;
                 for (int st = t0; st < t1; ++st) applyStorey(st);
             };
+            Group bars;  // and their bars, for bending and the wall pulled apart (the overturning's tension side)
+            bars.members = g.members;
+            bars.steps = kWallSteps;
+            bars.kind = 1;
+            bars.metric = [](int s) { return kWallRho[s]; };
+            bars.apply = [&, t0, t1](int s) {
+                for (int st = t0; st < t1; ++st) wallBars[st] = s;
+                for (int st = t0; st < t1; ++st) applyStorey(st);
+            };
+            g.partner = static_cast<int>(c.groups.size()) + 1;
+            bars.partner = static_cast<int>(c.groups.size());
             c.groups.push_back(std::move(g));
+            c.groups.push_back(std::move(bars));
         }
 
         // Outrigger and belt trusses: X braces of steel in the storey below each outrigger level, in the core's wall lines
@@ -1046,10 +1221,19 @@ void buildFrame(Ctx& c, const FrameSpec& fs) {
                     return;
                 const double dz = z[lo] - z[lo - 1], len = std::sqrt((xb - xa) * (xb - xa) + (yb - ya) * (yb - ya) + dz * dz);
                 Ladder& L = c.ladder(4, len, [&] { return steelBoxLadder(fs.steel, len, 1.0); });
+                // Sized first for stiffness, as outriggers are: their force follows it, so a design by strength alone
+                // would leave them small and the core with the whole overturning. About as stiff as the perimeter
+                // columns they engage (an area of 2 cm^2 per storey of the tower), then checked for strength.
+                double need = 0;
+                for (std::size_t k = 0; k < L.sections.size(); ++k)
+                    if (L.sections[k].A >= 2e-3 * F) {
+                        need = L.metric[k];
+                        break;
+                    }
                 for (int k = 0; k < 2; ++k) {
                     const std::uint32_t a = k ? c.node(xb, yb, z[lo - 1]) : c.node(xa, ya, z[lo - 1]);
                     const std::uint32_t b = k ? c.node(xa, ya, z[lo]) : c.node(xb, yb, z[lo]);
-                    m.members[c.laddered(L, 2e6, a, b, steelMat, MemberRole::Brace, Vec3::UnitZ(), Part::Brace)].pinned = 3;
+                    m.members[c.laddered(L, need, a, b, steelMat, MemberRole::Brace, Vec3::UnitZ(), Part::Brace)].pinned = 3;
                 }
             };
             for (const int j : {cj0, cj1}) {
@@ -1382,7 +1566,6 @@ void buildPortal(Ctx& c, const Fit& fit) {
     // factor 0.85.
     const double q = velocityPressure(c.opt.windSpeed, eaves + rise), G = 0.85;
     c.wind.assign(4, {});
-    c.uplift = true;
     for (int d = 0; d < 4; ++d) {
         std::vector<NodalLoad>& w = c.wind[d];
         if (d >= 2) {  // across the frames
@@ -1451,7 +1634,7 @@ ArchetypeBuilding designArchetype(const map::BuildingRecord& record, const Arche
             const bool office = ch.use == BuildingUse::Office || ch.archetype == Archetype::SteelCoreOffice;
             // Office floors 2.4 kPa (50 psf), homes and hotels 1.92 kPa (40 psf): ASCE 7 Table 4.3-1.
             fs.liveFloor = office ? 2.4e3 : 1.92e3;
-            double target = 9.0;
+            double target = 9.0, targetX = 0, targetY = 0;
             switch (ch.archetype) {
                 case Archetype::RivetedSteel:
                     // ASTM A9 / A7 steel (33 ksi); cinder-concrete arches or slabs between the beams, terracotta
@@ -1486,8 +1669,15 @@ ArchetypeBuilding designArchetype(const map::BuildingRecord& record, const Arche
                     fs.concrete = makeConcrete(70e6, 420e6);
                     fs.wallConcrete = makeConcrete(70e6, 420e6);
                     fs.maxColumn = 3.0;
-                    if (F >= 80) fs.outriggers = {F / 3, 2 * F / 3, F};
-                    else if (F >= 30) fs.outriggers = {F / 2, F};
+                    // Four bays across where they stay 6-9 m: a core of two by two, half the floor's width and a quarter of
+                    // its area, as supertalls' cores are; the floors span 6-9 m from it to the perimeter.
+                    targetX = std::clamp(fit.Lx / 4.0, 6.0, 9.0), targetY = std::clamp(fit.Ly / 4.0, 6.0, 9.0);
+                    // Outriggers about every 17 storeys, spread evenly up the height (the core's moment is cut most by
+                    // outriggers at k / (n + 1) of it, not at the roof).
+                    {
+                        const int n = std::max(1, static_cast<int>(std::lround(F / 17.0)));
+                        for (int k = 1; k <= n; ++k) fs.outriggers.push_back(static_cast<int>(std::lround(double(F) * k / (n + 1))));
+                    }
                     setLevels(out, F, ch.height, 1.25, 3.4, 5.0);
                     break;
                 default:
@@ -1508,8 +1698,8 @@ ArchetypeBuilding designArchetype(const map::BuildingRecord& record, const Arche
                     setLevels(out, F, ch.height, 1.0, 2.7, 4.5);
                     break;
             }
-            out.gridX = gridLines(fit.Lx, target);
-            out.gridY = gridLines(fit.Ly, target);
+            out.gridX = gridLines(fit.Lx, targetX > 0 ? targetX : target);
+            out.gridY = gridLines(fit.Ly, targetY > 0 ? targetY : target);
             markBays(fit, out);
             buildFrame(c, fs);
             break;
