@@ -128,6 +128,9 @@ public:
     // 3 left), pier or strip j.
     int32 Column(int32 I, int32 J, int32 Storey) const;
     FVector MemberCentre(int32 Member) const;  // world, cm
+    // A member's ends (world, cm) and its section's local y axis (world, unit; MemberDepth is along it): for the heat a
+    // fire sends it (fuel and fire streams). False if there is no such member.
+    bool MemberEnds(int32 Member, FVector& A, FVector& B, FVector& LocalY) const;
     // Inspect text: what the member is and what it's carrying.
     FString DescribeMember(int32 Member) const;
     void SetShowUtilisation(bool bShow);

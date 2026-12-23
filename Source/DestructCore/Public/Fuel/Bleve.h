@@ -63,7 +63,8 @@ public:
     void step(double dt, const HeatExposure& wettedSide, const HeatExposure& vapourSide);
     // A hole in the wall (m^2) at a height up its side (0 the bottom, 1 the top): liquid leaves under its pressure where
     // the hole is below the level (Bernoulli, Cd 0.61), vapour at the choked rate above it.
-    void addHole(double area, double heightShare);
+    int addHole(double area, double heightShare);   // returns the hole's index
+    void setHoleArea(int hole, double area);        // a hole being cut grows
     // A tool or charge that tears it open: it fails at once.
     void rupture() { ruptured_ = true; }
     // What has left through holes and the relief valve since the last call: liquid (kg, at the tank's temperature) and

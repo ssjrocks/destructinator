@@ -66,6 +66,7 @@ protected:
 private:
     void RunCommands();
     bool RunOne(const TArray<FString>& Args);
+    bool RunFuel(const TArray<FString>& Args, class ADestructCharacter* Player);  // fuel* commands (docs/fuel.md)
     TArray<ADestructBuilding*> Buildings() const;
     void FinishBench();
     void CloseReportDialog();

@@ -1,0 +1,45 @@
+# An LPG bullet (11 m long, 2.5 m across, half full of propane) over a gasoline fire fed at 33 L/s, as from a
+# crashed road tanker: its relief valve opens, the wall over the liquid heats, and it BLEVEs (docs/fuel.md). Away
+# from the buildings, 44 m from the 10-storey tower's corner.
+waitshaders 600
+wait 2
+fuelwind 2 0
+lpgtank propane -60 30 11 2.5 0.5 0
+fuelpour gasoline -60 30 1
+fuelignite -60 30 0.2
+fuelinfo
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelinfo
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelinfo
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelinfo
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelpour gasoline -60 30 1
+fuelstep 30
+fuelinfo
+wait 3
+quit

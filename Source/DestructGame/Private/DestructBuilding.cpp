@@ -214,6 +214,19 @@ FVector ADestructBuilding::MemberCentre(int32 Member) const {
     return GetActorTransform().TransformPosition(ToUE(0.5 * (A + B) - C));
 }
 
+bool ADestructBuilding::MemberEnds(int32 Member, FVector& A, FVector& B, FVector& LocalY) const {
+    if (!Frame || Member < 0 || Member >= static_cast<int32>(Frame->memberCount())) return false;
+    Eigen::Vector3d EA, EB;
+    Eigen::Matrix3d Axes;
+    Frame->memberFrame(static_cast<uint32>(Member), EA, EB, Axes);
+    const Eigen::Vector3d C(Centre.X, Centre.Y, Centre.Z);
+    const FTransform& T = GetActorTransform();
+    A = T.TransformPosition(ToUE(EA - C));
+    B = T.TransformPosition(ToUE(EB - C));
+    LocalY = T.TransformVectorNoScale(dc::ue::DirToUE(Axes.col(1))).GetSafeNormal();
+    return true;
+}
+
 FVector ADestructBuilding::NodeVelocity(uint32 Node) const {
     return dc::ue::DirToUE(Frame->velocity(Node)) * 100.0;
 }
