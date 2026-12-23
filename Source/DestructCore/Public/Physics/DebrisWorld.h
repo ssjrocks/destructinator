@@ -121,6 +121,13 @@ public:
     std::uint32_t addCapsuleSolid(const Eigen::Vector3d& centre, double halfHeight, double radius);
     // A ball (a wrecking ball), pushing what it meets like the player's capsule.
     std::uint32_t addSphereSolid(const Eigen::Vector3d& centre, double radius);
+    // Ground of any shape (a city's streets), or a building nothing is simulated in: triangles that never move, in the
+    // world's axes, metres; three indices each. A triangle is solid from the side (b - a) x (c - a) points to: in
+    // Unreal's axes, clockwise seen from there. It has no thickness: what starts beneath it stays beneath it. Neighbours
+    // must share their edges' vertices, or debris catches on the seam. moveSolid and teleportSolid leave it where it is.
+    // Returns UINT32_MAX for a mesh that is no use (an index out of range, a vertex not finite, no triangle with area).
+    std::uint32_t addMeshSolid(const std::vector<Eigen::Vector3f>& vertices, const std::vector<std::uint32_t>& indices,
+                               SolidKind kind = SolidKind::Ground);
     // Moves it there over the next advance(), so what it hits is pushed with its speed (a teleport when
     // nothing is stepped before the next move).
     void moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot);

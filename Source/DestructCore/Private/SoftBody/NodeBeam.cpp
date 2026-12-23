@@ -55,7 +55,7 @@ void Obstacles::advance(double dt) {
     place();
 }
 
-bool Obstacles::ray(const Vec3& p, const Vec3& dir, double maxT, double& t, Vec3& normal, int& box) const {
+bool Obstacles::ray(const Vec3& p, const Vec3& dir, double maxT, double& t, Vec3& normal, int& body) const {
     bool hit = false;
     t = maxT;
     for (std::size_t i = 0; i < boxes.size(); ++i) {
@@ -87,7 +87,17 @@ bool Obstacles::ray(const Vec3& p, const Vec3& dir, double maxT, double& t, Vec3
         Vec3 n = Vec3::Zero();
         n[axis] = sign;
         normal = b.worldRot * n;
-        box = int(i);
+        body = b.body;
+        hit = true;
+    }
+    for (const ObstacleFace& f : faces) {
+        const double into = -dir.dot(f.n);
+        if (into < 1e-9) continue;  // from behind, or along it
+        const double tf = (p - f.a).dot(f.n) / into;
+        if (tf < 0 || tf >= t || !f.covers(p + tf * dir)) continue;
+        t = tf;
+        normal = f.n;
+        body = f.body;
         hit = true;
     }
     return hit;
@@ -228,7 +238,7 @@ void NodeBeam::integrate(double dt, Obstacles* o) {
     const std::size_t n = x_.size();
     for (std::size_t i = 0; i < n; ++i) v_[i] += dt * kick(i, f_[i]);
     contacts_ = 0;
-    if (o && !o->boxes.empty()) contacts(dt, *o);
+    if (o && !(o->boxes.empty() && o->faces.empty())) contacts(dt, *o);
     for (std::size_t i = 0; i < n; ++i) x_[i] += dt * v_[i];
 }
 
@@ -275,31 +285,31 @@ void NodeBeam::contacts(double dt, Obstacles& o) {
         if (((b.centre + e).array() >= lo.array()).all() && ((b.centre - e).array() <= hi.array()).all())
             near_.push_back(int(k));
     }
-    if (near_.empty()) return;
+    nearFace_.clear();
+    for (std::size_t k = 0; k < o.faces.size(); ++k) {
+        const ObstacleFace& f = o.faces[k];
+        if ((f.a.cwiseMax(f.b).cwiseMax(f.c).array() >= lo.array()).all() && (f.a.cwiseMin(f.b).cwiseMin(f.c).array() <= hi.array()).all())
+            nearFace_.push_back(int(k));
+    }
+    if (near_.empty() && nearFace_.empty()) return;
 
     // One sphere against them, given how to read its velocity and how an impulse on it moves the nodes.
     auto touch = [&](const Vec3& p, double r, double invM, const auto& velocity, const auto& apply) {
-        for (const int k : near_) {
-            const ObstacleBox& b = o.boxes[std::size_t(k)];
-            const Vec3 rel = p - b.centre;
-            const double reach = b.reach + r + 0.05;
-            if (rel.squaredNorm() > reach * reach) continue;
-            Vec3 nrm, surf;
-            const double gap = boxDistance(b, p, nrm, surf) - r;
-            ObstacleBody& ob = o.bodies[std::size_t(b.body)];
-            const Vec3 at = surf;
+        // Its surface `gap` from a body's (negative: inside), at `at` with the normal there.
+        const auto meet = [&](int body, double gap, const Vec3& nrm, const Vec3& at) {
+            ObstacleBody& ob = o.bodies[std::size_t(body)];
             const Vec3 vr = velocity() - (ob.v + ob.w.cross(at - ob.com));
             const double vn = vr.dot(nrm);
             // Speculative: a gap this step would close is allowed to close, no more. A penetration goes out at a
             // capped speed.
             double want;
             if (gap > 0) {
-                if (gap + vn * dt > 0) continue;  // not reached within this step
+                if (gap + vn * dt > 0) return;  // not reached within this step
                 want = -gap / dt;
             } else {
                 want = std::min(pushShare * -gap / dt, pushSpeed);
             }
-            if (vn >= want) continue;
+            if (vn >= want) return;
             const Vec3 rb = at - ob.com;
             const Vec3 rn = rb.cross(nrm);
             const double inv = invM + ob.invMass + (ob.invMass > 0 ? rn.dot(ob.invInertia * rn) : 0.0);
@@ -315,9 +325,29 @@ void NodeBeam::contacts(double dt, Obstacles& o) {
                 J -= std::min(st / invt, ob.friction * jn) * tdir;
             }
             apply(J);
-            o.push(b.body, -J, at);
+            o.push(body, -J, at);
             ++contacts_;
+        };
+        for (const int k : near_) {
+            const ObstacleBox& b = o.boxes[std::size_t(k)];
+            const double reach = b.reach + r + 0.05;
+            if ((p - b.centre).squaredNorm() > reach * reach) continue;
+            Vec3 nrm, surf;
+            const double gap = boxDistance(b, p, nrm, surf) - r;
+            meet(b.body, gap, nrm, surf);
         }
+        // A triangle holds what is in front of it, over it. A centre that got behind some (at most half a metre: beyond
+        // that it is on the far side of a wall) goes back out through the nearest of them only.
+        const ObstacleFace* out = nullptr;
+        double behind = -0.5;
+        for (const int k : nearFace_) {
+            const ObstacleFace& f = o.faces[std::size_t(k)];
+            const double h = (p - f.a).dot(f.n);
+            if (h <= behind || h > r + 0.5 || !f.covers(p)) continue;
+            if (h >= 0) meet(f.body, h - r, f.n, p - h * f.n);
+            else behind = h, out = &f;
+        }
+        if (out) meet(out->body, behind - r, out->n, p - behind * out->n);
     };
     for (std::size_t i = 0; i < n; ++i) {
         if (!collides_[i]) continue;

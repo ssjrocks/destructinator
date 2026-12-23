@@ -101,6 +101,11 @@ bound for the crush left at the pole is an estimate; it hasn't been checked agai
 
 ## In the game
 
+- **City streets.** Ground made of triangles (`DebrisWorld::addMeshSolid`) carries vehicles as a box does: each step
+  the vehicle collects the triangles near it as one-sided faces (`ObstacleFace`), its wheels cast at them and its body
+  presses on them. Checked in the core: flat out for 5 s with some steering a sedan ends in the same place on a mesh of
+  2.5 m cells as on a box, to the centimetre, and a wall made of two triangles stops it (front crushed 1.2 m). A body
+  node smaller than a ridge's angle can sink 4 cm into it: the wedge above a convex edge belongs to neither triangle.
 - **Getting in.** G gets into the nearest car within 5 m (else the nearest crane within 8 m), and G again gets out
   on its left side with the hand brake on.
 - **Driving.** At the wheel, W/S give throttle and brake (held, S reverses once stopped), A/D steer and Space is
