@@ -416,6 +416,9 @@ ai=$(grep -oE 'DcScript: archetype [^:]+: [0-9]+ members, [0-9]+ gone, dropped -
      sed -E 's/.*: ([0-9]+) members, ([0-9]+) gone, dropped (-?[0-9.]+) m at most, ([a-z ]+),/\1 \2 \3 \4/')
 check2 "three buildings are designed from map records" "$([ "$designed" -eq 3 ] && echo 1 || echo 0)" "$designed designed"
 check2 "each stands as designed, at rest"       "$(echo "$ai" | awk 'NF {n++; if ($2 != 0 || $3 > 0.1 || $4 != "at" ) f = 1} END {print (n == 3 && !f)}')" "$(echo "$ai" | tr '\n' ';')"
+# Each stands on its record's rectangle: its base centre within 0.5 m of one of the three rectangles' centres (map m).
+bc=$(grep -oE 'DcScript: archetype [^:]+: .*base centre at map \(-?[0-9.]+, -?[0-9.]+\) m' "$log" | sed -E 's/.*\((-?[0-9.]+), (-?[0-9.]+)\) m$/\1 \2/')
+check2 "each stands where its record is"        "$(echo "$bc" | awk 'BEGIN {split("-190.01 -103.59 -183.75 -50.25 -140.86 -56.19", e)} NF {n++; ok = 0; for (k = 1; k <= 3; ++k) {dx = $1 - e[2 * k - 1]; dy = $2 - e[2 * k]; if (dx * dx + dy * dy <= 0.25) ok = 1}; if (!ok) f = 1} END {print (n == 3 && !f)}')" "$(echo "$bc" | tr '\n' ';')"
 grep -oE 'DcScript: archetype [0-9]+: designed in [0-9.]+ s: [^,]+' "$log" | sed 's/^/info /'
 errors
 exit $fail

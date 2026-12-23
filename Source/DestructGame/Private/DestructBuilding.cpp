@@ -222,9 +222,18 @@ bool ADestructBuilding::RunCommand(UWorld* World, const TArray<FString>& A) {
             double Drop = 0;
             const uint32 N = static_cast<uint32>(FMath::Min<std::size_t>(M.nodes.size(), B->Frame->nodeCount()));
             for (uint32 I = 0; I < N; ++I) Drop = FMath::Max(Drop, M.nodes[I].pos.z() - B->Frame->position(I).z());
-            UE_LOG(LogDestructBuilding, Log, TEXT("DcScript: archetype %s: %d members, %d gone, dropped %.3f m at most, %s, %.0f t; %s"),
+            // Where it stands: the middle of its ground nodes' extent in its own frame (a rectangle's centre), in the
+            // map's metres (x east, y north).
+            Eigen::Vector2d Lo(1e30, 1e30), Hi(-1e30, -1e30);
+            for (uint32 I = 0; I < N; ++I)
+                if (M.nodes[I].pos.z() < 1e-6) Lo = Lo.cwiseMin(M.nodes[I].pos.head<2>()), Hi = Hi.cwiseMax(M.nodes[I].pos.head<2>());
+            const Eigen::Vector2d Mid = 0.5 * (Lo + Hi);
+            const FVector Base = B->Members->GetComponentTransform().TransformPosition(
+                ToUE(Eigen::Vector3d(Mid.x(), Mid.y(), 0.0) - Eigen::Vector3d(B->Centre.X, B->Centre.Y, B->Centre.Z)));
+            UE_LOG(LogDestructBuilding, Log,
+                   TEXT("DcScript: archetype %s: %d members, %d gone, dropped %.3f m at most, %s, %.0f t, base centre at map (%.2f, %.2f) m; %s"),
                    *B->GetActorNameOrLabel(), B->NumMembers(), Gone, Drop, B->IsAtRest() ? TEXT("at rest") : TEXT("moving"),
-                   B->TotalMassTonnes(), *B->ArchetypeSummary());
+                   B->TotalMassTonnes(), Base.X / 100.0, -Base.Y / 100.0, *B->ArchetypeSummary());
         }
         return true;
     }
