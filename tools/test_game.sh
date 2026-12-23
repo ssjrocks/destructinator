@@ -307,4 +307,29 @@ expect "the lance cuts a hole in the hold's bottom" 'Boat: cut out a [0-9]+ cm h
 check2 "the hold floods, it settles as lost buoyancy says" "$(echo "$(brow 3) $(mrow 3)" | awk '{f = $4 - $10; a = $5 - $11; f = f < 0 ? -f : f; a = a < 0 ? -a : a; h = $2 < 0 ? -$2 : $2; print ($7 == "afloat" && $6 >= 50 && f < 0.02 && a < 0.02 && h < 0.5)}')" "$(brow 3); model $(mrow 3)"
 check2 "holed everywhere, it sinks to the bed"  "$(echo "$(brow 4) $(mrow 4)" | awk '{print ($7 == "sunk" && $8 >= -10.15 && $8 <= -9.95 && $10 == "sinks")}')" "$(brow 4); model $(mrow 4)"
 errors
+
+# Fuel (docs/fuel.md): the thermal lance holes a 6 m gasoline storage tank 0.5 m up its side for 4 s (3e-4 m2/s of
+# steel through its 5 mm shell, a 4 cm hole: 96 cm2); by Torricelli, Cd 0.61 under 4.3 m of gasoline, about 54 L/s
+# pours out; the lance's flame lights it and the pool fire heats the tower's corner column 10 m away.
+run fuel "$@" || { echo "test_game: the fuel run failed" >&2; exit 1; }
+expect "fuel script ran to the end"              'DcScript: quit'
+expect "the lance holes the tank"                'DcFuel: tank 0 holed by the Thermal lance, 0\.50 m up its side'
+hole=$(grep -oE 'tool status: holed the tank: [0-9]+ cm2, [0-9.]+ L/s' "$log" | tail -1 | sed -E 's/.*: ([0-9]+) cm2, ([0-9.]+) L.s/\1 \2/')
+check2 "the hole and its flow are Torricelli's"  "$(echo "$hole" | awk '{print ($1 >= 80 && $1 <= 115 && $2 >= 45 && $2 <= 65)}')" "cm2, L/s: ${hole:-?}"
+expect "the lance's flame lights the spill"     'DcFuel: the gasoline spill is alight'
+expect "it burns at Babrauskas's rate"           'pool fire of gasoline, [0-9.]+ m across: 0\.055 kg/m2s'
+col=$(grep -oE 'watched steel member [0-9]+ at [0-9]+ C' "$log" | tail -1 | grep -oE '[0-9]+ C$' | grep -oE '^[0-9]+')
+check2 "the fire heats the column (5 min)"       "$(echo "${col:-0}" | awk '{print ($1 >= 400 && $1 <= 950)}')" "${col:-?} C"
+check2 "a burning pool makes no flash fires"     "$(grep -c 'flash fire through' "$log" | awk '{print ($1 == 0)}')" "$(grep -c 'flash fire through' "$log") flash fires"
+errors
+
+# An LPG bullet (11 m by 2.5 m, half full of propane) in a gasoline pool fire: its relief valve opens at its set
+# pressure, the wall over the liquid weakens, and it BLEVEs in 4-10 minutes (the core's FuelTankInFire: 380 s).
+run fuel_bleve "$@" || { echo "test_game: the BLEVE run failed" >&2; exit 1; }
+expect "BLEVE script ran to the end"             'DcScript: quit'
+expect "the relief valve opens at its set"       'DcFuel: tank 0: relief valve open at 17\.[2-9] bar g'
+bl=$(grep -oE 'BLEVE of tank 0 after [0-9]+ s: [0-9]+ kg .*fireball [0-9]+ m' "$log" | sed -E 's/.*after ([0-9]+) s: ([0-9]+) kg.*fireball ([0-9]+) m/\1 \2 \3/')
+check2 "it BLEVEs, with a CCPS fireball"         "$(echo "$bl" | awk '{print ($1 >= 240 && $1 <= 600 && $2 >= 10000 && $3 >= 120 && $3 <= 150)}')" "s, kg, fireball m: ${bl:-?}"
+expect "the blast reaches the buildings"         'BLEVE blast of [0-9.]+ kg TNT at .*: [0-9]+ debris pieces pushed, [1-9][0-9]* N s on the buildings'
+errors
 exit $fail

@@ -251,6 +251,25 @@ TEST(FuelSpillSpreadsToFilm) {
     CHECK(area < 2.0 * 0.5 / 0.005);
 }
 
+TEST(FuelSpillFlameCrossesPool) {
+    // Lit at one end, the flame crosses a standing gasoline pool at the spread speed above the flash point (1.5 m/s)
+    // in the game's 0.1 s steps as in long ones: 0.1 s is shorter than a cell's crossing time (0.33 s here).
+    const Product& g = product(ProductId::Gasoline);
+    for (double dt : {0.1, 1.0}) {
+        SpillGrid s(80, 8, 0.5, Vector2d::Zero(), g, still());
+        for (int i = 0; i < 80; ++i)
+            for (int j = 0; j < 8; ++j) s.addVolume(s.cellCentre(i, j), 0.01 * 0.25);  // 10 mm everywhere
+        s.ignite(s.cellCentre(0, 4), 0.3, true);
+        for (double t = 0; t < 8.0 - 1e-9; t += dt) s.step(dt);
+        double front = 0;
+        for (int i = 0; i < 80; ++i)
+            for (int j = 0; j < 8; ++j)
+                if (s.burning(i, j)) front = std::max(front, s.cellCentre(i, j).x());
+        std::printf("    flame front after 8 s in %.1f s steps: %.1f m (1.5 m/s: 12.2 m)\n", dt, front);
+        CHECK_NEAR(front, 0.25 + 1.5 * 8.0, 1.0);
+    }
+}
+
 TEST(FuelSpillBurns) {
     // A gasoline pool burns at the Babrauskas rate for its size, and the flame crosses it.
     const Product& g = product(ProductId::Gasoline);

@@ -475,7 +475,7 @@ void ADestructFuel::BurnCloud(FSpill& S, const FVector& At, double RadiusM) {
         Vols.Add(V);
     }
     const VapourCloud::FlashFire F = S.Cloud->ignite(ToCore(At), RadiusM, Vols.GetData(), Vols.Num());
-    if (!F.ignited) return;
+    if (!F.ignited || F.burntMass < 0.05) return;  // a whiff, gone in the flame that lit it
     UE_LOG(LogDestructFuel, Log, TEXT("DcFuel: flash fire through the %s cloud: %.1f kg burnt in %.1f s across %d cells"),
            ANSI_TO_TCHAR(productName(S.Product)), F.burntMass, F.duration, int32(F.cells.size()));
     FFlashFireView V;
@@ -593,7 +593,9 @@ void ADestructFuel::StepWorld(double Dt) {
         S.Grid->step(Dt);
         Eigen::Vector2d C;
         const double Kg = S.Grid->takeVapour(C);
-        if (Kg > 0) {
+        // While a spill burns, what evaporates from its wet edge burns at the flame that spreads over it (above their
+        // flash points flames cross pools at metres a second); only unlit spills feed a cloud.
+        if (Kg > 0 && S.Grid->burningArea() <= 0) {
             S.PendingAt = (S.PendingAt * S.PendingKg + C * Kg) / (S.PendingKg + Kg);
             S.PendingKg += Kg;
         }
