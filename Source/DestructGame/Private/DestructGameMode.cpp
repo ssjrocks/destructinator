@@ -14,6 +14,7 @@
 #include "DestructReportDialog.h"
 #include "DestructReports.h"
 #include "DestructDebris.h"
+#include "DestructFuel.h"
 #include "Misc/App.h"
 #include "DestructUpdateCheck.h"
 #include "ProfilingDebugging/CsvProfiler.h"
@@ -490,6 +491,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         });
     } else if (Cmd.StartsWith(TEXT("boat"))) {  // the boat in the test basin (DestructBoat.h)
         if (!ADestructBoat::RunCommand(GetWorld(), A)) return false;
+    } else if (Cmd.StartsWith(TEXT("fuel")) || Cmd == TEXT("lpgtank") || Cmd == TEXT("aimtank")) {
+        return RunFuel(A, Player);
     } else if (Cmd == TEXT("city")) {
         const ADestructCity* City = ADestructCity::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), City ? *City->Describe(Player) : TEXT("city none"));
@@ -498,6 +501,55 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), City ? *City->FloorAt(F(1), F(2)) : TEXT("city none"));
     } else if (Cmd == TEXT("quit")) {
         if (PC) PC->ConsoleCommand(TEXT("quit"));
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool ADestructGameMode::RunFuel(const TArray<FString>& A, ADestructCharacter* Player) {
+    // Fuel (docs/fuel.md): tanks, spills and fires, for scripted tests. Positions in m, Unreal axes.
+    const FString& Cmd = A[0];
+    auto F = [&A](int32 I) { return A.IsValidIndex(I) ? FCString::Atod(*A[I]) : 0.0; };
+    ADestructFuel* Fuel = ADestructFuel::Get(GetWorld(), true);
+    if (!Fuel) return false;
+    dc::fuel::ProductId P = dc::fuel::ProductId::Gasoline;
+    auto Ground = [&](double X, double Y) {
+        const FVector At(X * 100.0, Y * 100.0, 0.0);
+        return FVector(At.X, At.Y, Fuel->GroundZ(At));
+    };
+    if (Cmd == TEXT("fueltank") && A.Num() == 7 && ADestructFuel::ParseProduct(A[1], P)) {
+        // fueltank PRODUCT X Y DIAMETER HEIGHT FILL: a storage tank standing on the ground.
+        Fuel->AddStorageTank(P, Ground(F(2), F(3)), F(4), F(5), F(6));
+    } else if (Cmd == TEXT("lpgtank") && A.Num() == 8 && ADestructFuel::ParseProduct(A[1], P)) {
+        // lpgtank PRODUCT X Y LENGTH DIAMETER FILL YAW: a pressure tank on saddles 0.6 m high.
+        Fuel->AddPressureTank(P, Ground(F(2), F(3)) + FVector(0, 0, 100.0 * (0.5 * F(5) + 0.6)), F(4), F(5), F(6), F(7));
+    } else if (Cmd == TEXT("aimtank") && A.Num() == 3 && Player) {
+        // aimtank TANK HEIGHT: look at the tank's shell HEIGHT m above its bottom, on the near side.
+        const int32 T = FCString::Atoi(*A[1]);
+        if (T < 0 || T >= Fuel->NumTanks()) return false;
+        const FVector At = Fuel->TankShellPoint(T, F(2), Player->GetPawnViewLocation());
+        Player->LookAt(At);
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: aiming at tank %d, (%.1f, %.1f, %.1f) m"), T, At.X / 100, At.Y / 100,
+               At.Z / 100);
+    } else if (Cmd == TEXT("fuelpour") && A.Num() == 5 && ADestructFuel::ParseProduct(A[1], P)) {
+        Fuel->Pour(P, Ground(F(2), F(3)), F(4));  // fuelpour PRODUCT X Y M3
+    } else if (Cmd == TEXT("fuelignite") && A.Num() == 4) {
+        Fuel->Ignite(FVector(F(1), F(2), F(3)) * 100.0, 0.5);  // fuelignite X Y Z: a burning match
+    } else if (Cmd == TEXT("fuelstep") && A.Num() == 2) {
+        Fuel->Advance(F(1));  // fuelstep SECONDS: the fuel world that much further at once
+    } else if (Cmd == TEXT("fuelwind") && A.Num() == 3) {
+        Fuel->SetWind(F(1), F(2));  // fuelwind SPEED TOWARD_YAW
+    } else if (Cmd == TEXT("fuelwatch") && A.Num() == 5) {
+        // fuelwatch BUILDING I J STOREY: log that column's steel temperature with fuelinfo.
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        const int32 BI = FCString::Atoi(*A[1]);
+        if (!Bs.IsValidIndex(BI)) return false;
+        const int32 M = Bs[BI]->Column(FCString::Atoi(*A[2]), FCString::Atoi(*A[3]), FCString::Atoi(*A[4]));
+        if (M == INDEX_NONE) return false;
+        Fuel->Watch(Bs[BI], M);
+    } else if (Cmd == TEXT("fuelinfo")) {
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), *Fuel->Describe());
     } else {
         return false;
     }

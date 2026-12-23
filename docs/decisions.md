@@ -56,6 +56,31 @@ Midtown (M2) and later any place a player picks (M8) need maps made from real da
   bring a harbour.
 - Superstructure is rigid and only its corners touch the bed; crushing it belongs to the node-beam solver.
 
+## 2026-12-23: fuel: published engineering models, a lumped BLEVE tank, TNT-equivalent vapour-cloud blasts
+
+The fuel models (docs/fuel.md) are the ones fire and process-safety engineers use, each cited in the code:
+Babrauskas burning rates, Heskestad and Thomas flames, Mudan's solid-flame radiation with the NISTIR 6546 radiant
+fraction as a cap, EN 1991-1-2 Annex C for heat on members in and above a flame, shallow-water spills (HLL with
+hydrostatic reconstruction) leaving TNO's 5 mm film, NFPA 58 relief valves, CCPS fireballs and blast energies,
+Briggs and van Ulden for clouds.
+
+- **A pressurised tank is one lumped saturated mixture**, not a stratified liquid and vapour. Stratification
+  raises the pressure faster than the mean temperature says; we don't have data to tune it, and the lumped model
+  with DIERS pool swell and two-phase relief already gives the behaviour a fire test shows (the valve opens, the
+  wall over the liquid weakens, the tank fails at or above its set pressure). It fails earlier than RAX 201 did;
+  docs/fuel.md says by how much and why.
+- **Vapour-cloud explosions use TNT equivalence**, not the TNO multi-energy or Baker-Strehlow-Tang methods: their
+  blast charts weren't available to us, and the game's blast loading (`Physics/Blast`) already works from a TNT
+  mass. Only the cloud inside congested space (building frames, medium congestion) explodes; the rest is a flash
+  fire.
+- **Heat reaches members through the fire stream's exposure** (`{qInc, gasT, hc}` per member per step), agreed with
+  that stream, so one model (EN 1993-1-2) heats and weakens steel whatever the fire. Until it lands the fuel actor
+  only logs a stand-in steel temperature and does not weaken members, so the two streams never heat the same
+  member twice.
+- **Burning spills don't feed clouds.** Vapour from the wet edge of a burning pool burns at the flame spreading
+  over it (gasoline's flash point is far below the ground's temperature), rather than being released as a cloud
+  that the fire then lights as a flash fire every second.
+
 ## 2026-12-23: friction and resting faces on slabs; equal steps; rigid ground when asleep; debris rests where it touches
 
 The steel tower cut along one side, or felled with a notch, didn't come to rest: in the game `waitrest` timed out

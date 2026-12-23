@@ -35,8 +35,11 @@ public:
     TWeakObjectPtr<ADestructBoat> TargetBoat;  // or a boat
     int32 TargetMember = INDEX_NONE;
     int32 TargetSlab = INDEX_NONE;  // a floor slab panel, when that is what it's on
+    int32 TargetTank = INDEX_NONE;  // a fuel tank (ADestructFuel), when that is what it's on
     float TargetDistance = 0.f;  // cm
     FString ToolStatus;
+    // The blast of KgTnt of TNT at At (cm) on you: thrown by the impulse on your front, and the view shaken.
+    void TakeBlast(const FVector& At, double KgTnt);
 
     float PlacedC4Kg() const { return Charges.Num() * kC4BlockKg; }
     void SelectTool(int32 Index);
@@ -107,8 +110,6 @@ private:
     void PlaceCharge();
     void HaulBall();
     void Detonate();
-    // The blast of KgTnt of TNT at At (cm) on you: thrown by the impulse on your front, and the view shaken.
-    void TakeBlast(const FVector& At, double KgTnt);
     // The sparks, dust and glow where the tool works the member (Blows: the blows landed this frame), as the
     // material and how fast the tool takes it away (Rate, m^2/s) make them.
     void ToolEffects(float DeltaSeconds, int32 Blows, EDestructMaterial Material, double Rate);
