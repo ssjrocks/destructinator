@@ -119,10 +119,12 @@ cubes, no facades), runs alternated (`tools/kit_ab.sh`), with other sessions' bu
 | at rest, over the test block | 3.9 / 6.3, 3.9 / 8.1 | 5.5 / 8.0, 5.7 / 15.6 |
 | far view, the 30-storey tower from 140 m | 4.4 / 6.8 | 5.8 / 9.6 |
 | 10-storey tower, four middle ground columns cut | 8.0 / 19.2, 7.8 / 18.5 | 5.8 / 8.4, 7.2 / 23.8 |
+| the same, since shards go after their fall and far grids fall whole (load 11-14) | 7.2 / 16.3 (idle 4.0 / 11.2) | 5.7 / 8.8 (idle 5.5 / 8.2) |
 
 At rest the Nanite kit is cheaper than the engine cube (not Nanite), facades and all. The cut costs more: with the
 kit the floors' sag pulls the ground storeys' anchors 50-60 cm out of plane, and 60 of the tower's 160 curtain-wall
-panels come down, about 1 300 more bodies in the debris world (whose step then takes 8-10 ms). Each kit run also had
+panels come down: about 1 300 more bodies in the debris world at first (whose step then takes 8-10 ms), now 60
+grids and the shards while they fall. Each kit run also had
 one 42-44 ms frame at rest, not traced. In the screenshot runs the HUD reads 11-23 fps: that is presenting
 through Xvfb, not the game.
 
