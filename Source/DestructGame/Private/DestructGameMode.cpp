@@ -7,6 +7,8 @@
 #include "DestructBuilding.h"
 #include "DestructCity.h"
 #include "DestructCrane.h"
+#include "DestructVehicle.h"
+#include "SoftBody/VehicleDesigns.h"
 #include "DestructCharacter.h"
 #include "DestructHUD.h"
 #include "DestructReportDialog.h"
@@ -29,6 +31,10 @@
 #include "UnrealClient.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogDestructScript, Log, All);
+
+namespace {
+TWeakObjectPtr<ADestructVehicle> LastCar;  // the car script commands drive when the player isn't in one
+}
 
 ADestructGameMode::ADestructGameMode() {
     DefaultPawnClass = ADestructCharacter::StaticClass();
@@ -327,6 +333,67 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("craneinfo")) {
         const ADestructCrane* Crane = ADestructCrane::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: crane: %s"), Crane ? *Crane->Describe() : TEXT("none"));
+    } else if (Cmd == TEXT("car") && A.Num() >= 2) {
+        // car spawn KIND X Y YAW (sedan, truck, tanker or bus; m, degrees) | car crash KIND B I J STOREY (standing 6 m
+        // off that column's outward face, facing it) | car launch KMH (rolling along its facing) | car payload GROUP
+        // KG | car enter | car exit | car remove | car throttle|steer|handbrake V (held, through the driver's seat when
+        // the player is in it). The car is the player's, else the last one spawned.
+        const FString& Sub = A[1];
+        ADestructVehicle* Car = Player && Player->CurrentVehicle() ? Player->CurrentVehicle() : LastCar.Get();
+        FString Why;
+        if (Sub == TEXT("spawn") && A.Num() == 6) {
+            Car = ADestructVehicle::Spawn(GetWorld(), A[2], FVector(F(3), F(4), 0.0) * 100.0, F(5), Why);
+            if (Car) LastCar = Car;
+        } else if (Sub == TEXT("crash") && A.Num() == 7) {
+            const TArray<ADestructBuilding*> Bs = Buildings();
+            const int32 BI = FCString::Atoi(*A[3]);
+            if (!Bs.IsValidIndex(BI)) return false;
+            const int32 M = Bs[BI]->Column(FCString::Atoi(*A[4]), FCString::Atoi(*A[5]), FCString::Atoi(*A[6]));
+            if (M == INDEX_NONE) return false;
+            // The column's face toward the outside of the building, across the ground (as for crane rig).
+            const FVector At = Bs[BI]->MemberCentre(M);
+            FVector Out = At - Bs[BI]->GetComponentsBoundingBox().GetCenter();
+            Out.Z = 0;
+            Out = FMath::Abs(Out.X) >= FMath::Abs(Out.Y) ? FVector(FMath::Sign(Out.X), 0, 0) : FVector(0, FMath::Sign(Out.Y), 0);
+            const FString Kind = A[2];
+            const dc::softbody::VehicleSpec Probe = Kind == TEXT("truck") ? dc::softbody::truck()
+                                                    : Kind == TEXT("bus") ? dc::softbody::bus()
+                                                                          : dc::softbody::sedan();
+            const FVector Ground = FVector(At.X, At.Y, 0.0) + Out * (Probe.length * 50.0 + 650.0);
+            Car = ADestructVehicle::Spawn(GetWorld(), Kind, Ground, FMath::RadiansToDegrees(FMath::Atan2(-Out.Y, -Out.X)), Why);
+            if (Car) {
+                LastCar = Car;
+                Car->SetTarget(Bs[BI], M);
+            }
+        } else if (!Car) {
+            Why = TEXT("no car");
+        } else if (Sub == TEXT("launch") && A.Num() == 3) {
+            Car->Launch(F(2));
+        } else if (Sub == TEXT("payload") && A.Num() == 4) {
+            Car->SetPayload(FCString::Atoi(*A[2]), F(3));
+        } else if (Sub == TEXT("enter") && Player) {
+            if (!Player->EnterVehicle(Car)) Why = TEXT("couldn't get in");
+        } else if (Sub == TEXT("exit") && Player) {
+            Player->ExitVehicle();
+        } else if (Sub == TEXT("remove")) {
+            if (Player && Player->CurrentVehicle() == Car) Player->ExitVehicle();
+            Car->Remove();
+            Car = nullptr;
+            Why = TEXT("removed");
+        } else if (A.Num() == 3 && Player && Player->CurrentVehicle() == Car && Player->HoldCraneControl(Sub, static_cast<float>(F(2)))) {
+        } else if (A.Num() == 3 && Sub == TEXT("throttle")) {
+            Car->SetDrive(static_cast<float>(F(2)), 0, false);
+        } else {
+            return false;
+        }
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: car: %s"), !Why.IsEmpty() || !Car ? *Why : *Car->Describe());
+    } else if (Cmd == TEXT("carinfo")) {
+        // carinfo: the player's car, else the last one spawned (as the car commands take it); carinfo all: every car.
+        ADestructVehicle* Current = Player && Player->CurrentVehicle() ? Player->CurrentVehicle() : LastCar.Get();
+        TArray<ADestructVehicle*> Cars = ADestructVehicle::All(GetWorld());
+        if (A.Num() < 2) Cars = Current ? TArray<ADestructVehicle*>{Current} : TArray<ADestructVehicle*>{};
+        for (const ADestructVehicle* V : Cars) UE_LOG(LogDestructScript, Log, TEXT("DcScript: car: %s"), *V->Describe());
+        if (Cars.IsEmpty()) UE_LOG(LogDestructScript, Log, TEXT("DcScript: car: none"));
     } else if (Cmd == TEXT("tool") && A.Num() == 2 && Player) {
         Player->SelectTool(FCString::Atoi(*A[1]) - 1);
     } else if (Cmd == TEXT("inspect") && A.Num() == 2 && Player) {

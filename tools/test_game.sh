@@ -15,7 +15,9 @@
 # the crane's ball swung into the walk-up's front wall knocks out one pier with one blow, the wall above arches
 # over the gap, and it comes to rest; then tools/scripts/crane.txt, that the truck crane drives, brakes, sets its
 # outriggers, slews, luffs, reels the ball in and lets it fall free, folds a steel column of the 10-storey tower, and
-# drops the ball through the walk-up's roof; then tools/scripts/stand.txt, that the player lands on a floor, is
+# drops the ball through the walk-up's roof; then tools/scripts/vehicle.txt, that the soft-body sedan stands, drives,
+# brakes, backs up and turns with the player at the wheel, crumples against the walk-up's wall at 50 km/h with its blows
+# reaching the wall, and that the truck, a loaded road tanker and the bus stand and the bus drives off; then tools/scripts/stand.txt, that the player lands on a floor, is
 # stopped by a column and aims at it (the buildings' meshes have no collision: boxes stand in near the player); then
 # tools/scripts/held_c4_test.txt, that every tool is held and moves as it works, that C4 holes a floor slab, and that two blocks of C4 blow a pier
 # out of the walk-up's brick wall, the wall above standing.
@@ -207,6 +209,32 @@ slab=$(echo "$infos" | sed -n 10p | sed -E 's/.* on ([0-9.]+) m of cable.* ([0-9
 roofdebris=$(grep -oE 'DcScript: [0-9]+ debris pieces' "$log" | tail -1 | grep -oE '[0-9]+')
 check2 "a ball dropped on the walk-up's roof breaks through" "$(echo "$slab" | awk '{print ($1 > 14.5 && $2 >= 1)}')" "cable and broken: $slab"
 check2 "the broken roof falls as debris"         "$([ "${roofdebris:-0}" -ge 10 ] && echo 1 || echo 0)" "${roofdebris:-0} debris pieces"
+errors
+
+run vehicle "$@" || { echo "test_game: the vehicle run failed" >&2; exit 1; }
+expect "vehicle script ran to the end"          'DcScript: quit'
+# carinfo lines, as numbers in order (speed km/h, top, gear, rpm, wheels down, of, crush m, beams broken, struck kN s,
+# hardest, frames, x, y, z, heading deg, tilt deg, step ms, peak, substeps, boxes): the sedan standing, after 6 s flat
+# out, 1 s of full brakes, 3 s more (backing up), 5 s at full lock; the second sedan after the crash; the truck, the
+# tanker, the bus standing and the bus after 5 s flat out.
+cars=$(grep -A1 'DcScript: carinfo' "$log" | grep -E 'DcScript: car: [a-z]+ ' | sed -E 's/.*DcScript: car: [a-z]+ //' |
+       while read -r l; do echo "$l" | grep -oE -- '-?[0-9]+(\.[0-9]+)?' | head -20 | tr '\n' ' '; echo; done)
+car() { echo "$cars" | sed -n "$1p"; }
+check2 "the sedan stands on its wheels"          "$(car 1 | awk '{print ($5 == 4 && $16 < 1.5 && $1 < 0.5 && $1 > -0.5)}')" "$(car 1)"
+check2 "flat out for 6 s it reaches 60-85 km/h"  "$(car 2 | awk '{print ($1 >= 60 && $1 <= 85 && $5 == 4)}')" "$(car 2)"
+# About 0.9 g on dry road takes 32 km/h off in a second.
+check2 "full brakes take 25-40 km/h off in 1 s" "$(echo "$(car 2) | $(car 3)" | awk -F'|' '{split($1, a, " "); split($2, b, " "); print (a[1] - b[1] >= 25 && a[1] - b[1] <= 40)}')" "$(car 3)"
+check2 "held on, it stops and backs up"          "$(car 4 | awk '{print ($1 >= -30 && $1 <= -5 && $3 == -1)}')" "$(car 4)"
+check2 "full lock turns it right"                "$(echo "$(car 4) | $(car 5)" | awk -F'|' '{split($1, a, " "); split($2, b, " "); d = (b[15] - a[15]) % 360; if (d < 0) d += 360; print (d >= 45 && b[5] == 4 && b[16] < 10)}')" "$(car 5)"
+# At 50 km/h into a wall that holds: m (v + rebound) is 21.5-28 kN s for a 1.55 t car, its front crushed as a
+# rigid barrier crushes it at that speed.
+check2 "at 50 km/h into the wall its front crumples 0.3-0.8 m" "$(car 6 | awk '{print ($7 >= 0.3 && $7 <= 0.8 && $5 == 4)}')" "$(car 6)"
+check2 "its blows on the wall add up to 18-32 kN s" "$(car 6 | awk '{print ($9 >= 18 && $9 <= 32)}')" "$(car 6)"
+wb=$(grep -oE 'building 3: .*blows [0-9]+' "$log" | grep -oE 'blows [0-9]+$' | grep -oE '[0-9]+' | tr '\n' ' ')
+check2 "the walk-up takes the car's blows"       "$(echo "$wb" | awk '{print ($2 > $1)}')" "blows woken by, before and after: $wb"
+check2 "the truck, tanker and bus stand on their wheels" "$(for i in 7 8 9; do car $i; done | awk '{ok += ($5 == $6 && $16 < 2.5 && $8 == 0)} END {print (ok == 3)}')" "$(car 7); $(car 8); $(car 9)"
+check2 "the bus drives off"                      "$(car 10 | awk '{print ($1 >= 15 && $5 == 4)}')" "$(car 10)"
+check2 "the soft body takes under 1 ms a step"   "$(echo "$cars" | awk 'NF {ok += ($17 < 1.0); n++} END {print (n == 10 && ok == n)}')" "steps: $(echo "$cars" | awk 'NF {printf "%s ", $17}')"
 errors
 
 run stand "$@" || { echo "test_game: the stand run failed" >&2; exit 1; }

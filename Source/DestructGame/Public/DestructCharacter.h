@@ -11,6 +11,7 @@
 
 class ADestructBuilding;
 class ADestructBoat;
+class ADestructVehicle;
 class UCameraComponent;
 class UDestructHeldTool;
 class UInputAction;
@@ -57,6 +58,12 @@ public:
     // Test scripts: a crane control held at a value until set again (throttle, steer, slew, luff, hoist,
     // handbrake), as if its keys were held. False for a name it doesn't know.
     bool HoldCraneControl(const FString& Name, float Value);
+    // In a car, truck or bus (G near one, before the crane): the movement keys drive it, Space is the hand brake, the
+    // view turns about it. Its controls are the crane's drive controls (HoldCraneControl: throttle, steer, handbrake).
+    bool bInVehicle = false;
+    bool EnterVehicle(ADestructVehicle* Which = nullptr);  // the nearest within 5 m of its middle, if none given
+    void ExitVehicle();
+    ADestructVehicle* CurrentVehicle() const;
 
 protected:
     virtual void Tick(float DeltaSeconds) override;
@@ -89,6 +96,8 @@ private:
     void ToggleOutriggers();
     void ToggleCrane();
     void WorkCrane();
+    void WorkVehicle();
+    TWeakObjectPtr<ADestructVehicle> InVehicle;
 
     void UpdateTarget();
     // The nearest thing on the line: in Unreal's world (the ground, the crane) or a building's member or slab (traced

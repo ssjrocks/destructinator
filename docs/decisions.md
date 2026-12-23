@@ -22,6 +22,23 @@ Midtown (M2) and later any place a player picks (M8) need maps made from real da
 - **Licence.** A map is a Derivative Database of OpenStreetMap, so `maps/*.dcmap` are offered under the ODbL 1.0,
   with each map's credits in its header and in THIRD_PARTY_NOTICES.md.
 
+## 2026-12-23: vehicles are node-beam soft bodies, stepped inside the debris world
+
+- **A node-beam lattice, not rigid bodies with damage.** Crash deformation is the point of the game's vehicles, so
+  the body itself is the physics. Its beams crush and stay crushed (elastic, then perfectly plastic, densifying when
+  folded flat), and the same solver can carry aircraft and ships later. Unreal's Chaos vehicles and rigid bodies
+  were not used: they can't crumple.
+- **In the core, at 2 kHz.** Semi-implicit Euler in substeps of at most 0.5 ms, with every design's stiffest beam
+  kept inside that step. It costs 0.1-0.35 ms a frame per vehicle and needs no Unreal to test.
+- **Contact by the vehicle, blows through the debris world.** The vehicle tests its own nodes and skin points
+  against the debris world's boxes at its own substep. Pieces get impulses in Jolt. Solids get summed blows through
+  `DebrisWorld::addBlow` between advances, and the main session owns `DebrisWorld`, so the vehicles stream
+  doesn't edit it.
+- **Calibrated to published crash tests.** The sedan was calibrated to the 56 km/h full-frontal rigid barrier
+  (crush, CFC 60 peak, time to stop) and a 29 km/h side pole. Its cells and beams are weighted by the mass they
+  carry, and only straight beams and single diagonals are used: longer diagonals made a stiff engine-to-firewall
+  path that spiked the pulse to 70 g. Sources and limits are in docs/vehicles.md.
+
 ## 2026-12-23: ships: their own rigid-hull integrator, quasi-static floodwater, a basin built at play time
 
 - Hulls are stepped by their own 6-DOF integrator in DestructCore (`dc::water::Vessel`), not as Jolt bodies. Their
