@@ -11,12 +11,14 @@
 #include "DestructDebris.h"
 #include "DestructEffects.h"
 #include "DestructFire.h"
+#include "DestructVehicle.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInterface.h"
+#include "SoftBody/Vehicle.h"
 #include "UObject/ConstructorHelpers.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogDestructFuel, Log, All);
@@ -36,6 +38,15 @@ constexpr double kSteelDensity = 7850.0;   // kg/m^3
 constexpr double kSteelEmissivity = 0.7;   // EN 1993-1-2 2.2
 // API 650 5.6.1.1: the least shell thickness of a welded storage tank under 15 m across is 5 mm.
 constexpr double kStorageShell = 0.005;
+// Road tankers (estimates; docs/fuel.md): a fuel tank is taken as round, with about the area of the elliptical tank
+// that fills 90 % of its lattice's section (0.9 sqrt(h w)); an LPG tank, round, fills 90 % of its narrower side. A
+// road tank's shell
+// is taken as 5 mm of steel like the storage tanks'; each beam that breaks round a compartment tears 200 cm2 of its
+// shell (a 3 cm split along a 0.6 m cell), up to 0.5 m2; an LPG tank's wall, three to four times thicker, tears
+// 50 cm2 a beam, up to 0.05 m2.
+constexpr double kTankerFill = 0.9;
+constexpr double kTearPerBeam = 0.02, kTearMax = 0.5;
+constexpr double kGasTearPerBeam = 0.005, kGasTearMax = 0.05;
 
 Eigen::Vector2d Flat(const Eigen::Vector3d& P) { return Eigen::Vector2d(P.x(), P.y()); }
 
@@ -138,8 +149,13 @@ void ADestructFuel::SetWind(double SpeedMs, double TowardYawDeg) {
 }
 
 ADestructFuel::FSpill& ADestructFuel::SpillFor(ProductId Product, const FVector& Near) {
-    for (FSpill& S : Spills)
-        if (S.Product == Product) return S;
+    // A grid of that product that reaches the point (2 m in from its edge), else a new one round it.
+    const Eigen::Vector2d At = Flat(ToCore(Near));
+    for (FSpill& S : Spills) {
+        if (S.Product != Product) continue;
+        const Eigen::Vector2d Lo = S.Grid->cellCentre(0, 0), Hi = S.Grid->cellCentre(S.Grid->nx() - 1, S.Grid->ny() - 1);
+        if ((At.array() >= Lo.array() + 2.0).all() && (At.array() <= Hi.array() - 2.0).all()) return S;
+    }
     FSpill& S = Spills.AddDefaulted_GetRef();
     S.Product = Product;
     const Eigen::Vector3d C = ToCore(Near);
@@ -154,7 +170,7 @@ ADestructFuel::FSpill& ADestructFuel::SpillFor(ProductId Product, const FVector&
             S.Grid->setGround(I, J, GroundZ(ToUE(Eigen::Vector3d(P.x(), P.y(), C.z()))) / 100.0);
         }
     for (const FTank& T : Tanks) {
-        if (T.bPressure) continue;
+        if (T.bPressure || T.bVehicle || T.bGone) continue;
         const Eigen::Vector3d B = ToCore(T.Base);
         const double R = 0.5 * T.DiameterM + 0.1;
         for (int32 J = 0; J < kSpillCells; ++J)
@@ -228,7 +244,231 @@ int32 ADestructFuel::AddPressureTank(ProductId Product, const FVector& Centre, d
     return I;
 }
 
+int32 ADestructFuel::AddVehicleTank(ADestructVehicle* V, ProductId Product, double Fill) {
+    const dc::softbody::Vehicle* Core = V ? V->Physics() : nullptr;
+    if (!Core || Core->spec().payloadGroups.empty()) return INDEX_NONE;
+    const dc::softbody::VehicleSpec& Spec = Core->spec();
+    const dc::fuel::Product& P = product(Product);
+    // Each payload group's nodes as built (the vehicle's frame, m): their extent and mean, front to back.
+    struct FGroup {
+        int32 Index = 0;
+        Eigen::Vector3d Lo = Eigen::Vector3d::Constant(1e9), Hi = Eigen::Vector3d::Constant(-1e9), Mean = Eigen::Vector3d::Zero();
+        double Front = 0, Rear = 0;  // its stretch along x, split halfway to the next group
+    };
+    TArray<FGroup> Gs;
+    for (int32 K = 0; K < int32(Spec.payloadGroups.size()); ++K) {
+        FGroup G;
+        G.Index = K;
+        for (const int N : Spec.payloadGroups[std::size_t(K)]) {
+            G.Lo = G.Lo.cwiseMin(Spec.nodes[std::size_t(N)]);
+            G.Hi = G.Hi.cwiseMax(Spec.nodes[std::size_t(N)]);
+            G.Mean += Spec.nodes[std::size_t(N)];
+        }
+        G.Mean /= double(Spec.payloadGroups[std::size_t(K)].size());
+        Gs.Add(G);
+    }
+    Gs.Sort([](const FGroup& A, const FGroup& B) { return A.Mean.x() < B.Mean.x(); });
+    double Diameter = 1e9;
+    for (int32 K = 0; K < Gs.Num(); ++K) {
+        Gs[K].Front = K == 0 ? Gs[K].Lo.x() : 0.5 * (Gs[K - 1].Hi.x() + Gs[K].Lo.x());
+        Gs[K].Rear = K + 1 == Gs.Num() ? Gs[K].Hi.x() : 0.5 * (Gs[K].Hi.x() + Gs[K + 1].Lo.x());
+        const double H = Gs[K].Hi.z() - Gs[K].Lo.z(), W = Gs[K].Hi.y() - Gs[K].Lo.y();
+        Diameter = FMath::Min(Diameter, kTankerFill * (P.liquefiedGas ? FMath::Min(H, W) : FMath::Sqrt(H * W)));
+    }
+    const double Total = Gs.Last().Rear - Gs[0].Front;
+    if (Diameter <= 0.2 || Total <= 0.5) return INDEX_NONE;
+    auto Make = [&](TArrayView<const FGroup> Of) {
+        FTank T;
+        T.bVehicle = true;
+        T.Vehicle = V;
+        T.Product = Product;
+        T.DiameterM = Diameter;
+        T.LengthM = Of.Last().Rear - Of[0].Front;
+        Eigen::Vector3d Mean = Eigen::Vector3d::Zero(), Lo = Eigen::Vector3d::Constant(1e9), Hi = Eigen::Vector3d::Constant(-1e9);
+        for (const FGroup& G : Of) {
+            T.Groups.Add(G.Index);
+            T.Shares.Add((G.Rear - G.Front) / T.LengthM);
+            T.Sent.Add(-1.0);
+            for (const int N : Spec.payloadGroups[std::size_t(G.Index)]) {
+                T.Nodes.Add(N);
+                Mean += Spec.nodes[std::size_t(N)];
+            }
+            Lo = Lo.cwiseMin(G.Lo), Hi = Hi.cwiseMax(G.Hi);
+        }
+        Mean /= double(T.Nodes.Num());
+        const Eigen::Vector3d Centre(0.5 * (Of[0].Front + Of.Last().Rear), 0.5 * (Lo.y() + Hi.y()), 0.5 * (Lo.z() + Hi.z()));
+        T.CentreOffset = Centre - Mean;
+        // The beams of its shell and of its heads and bulkheads (those with an end on its nodes): when they break,
+        // the tank tears.
+        TSet<int32> In(T.Nodes);
+        const dc::softbody::NodeBeam& Body = Core->body();
+        for (int32 B = 0; B < Body.beamCount(); ++B)
+            if (In.Contains(Body.beamA(B)) || In.Contains(Body.beamB(B))) {
+                T.Beams.Add(B);
+                if (Body.broken(B)) ++T.BrokenSeen;
+            }
+        return T;
+    };
+    int32 First = INDEX_NONE;
+    if (P.liquefiedGas) {
+        FTank T = Make(Gs);
+        PressureTankSpec PS;
+        PS.product = Product;
+        PS.radius = 0.5 * Diameter;
+        PS.length = T.LengthM;
+        PS.fill = Fill;
+        T.bPressure = true;
+        T.Gas = MakeUnique<PressureTank>(PS);
+        T.ShellM = T.Gas->wall();
+        First = Tanks.Add(MoveTemp(T));
+    } else {
+        // Numbered as the vehicle numbers its compartments (front to back).
+        TArray<FGroup> ByIndex = Gs;
+        ByIndex.Sort([](const FGroup& A, const FGroup& B) { return A.Index < B.Index; });
+        for (int32 K = 0; K < ByIndex.Num(); ++K) {
+            FTank T = Make(TArrayView<const FGroup>(&ByIndex[K], 1));
+            T.ShellM = kStorageShell;
+            T.Store.shape = TankShape::HorizontalCylinder;
+            T.Store.diameter = Diameter;
+            T.Store.length = T.LengthM;
+            T.Store.liquid = compartmentCapacity(T.Store) * FMath::Clamp(Fill, 0.0, 1.0);
+            const int32 I = Tanks.Add(MoveTemp(T));
+            if (First == INDEX_NONE) First = I;
+        }
+    }
+    for (int32 I = First; I < Tanks.Num(); ++I) {
+        FTank& T = Tanks[I];
+        FollowVehicle(T, I);
+        SendPayload(T);
+        const FVector At = ToUE(T.C);
+        if (T.bPressure) {
+            UE_LOG(LogDestructFuel, Log,
+                   TEXT("DcFuel: tank %d: %s on %s, %.1f m long and %.2f m across, %.0f kg at %.1f bar g; wall %.1f mm, "
+                        "relief %.1f bar g; centre (%.1f %.1f %.1f) m"),
+                   I, ANSI_TO_TCHAR(productName(Product)), *V->GetName(), T.LengthM, T.DiameterM, T.Gas->mass(),
+                   T.Gas->gaugePressure() / 1e5, T.Gas->wall() * 1e3, T.Gas->reliefSet() / 1e5, At.X / 100, At.Y / 100,
+                   At.Z / 100);
+        } else {
+            UE_LOG(LogDestructFuel, Log,
+                   TEXT("DcFuel: tank %d: compartment %d of %s, %s, %.2f m long and %.2f m across, %.2f m3 in it; centre "
+                        "(%.1f %.1f %.1f) m"),
+                   I, T.Groups[0], *V->GetName(), ANSI_TO_TCHAR(productName(Product)), T.LengthM, T.DiameterM,
+                   T.Store.liquid, At.X / 100, At.Y / 100, At.Z / 100);
+        }
+    }
+    return First;
+}
+
+bool ADestructFuel::FollowVehicle(FTank& T, int32 I) {
+    ADestructVehicle* V = T.Vehicle.Get();
+    const dc::softbody::Vehicle* Core = V ? V->Physics() : nullptr;
+    if (!Core) {
+        T.bGone = true;
+        UE_LOG(LogDestructFuel, Log, TEXT("DcFuel: tank %d: its tanker is gone"), I);
+        return false;
+    }
+    // The vehicle's world has Unreal's axes in metres; the fuel's is the core's (y flipped, DcConvert).
+    auto Flip = [](const Eigen::Vector3d& V) { return Eigen::Vector3d(V.x(), -V.y(), V.z()); };
+    const dc::softbody::NodeBeam& Body = Core->body();
+    Eigen::Vector3d Mean = Eigen::Vector3d::Zero();
+    for (const int32 N : T.Nodes) Mean += Body.x(N);
+    Mean /= double(T.Nodes.Num());
+    const Eigen::Vector3d Fv = Core->forward().normalized(), Uv = Core->up().normalized(), Yv = Uv.cross(Fv).normalized();
+    T.C = Flip(Mean + Fv * T.CentreOffset.x() + Yv * T.CentreOffset.y() + Uv * T.CentreOffset.z());
+    T.F = Flip(Fv), T.U = Flip(Uv), T.Y = Flip(Yv);
+    const double R = 0.5 * T.DiameterM;
+    T.Base = ToUE(T.bPressure ? T.C : Eigen::Vector3d(T.C - T.U * R));
+    const FVector Fw = dc::ue::DirToUE(T.F);
+    T.YawDeg = FMath::RadiansToDegrees(FMath::Atan2(Fw.Y, Fw.X));
+    // Its holes go where it goes.
+    auto World = [&T](const Eigen::Vector3d& L) { return Eigen::Vector3d(T.F * L.x() + T.Y * L.y() + T.U * L.z()); };
+    for (int32 K = 0; K < T.HoleLocal.Num(); ++K) {
+        const FVector At = ToUE(Eigen::Vector3d(T.C + World(T.HoleLocal[K])));
+        const FVector N = dc::ue::DirToUE(World(T.HoleNormalLocal[K]));
+        if (!T.bPressure && T.Store.holes.size() > std::size_t(K)) {
+            TankHole& H = T.Store.holes[std::size_t(K)];
+            H.px = At.X, H.py = At.Y, H.pz = At.Z;
+            H.nx = N.X, H.ny = N.Y, H.nz = N.Z;
+        }
+        if (K == T.Hole) T.HoleAt = At, T.HoleNormal = N;
+        if (K == T.TearHole) T.TearAt = At;
+    }
+    // Torn where its beams broke: the lowest end of the broken beams, its area by how many broke.
+    int32 Broken = 0, Low = INDEX_NONE;
+    for (const int32 B : T.Beams) {
+        if (!Body.broken(B)) continue;
+        ++Broken;
+        for (const int32 N : {Body.beamA(B), Body.beamB(B)})
+            if (Low == INDEX_NONE || (Flip(Body.x(N)) - T.C).dot(T.U) < (Flip(Body.x(Low)) - T.C).dot(T.U)) Low = N;
+    }
+    if (Broken > T.BrokenSeen) {
+        const double Per = T.bPressure ? kGasTearPerBeam : kTearPerBeam, Max = T.bPressure ? kGasTearMax : kTearMax;
+        T.TornM2 = FMath::Min(Max, T.TornM2 + Per * (Broken - T.BrokenSeen));
+        T.BrokenSeen = Broken;
+        if (T.TearHole == INDEX_NONE && Low != INDEX_NONE) {
+            // On the shell over that node, facing out from the axis.
+            Eigen::Vector3d Out = Flip(Body.x(Low)) - T.C;
+            Out -= T.F * Out.dot(T.F);
+            Out = Out.norm() > 1e-6 ? Eigen::Vector3d(Out.normalized()) : Eigen::Vector3d(-T.U);
+            const Eigen::Vector3d On = T.C + Out * R;
+            const FVector At = ToUE(On), N = dc::ue::DirToUE(Out);
+            const double Height = FMath::Clamp((On - T.C).dot(T.U) + R, 0.0, T.DiameterM);
+            NoteHole(T, At, N);
+            if (T.bPressure) {
+                T.TearHole = T.Gas->addHole(T.TornM2, Height / T.DiameterM);
+            } else {
+                TankHole H;
+                H.height = Height;
+                H.area = T.TornM2;
+                H.cd = kSharpOrifice;
+                H.px = At.X, H.py = At.Y, H.pz = At.Z;
+                H.nx = N.X, H.ny = N.Y, H.nz = N.Z;
+                T.Store.holes.push_back(H);
+                T.TearHole = int32(T.Store.holes.size()) - 1;
+            }
+            T.TearAt = At;
+        } else if (T.TearHole != INDEX_NONE) {
+            if (T.bPressure) T.Gas->setHoleArea(T.TearHole, T.TornM2);
+            else T.Store.holes[std::size_t(T.TearHole)].area = T.TornM2;
+        }
+        UE_LOG(LogDestructFuel, Log, TEXT("DcFuel: tank %d torn: %d of its %d beams broken, %.0f cm2 open, %.2f m up its side"),
+               I, Broken, T.Beams.Num(), T.TornM2 * 1e4,
+               T.bPressure ? 0.0 : (T.TearHole != INDEX_NONE ? T.Store.holes[std::size_t(T.TearHole)].height : 0.0));
+    }
+    return true;
+}
+
+void ADestructFuel::NoteHole(FTank& T, const FVector& At, const FVector& Normal) {
+    const Eigen::Vector3d D = ToCore(At) - T.C, N = dc::ue::DirToCore(Normal);
+    T.HoleLocal.Add(Eigen::Vector3d(D.dot(T.F), D.dot(T.Y), D.dot(T.U)));
+    T.HoleNormalLocal.Add(Eigen::Vector3d(N.dot(T.F), N.dot(T.Y), N.dot(T.U)));
+}
+
+void ADestructFuel::SendPayload(FTank& T) {
+    ADestructVehicle* V = T.Vehicle.Get();
+    if (!V) return;
+    const double Kg = T.bPressure ? T.Gas->mass() : T.Store.liquid * product(T.Product).density;
+    for (int32 K = 0; K < T.Groups.Num(); ++K) {
+        const double Share = Kg * T.Shares[K];
+        if (FMath::Abs(Share - T.Sent[K]) < 1.0) continue;  // to the kilogram
+        V->SetPayload(T.Groups[K], Share);
+        T.Sent[K] = Share;
+    }
+}
+
 int32 ADestructFuel::TankFromHit(const FHitResult& Hit) const {
+    if (const ADestructVehicle* V = Cast<ADestructVehicle>(Hit.GetActor())) {
+        // A road tanker: the compartment nearest the point.
+        int32 Best = INDEX_NONE;
+        double BestD = TNumericLimits<double>::Max();
+        for (int32 I = 0; I < Tanks.Num(); ++I) {
+            const FTank& T = Tanks[I];
+            if (T.bGone || !T.bVehicle || T.Vehicle.Get() != V) continue;
+            const double D = FVector::DistSquared(ToUE(T.C), Hit.ImpactPoint);
+            if (D < BestD) BestD = D, Best = I;
+        }
+        return Best;
+    }
     if (Hit.GetComponent() != TankMesh) return INDEX_NONE;
     for (int32 I = 0; I < Tanks.Num(); ++I)
         if (Tanks[I].Instance == Hit.Item && !Tanks[I].bGone) return I;
@@ -239,20 +479,22 @@ FVector ADestructFuel::TankShellPoint(int32 I, double HeightM, const FVector& Fr
     if (!Tanks.IsValidIndex(I)) return FVector::ZeroVector;
     const FTank& T = Tanks[I];
     const double R = 0.5 * T.DiameterM;
-    if (!T.bPressure) {
+    if (!T.bPressure && !T.bVehicle) {
         FVector D = From - T.Base;
         D.Z = 0;
         D = D.GetSafeNormal(1e-6, FVector::ForwardVector);
         return T.Base + D * R * 100.0 + FVector(0, 0, HeightM * 100.0);
     }
+    // Lying along its axis: a pressure tank, or a road tanker's compartment.
+    const FVector Centre = T.bVehicle ? ToUE(T.C) : T.Base;
     const FVector Axis = FRotator(0, T.YawDeg, 0).Vector();
-    FVector Off = From - T.Base;
+    FVector Off = From - Centre;
     const double Along = FMath::Clamp(FVector::DotProduct(Off, Axis), -50.0 * T.LengthM, 50.0 * T.LengthM);
     Off -= Axis * FVector::DotProduct(Off, Axis);
     Off.Z = 0;
     const FVector Side = Off.GetSafeNormal(1e-6, FVector::CrossProduct(FVector::UpVector, Axis));
     const double Z = FMath::Clamp(HeightM, 0.0, 2.0 * R) - R;
-    return T.Base + Axis * Along + Side * FMath::Sqrt(FMath::Max(0.0, R * R - Z * Z)) * 100.0 + FVector(0, 0, Z * 100.0);
+    return Centre + Axis * Along + Side * FMath::Sqrt(FMath::Max(0.0, R * R - Z * Z)) * 100.0 + FVector(0, 0, Z * 100.0);
 }
 
 FString ADestructFuel::WorkTank(int32 I, EDestructTool Tool, float Dt, const FVector& At, const FVector& Normal) {
@@ -275,12 +517,17 @@ FString ADestructFuel::WorkTank(int32 I, EDestructTool Tool, float Dt, const FVe
     if (T.Hole == INDEX_NONE) {
         T.HoleAt = At;
         T.HoleNormal = Normal;
+        // Its height above the tank's bottom (a road tanker's along its own up).
+        const double Up = T.bVehicle ? (ToCore(At) - T.C).dot(T.U) + 0.5 * T.DiameterM
+                          : T.bPressure ? (At.Z - T.Base.Z) / 100.0 + 0.5 * T.DiameterM
+                                        : (At.Z - T.Base.Z) / 100.0;
+        const double Height = FMath::Clamp(Up, 0.0, T.bPressure || T.bVehicle ? T.DiameterM : T.HeightM);
+        if (T.bVehicle) NoteHole(T, At, Normal);
         if (T.bPressure) {
-            const double Bottom = T.Base.Z - 50.0 * T.DiameterM;
-            T.Hole = T.Gas->addHole(Area, (At.Z - Bottom) / (100.0 * T.DiameterM));
+            T.Hole = T.Gas->addHole(Area, Height / T.DiameterM);
         } else {
             TankHole H;
-            H.height = FMath::Max(0.0, (At.Z - T.Base.Z) / 100.0);
+            H.height = Height;
             H.area = Area;
             H.cd = kSharpOrifice;
             H.px = At.X, H.py = At.Y, H.pz = At.Z;
@@ -289,8 +536,7 @@ FString ADestructFuel::WorkTank(int32 I, EDestructTool Tool, float Dt, const FVe
             T.Hole = static_cast<int32>(T.Store.holes.size()) - 1;
         }
         UE_LOG(LogDestructFuel, Log, TEXT("DcFuel: tank %d holed by the %s, %.2f m up its side"), I,
-               DestructToolSpec(Tool).Name, T.bPressure ? (At.Z - T.Base.Z) / 100.0 + 0.5 * T.DiameterM
-                                                         : (At.Z - T.Base.Z) / 100.0);
+               DestructToolSpec(Tool).Name, Height);
     } else if (T.bPressure) {
         T.Gas->setHoleArea(T.Hole, Area);
     } else {
@@ -337,7 +583,7 @@ HeatExposure ADestructFuel::SurfaceExposure(const FVector& At, const FVector& No
 void ADestructFuel::StepTanks(double Dt) {
     for (int32 I = 0; I < Tanks.Num(); ++I) {
         FTank& T = Tanks[I];
-        if (T.bGone) continue;
+        if (T.bGone || (T.bVehicle && !FollowVehicle(T, I))) continue;
         const Product& P = product(T.Product);
         if (!T.bPressure) {
             if (T.Store.holes.empty() || T.Store.liquid <= 0) {
@@ -352,8 +598,13 @@ void ADestructFuel::StepTanks(double Dt) {
                 if (Out[K] <= 0) continue;
                 const TankHole& H = T.Store.holes[K];
                 const double V = jetSpeed(FMath::Max(Level - H.height, 0.0), T.Store.gaugePressure, P.density);
-                const FVector Dir = FVector(H.nx, H.ny, 0.0).GetSafeNormal(1e-6, FVector::ForwardVector);
-                Land = FVector(H.px, H.py, T.Base.Z) + Dir * (jetReach(V, H.height) * 100.0 + 25.0);
+                // The jet leaves along the hole's normal and falls from the hole to the ground (a hole in the
+                // bottom, or one facing up, pours straight down).
+                const FVector N(H.nx, H.ny, 0.0);
+                const double Ground = T.bVehicle ? GroundZ(FVector(H.px, H.py, H.pz)) : T.Base.Z;
+                const double Fall = FMath::Max(0.0, (H.pz - Ground) / 100.0);
+                const double Reach = N.Size() > 0.3 ? jetReach(V * N.Size(), Fall) * 100.0 + 25.0 : 0.0;
+                Land = FVector(H.px, H.py, Ground) + N.GetSafeNormal() * Reach;
                 SpillFor(T.Product, T.Base).Grid->addVolume(Flat(ToCore(Land)), Out[K]);
             }
             if (T.FlameAtHole > 0) {
@@ -392,7 +643,10 @@ void ADestructFuel::StepTanks(double Dt) {
             // (the CCPS rule of thumb for rain-out); the rest falls and boils on the ground.
             const double Airborne = FMath::Min(1.0, 2.0 * flashFraction(P, G.temperature()));
             const double Up2 = VapourKg + LiquidKg * Airborne, Rain = LiquidKg * (1.0 - Airborne);
-            const FVector From = T.Hole != INDEX_NONE && !G.reliefOpen() ? T.HoleAt : At(Up);
+            const FVector From = G.reliefOpen()               ? At(Up)
+                                 : T.Hole != INDEX_NONE       ? T.HoleAt
+                                 : T.TearHole != INDEX_NONE ? T.TearAt
+                                                            : At(Up);
             bool bLit = T.FlameAtHole > 0;
             for (const PoolFire& F : Fires) bLit |= insideFlame(F, ToCore(From)) || insideFlame(F, ToCore(T.Base));
             if (bLit) {
@@ -420,13 +674,18 @@ void ADestructFuel::StepTanks(double Dt) {
         if (T.FlameAtHole > 0) T.FlameAtHole -= Dt;
         if (G.ruptured()) Rupture(T);
     }
+    for (FTank& T : Tanks)
+        if (T.bVehicle && !T.bGone) SendPayload(T);
 }
 
 void ADestructFuel::Rupture(FTank& T) {
     const PressureTank& G = *T.Gas;
     const BleveOutcome O = G.outcome();
     T.bGone = true;
-    TankMesh->UpdateInstanceTransform(T.Instance, FTransform(FRotator::ZeroRotator, T.Base, FVector(1e-3)), true, true);
+    if (T.Instance != INDEX_NONE)
+        TankMesh->UpdateInstanceTransform(T.Instance, FTransform(FRotator::ZeroRotator, T.Base, FVector(1e-3)), true, true);
+    if (ADestructVehicle* V = T.Vehicle.Get())
+        for (const int32 Group : T.Groups) V->SetPayload(Group, 0.0);
     const int32 I = static_cast<int32>(&T - Tanks.GetData());
     UE_LOG(LogDestructFuel, Log,
            TEXT("DcFuel: BLEVE of tank %d after %.0f s: %.0f kg of %s at %.1f bar g and %.0f C (crown %.0f C, %.0f %% "
@@ -743,8 +1002,14 @@ FString ADestructFuel::Describe() const {
                                    G.mass(), G.gaugePressure() / 1e5, G.temperature() - kT0, G.crownC(),
                                    G.reliefOpen() ? TEXT("open") : TEXT("shut"), G.relievedMass());
         } else {
-            Out += FString::Printf(TEXT(" tank %d %.1f m3 left, %d holes;"), I, T.Store.liquid, int32(T.Store.holes.size()));
+            Out += FString::Printf(TEXT(" tank %d %.2f m3 left, %d holes;"), I, T.Store.liquid, int32(T.Store.holes.size()));
         }
+        if (T.bVehicle && !T.bGone)
+            if (const ADestructVehicle* V = T.Vehicle.Get(); V && V->Physics())
+                Out += FString::Printf(TEXT(" (on %s, %.0f kg of it in its payload, the vehicle's lattice %.0f kg, %d of the "
+                                            "tank's %d beams broken, %.0f cm2 torn);"),
+                                       *V->GetName(), [&] { double Kg = 0; for (const double K : T.Sent) Kg += FMath::Max(K, 0.0); return Kg; }(),
+                                       V->Physics()->body().totalMass(), T.BrokenSeen, T.Beams.Num(), T.TornM2 * 1e4);
     }
     for (const FSpill& S : Spills) {
         const SpillGrid& G = *S.Grid;

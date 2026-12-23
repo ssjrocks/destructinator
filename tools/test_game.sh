@@ -456,4 +456,24 @@ else
     check2 "and walks 10 m along it"             "$(echo "$first $last" | awk '{print (sqrt(($6 - $1)^2 + ($7 - $2)^2) >= 10 && $9 >= 0.1 && $9 <= 0.2 && $10 == "Walking")}')" "from $first to $last"
     errors
 fi
+
+# Road tankers (docs/fuel.md): the lance holes a gasoline tanker's compartment 1 (1.91 m across, 4.64 m3) 0.5 m up its
+# side: by Torricelli about 27 L/s pours out until the level is down to the hole (1.04 m3 left), and the truck is
+# lighter by what left it. The fire under the LPG truck parked beside it opens its relief valve and BLEVEs it. A second
+# tanker run at 80 km/h into the tower's corner column tears its front compartment, above the liquid.
+run tanker "$@" || { echo "test_game: the tanker run failed" >&2; exit 1; }
+expect "tanker script ran to the end"            'DcScript: quit'
+expect "the tanker's compartments are loaded"    'tank 1: compartment 1 of DestructVehicle_[0-9]+, gasoline, 1\.80 m long and 1\.91 m across, 4\.64 m3 in it'
+expect "the lance holes compartment 1"           'DcFuel: tank 1 holed by the Thermal lance'
+th=$(grep -oE 'tool status: holed the tank: [0-9]+ cm2, [0-9.]+ L/s' "$log" | tail -1 | sed -E 's/.*: ([0-9]+) cm2, ([0-9.]+) L.s/\1 \2/')
+check2 "its hole and flow are Torricelli's"     "$(echo "$th" | awk '{print ($1 >= 80 && $1 <= 115 && $2 >= 22 && $2 <= 33)}')" "cm2, L/s: ${th:-?}"
+t1=$(grep -oE 'tank 1 [0-9.]+ m3 left' "$log" | tail -1 | grep -oE '[0-9.]+ m3' | grep -oE '^[0-9.]+')
+lat=$(grep -oE "fuel at [0-9]+ s: tank 0 [^;]*; \(on [^,]*, [0-9]+ kg of it in its payload, the vehicle's lattice [0-9]+ kg" "$log" | sed -n '1p;$p' | grep -oE 'lattice [0-9]+' | grep -oE '[0-9]+' | tr '\n' ' ')
+check2 "it drains to the hole; the truck is lighter by it" "$(echo "${t1:-0} $lat" | awk '{d = (4.64 - $1) * 740; print ($1 >= 0.95 && $1 <= 1.15 && ($2 - $3) - d < 25 && d - ($2 - $3) < 25)}')" "m3 left, lattice kg before and after: ${t1:-?} $lat"
+expect "the lance's flame lights the spill"     'DcFuel: the gasoline spill is alight'
+expect "the crash tears the front compartment"   'DcFuel: tank 5 torn: [0-9]+ of its [0-9]+ beams broken'
+expect "the LPG truck's relief valve opens"      'DcFuel: tank 4: relief valve open at 17\.[2-9] bar g'
+lb=$(grep -oE 'BLEVE of tank 4 after [0-9]+ s: [0-9]+ kg .*fireball [0-9]+ m' "$log" | sed -E 's/.*after ([0-9]+) s: ([0-9]+) kg.*fireball ([0-9]+) m/\1 \2 \3/')
+check2 "the LPG truck BLEVEs in the fire"        "$(echo "$lb" | awk '{print ($1 >= 120 && $1 <= 600 && $2 >= 2500 && $3 >= 75 && $3 <= 95)}')" "s, kg, fireball m: ${lb:-?}"
+errors
 exit $fail

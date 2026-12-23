@@ -1,0 +1,42 @@
+# Road tankers (docs/fuel.md). A gasoline tanker (tanks 0-3, its compartments front to back, 90 % full) with an LPG truck
+# parked 6 m to its north (tank 4, half full of propane). The thermal lance holes the gasoline tanker's second
+# compartment on its north side, 0.4 m above its bottom; the gasoline pours out and the lance's flame lights it.
+# Then a second gasoline tanker (tanks 5-8) runs at 80 km/h into the 10-storey tower's corner column; then the fire
+# under the LPG truck runs on until it BLEVEs.
+waitshaders 600
+wait 2
+fuelwind 2 0
+fueltanker gasoline -60 45 0 0.9
+fueltanker propane -60 51 0 0.5
+wait 3
+fuelinfo
+cam -60.25 47.15 1.2 0 -90
+aimtank 1 0.4
+target
+tool 6
+use 4
+cam -40 30 3 -5 135
+wait 2
+fuelinfo
+fuelstep 30
+fuelinfo
+car crash tanker 0 0 0 0
+fuelload gasoline 0.9
+wait 3
+car launch 80
+wait 4
+carinfo
+fuelinfo
+fuelstep 60
+fuelinfo
+fuelstep 60
+fuelstep 60
+fuelinfo
+fuelstep 60
+fuelstep 60
+fuelinfo
+fuelstep 60
+fuelstep 60
+fuelinfo
+wait 3
+quit
