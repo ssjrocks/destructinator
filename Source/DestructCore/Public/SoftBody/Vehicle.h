@@ -149,13 +149,19 @@ public:
     physics::Pose framePose() const;
     int wheelCount() const { return int(spec_.wheels.size()); }
 
-    // Blows on structure solids over the last world step (the debris world's solid number, the impulse given to it in
-    // N s, and where). Debris pieces get their impulses directly.
+    // Blows the body struck over the last step (the tyres' rolling isn't one): the impulse given in N s, and where (the
+    // impulse-weighted mean point). In a debris world, on its solids (their numbers; debris pieces get their impulses
+    // directly, in Jolt); standalone, on the boxes from addFixedBox (their order).
     struct Blow {
         std::uint32_t solid = 0;
         Vec3 impulse = Vec3::Zero(), point = Vec3::Zero();
     };
     const std::vector<Blow>& blows() const { return blows_; }
+    // In a debris world, between its advances (not during one): hands the world the blows struck on its solids since
+    // the last call (DebrisWorld::addBlow, which passes them to structure as a Jolt vehicle's are), and thaws the
+    // frozen debris the vehicle is about to drive into (DebrisWorld::thawNear), which it can't push while frozen.
+    // Returns the impulse handed over (N s, summed over solids).
+    double deliver();
     // Boxes it was stepped against in the last step, and its own time for that step (ms, wall clock).
     int obstacleCount() const { return int(obstacles_.boxes.size()); }
     double lastStepMs() const { return lastMs_; }
@@ -201,7 +207,7 @@ private:
     std::vector<ObstacleBody> fixedBodies_;
     std::vector<ObstacleBox> fixedBoxes_;
     std::vector<std::uint64_t> joltIds_;  // per obstacle body from the world: Jolt body id, solid flag in bit 63
-    std::vector<Blow> blows_;
+    std::vector<Blow> blows_, pending_;  // the last step's; those not yet handed to the world, one per solid
     std::vector<Eigen::Vector3f> prev_, cur_;
     std::vector<double> baseMass_, payload_;
     std::vector<int> cabinIdx_;
