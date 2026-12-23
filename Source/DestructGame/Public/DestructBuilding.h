@@ -26,7 +26,11 @@ struct DynamicEvent;
 struct Tower;
 struct Walkup;
 struct Block;
+struct ArchetypeBuilding;
 }  // namespace dc::structure
+namespace dc::map {
+struct BuildingRecord;
+}  // namespace dc::map
 
 UENUM(BlueprintType)
 enum class EDestructMaterial : uint8 { Steel, Concrete, Masonry, Timber };
@@ -137,6 +141,23 @@ public:
     FVector WorldToModel(const FVector& WorldCm) const;
     // Inspect text: what the member is and what it's carrying.
     FString DescribeMember(int32 Member) const;
+
+    // City maps: makes this building the archetype structure of a map record (DestructCore's ArchetypeDesigner: the
+    // structural system of its era and use, fitted to its footprint and sized by load), in place of System and the
+    // sizes above. Spawn the actor deferred, call this, then FinishSpawning(ArchetypeTransform()). It designs at
+    // once, which takes from milliseconds (a walk-up) to tens of seconds (a supertall). Returns false, with the
+    // reason logged, if the building couldn't be designed.
+    bool SetBuildingRecord(const dc::map::BuildingRecord& Record);
+    // Where the design stands: its grid's corner in map metres as DcConvert's ToUE takes them (x east, y north, the
+    // record's groundZ), turned by the grid's yaw. Identity without a record.
+    FTransform ArchetypeTransform() const;
+    // The archetype design's one-line summary (system, grid, code, utilisation), or empty.
+    FString ArchetypeSummary() const;
+    // Script commands (DestructGameMode): "archetype X Y W D FLOORS HEIGHT YEAR CLASS [YAW]" builds one from the
+    // record of a W x D m rectangle with a corner at map point (X, Y) m, turned YAW degrees counter-clockwise;
+    // "archetypeinfo" logs each one's design and state. False for other commands.
+    static bool RunCommand(UWorld* World, const TArray<FString>& Args);
+
     void SetShowUtilisation(bool bShow);
     bool IsAtRest() const;
     double TotalMassTonnes() const;
@@ -207,9 +228,10 @@ private:
     int32 LevelOf(double Z) const;  // floor level at height Z (m): 0 the ground
 
     // Shared pointers: they destroy the solver with its full type known, wherever the last one goes.
-    TSharedPtr<dc::structure::Tower> Tower;          // one of these three
+    TSharedPtr<dc::structure::Tower> Tower;          // one of these four
     TSharedPtr<dc::structure::Walkup> WalkupDesign;
     TSharedPtr<dc::structure::Block> BlockDesign;
+    TSharedPtr<dc::structure::ArchetypeBuilding> ArchetypeDesign;  // from a map record: kept through Design()
     TSharedPtr<dc::structure::DynamicFrame> Frame;
     FVector Centre = FVector::ZeroVector;  // core coordinates of the building's centre, m
 

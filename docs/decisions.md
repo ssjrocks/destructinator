@@ -2,6 +2,35 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-24: every building gets the structure of its era and use, designed by analysis
+
+DESIGN.md section 3.3 asks for a structure under every map building, sized by load. `ArchetypeDesigner` makes one
+from the map's building record (docs/archetypes.md).
+
+- **Six systems, chosen from year, use and height.** Brick walls and timber joists, a riveted steel frame, a steel
+  frame with a concrete core, a supertall (core, mega-columns, outriggers), a concrete flat slab, steel portal frames.
+  MapPLUTO's class gives the use, else OSM's `building=*`. A building with no year is taken as 1910 up to six
+  storeys and 1965 above. What a city of records needs is a plausible structure for each building, not its drawings.
+- **Fitted to the footprint, then designed by analysis.** A grid of whole bays goes on the footprint's smallest
+  rectangle, and members start from hand sizing. Then up to ten passes analyse every load case and raise what fails.
+  The codes are those of the building's year: AISC allowable stress before 1986, LRFD after, ACI 318-63, -71 or
+  current, the 1901 New York code for brick. Hand sizing alone left the tall ones failing under wind and
+  overturning: first-pass ratios of 3 to over 100, at core walls and outrigger columns. Analysis is what finds the outriggers' chords, the
+  mega-columns' shear and the walls' bars.
+- **Cores are walls as the block of flats' are, strips and bands**, with L-section corners. Each tier's thickness
+  and bars are designed apart: thickness for compression and shear, bars for bending and the overturning's tension.
+  Floor beams meet a core on pinned connections, as on shear tabs.
+- **Supertalls are gravity framing on a core.** The perimeter has mega-columns only, at the core's stress so they
+  shorten alike. Outriggers come about every 17 storeys, their chords and every floor beam pinned at both ends. Rigid
+  beams there, and chords fixed into the columns, made forced members that grew without end: their demand rose with
+  their stiffness.
+- **Lightly loaded concrete columns and walls get the flexural φ.** ACI's φ rises from 0.65 to 0.9 as the thrust
+  falls below 0.1 f'c Ag. Without it, 432 Park's perimeter columns under wind uplift stayed 2 % over at the bars'
+  limit.
+- **What it changes in the game.** City maps can build any record (`ADestructBuilding::SetBuildingRecord`). Design
+  takes from milliseconds to tens of seconds (432 Park), so maps should design when they are built, not at play
+  time. A core building still can't be felled as one piece (BUILD_PLAN M2, 0.6.0 note).
+
 ## 2026-12-24: fire is a zone model per bay, its members heated by the Eurocodes
 
 - **A zone model, not CFD.** Each room is a smoke layer over air, as in CFAST and OZone, and becomes one zone by

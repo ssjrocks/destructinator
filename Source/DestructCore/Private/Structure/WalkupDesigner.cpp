@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "Structure/WalkupDesigner.h"
 
+#include "Structure/MemberSizing.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -10,53 +12,7 @@ namespace dc::structure {
 
 namespace {
 
-constexpr double kInch = 0.0254, kFoot = 0.3048, kPound = 4.448222;  // m, m, N
-
-// 1901 code section 31: thickness of a dwelling-house wall `height` tall (curb to top of wall) in the storey
-// whose floor is `base` above the curb. Over 50 ft, 16 in in the storey next above the foundation; over 60 ft,
-// 16 in up to 25 ft; over 75 ft, 20 in to 40 ft and 16 in to 75 ft; 12 in above. (The code goes on for taller
-// walls; walk-ups don't need it.)
-double codeThickness(double height, double base) {
-    const double h = height / kFoot, b = base / kFoot;
-    double inches = 12;
-    if (h > 75) inches = b < 40 ? 20 : b < 75 ? 16 : 12;
-    else if (h > 60) inches = b < 25 ? 16 : 12;
-    else if (h > 50) inches = b < 1 ? 16 : 12;
-    return inches * kInch;
-}
-
-// 1901 code section 59: safe uniformly distributed load of a wood beam, lb: its area in square inches times its
-// depth in inches over its span in feet, times 140 for yellow pine.
-double safeLoad(double bIn, double dIn, double spanFt) { return 140.0 * bIn * dIn * dIn / spanFt; }
-
-struct Joist {
-    double b = 0, d = 0;  // inches
-    double safe = 0, load = 0;  // lb
-};
-
-// The lightest joist (then the deepest) whose safe load covers the floor load on its share, its own weight
-// included. Tenement joists were 3 or 4 in wide (3 x 10 to 3 x 14 typical), and no deeper than five times their
-// width: deeper and thinner, they roll over between the rows of bridging.
-Joist sizeJoist(double pressure, double pitch, double span, const Material& timber) {
-    Joist best;
-    double bestArea = 1e9;
-    const double spanFt = span / kFoot;
-    for (const double b : {3.0, 4.0})
-        for (const double d : {6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0}) {
-            if (d > 5 * b) continue;
-            const double own = timber.density * 9.81 * b * d * kInch * kInch;  // N/m
-            const double load = (pressure * pitch + own) * span / kPound;
-            const double safe = safeLoad(b, d, spanFt);
-            if (safe < load) continue;
-            const double area = b * d;
-            if (area < bestArea - 1e-9 || (area < bestArea + 1e-9 && d > best.d)) {
-                bestArea = area;
-                best = {b, d, safe, load};
-            }
-        }
-    if (best.d == 0) best = {4.0, 16.0, safeLoad(4, 16, spanFt), 0};  // nothing passes: the largest
-    return best;
-}
+constexpr double kInch = 0.0254;  // m
 
 }  // namespace
 
@@ -80,7 +36,7 @@ Walkup designWalkup(const WalkupSpec& specIn) {
     for (int l = 1; l <= F; ++l) z[l] = spec.groundStorey + (l - 1) * spec.storeyHeight;
     const double height = z[F] + spec.parapet;
     out.thickness.resize(static_cast<std::size_t>(F));
-    for (int s = 0; s < F; ++s) out.thickness[s] = codeThickness(height, z[s]);
+    for (int s = 0; s < F; ++s) out.thickness[s] = brickWallThickness1901(height, z[s]);
 
     const Material brick = makeMasonry(spec.fm), timber = makeTimber();
     const auto mb = m.addMaterial(brick), mt = m.addMaterial(timber);
@@ -146,8 +102,8 @@ Walkup designWalkup(const WalkupSpec& specIn) {
     const double span = W - out.thickness[std::min(1, F - 1)];
     const int pieces = std::max(1, static_cast<int>(std::lround(s / spec.joistSpacing)));
     const double pitch = s / pieces;
-    const Joist floorJoist = sizeJoist(spec.floorDead + spec.partitions + spec.liveLoad, pitch, span, timber);
-    const Joist roofJoist = sizeJoist(spec.roofDead + spec.roofLive, pitch, span, timber);
+    const Joist1901 floorJoist = sizeJoist1901(spec.floorDead + spec.partitions + spec.liveLoad, pitch, span, timber);
+    const Joist1901 roofJoist = sizeJoist1901(spec.roofDead + spec.roofLive, pitch, span, timber);
     out.joistWidth = floorJoist.b * kInch;
     out.joistDepth = floorJoist.d * kInch;
     out.joistsPerStrip = pieces;
@@ -189,7 +145,7 @@ Walkup designWalkup(const WalkupSpec& specIn) {
 
         // Joist groups from party wall to party wall, resting in pockets (pinned), each in two members so its
         // midspan, where a simply supported joist breaks, has a node.
-        const Joist& j = l == F ? roofJoist : floorJoist;
+        const Joist1901& j = l == F ? roofJoist : floorJoist;
         const Section joists = makeTimberRect(timber, j.b * kInch, j.d * kInch, pieces, pitch);
         const double pressure = l == F ? spec.roofDead + spec.liveFraction * spec.roofLive
                                        : spec.floorDead + spec.partitions + spec.liveFraction * spec.liveLoad;
