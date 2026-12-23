@@ -3,10 +3,13 @@
 // The game's fire physics against published curves, code tables and correlations of fire tests.
 #include "TestHarness.h"
 
+#include "Fire/BuildingFire.h"
 #include "Fire/FireCurves.h"
 #include "Fire/FireMaterials.h"
 #include "Fire/MemberHeating.h"
 #include "Fire/ZoneFire.h"
+#include "Structure/DynamicFrame.h"
+#include "Structure/TowerDesigner.h"
 
 #include <algorithm>
 #include <chrono>
@@ -414,6 +417,7 @@ TEST(a_floor_of_bays_steps_fast_enough_for_the_game) {
                 v.sill = 3.5 * k;
                 v.soffit = v.sill + 2.7;  // under the beams
                 v.width = 8;
+                v.continuousFuel = true;  // open plan
                 if (i < 3) {
                     v.b = id[k][j][i + 1];
                     v.x = 8 * (i + 1);
@@ -467,3 +471,113 @@ TEST(a_floor_of_bays_steps_fast_enough_for_the_game) {
     CHECK(ms / 3600 < 2.0);
 }
 
+
+// ---- A building on fire ----
+
+namespace {
+dc::structure::Tower smallSteelTower() {
+    dc::structure::TowerSpec spec;
+    spec.baysX = 2, spec.baysY = 2, spec.floors = 3;
+    return dc::structure::designSteelTower(spec);
+}
+}  // namespace
+
+TEST(a_frame_is_laid_out_in_a_compartment_per_bay_and_storey) {
+    const auto t = smallSteelTower();
+    BuildingFire b(t.model, fireSpecFor(t.model));
+    CHECK(b.spec().use == Occupancy::Office);
+    CHECK(b.zones().compartmentCount() == 12);
+    // Open plan: four openings between the bays of each storey, a window in each outside wall of each bay.
+    int open = 0, windows = 0;
+    for (int v = 0; v < b.zones().ventCount(); ++v) {
+        open += b.zones().ventSpec(v).kind == VentKind::Open;
+        windows += b.zones().ventSpec(v).kind == VentKind::Window;
+    }
+    CHECK(open == 12);
+    CHECK(windows == 24);
+    const int c = b.compartmentAt({4.5, 4.5, 0.5});
+    CHECK(c >= 0 && b.storeyOf(c) == 0);
+    CHECK(b.compartmentAt({4.5, 4.5, 4.5}) != c && b.storeyOf(b.compartmentAt({4.5, 4.5, 4.5})) == 1);
+    CHECK(b.compartmentAt({-1, 4.5, 0.5}) < 0 && b.compartmentAt({4.5, 4.5, 12.5}) < 0);
+    int under = 0;
+    for (std::size_t p = 0; p < t.model.panels.size(); ++p) under += b.panelBelow(p) == c;
+    CHECK(under == 1);
+}
+
+namespace {
+struct FloorFire {
+    double steelT = kAmbient, yieldAt = -1, failAt = -1, rotation = 0;
+    const char* how = "";
+};
+// A fire lit through a window in a corner bay of the first storey of a three-storey, two-by-two-bay steel frame
+// (9 m spans, 4 m storeys). Fire time goes in steps of 1 s; every 30 s of it the frame gets 0.25 s of its own time
+// (in five pieces, each looked at): the fire is slow next to the frame's dynamics.
+FloorFire burnFloor(bool protectedSteel, Occupancy use) {
+    using namespace dc::structure;
+    const Tower t = smallSteelTower();
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    ds.massDamping = 5;  // quasi-static: settled within a second
+    DynamicFrame f(t.model, ds);
+    f.advance(2.0);
+    BuildingFireSpec spec = fireSpecFor(t.model);
+    spec.use = use;
+    BuildingFire b(t.model, spec);
+    b.setProtection(protectedSteel);
+    CHECK(b.ignite({1.5, 4.5, 0.5}, true));  // thrown in through the window
+    const int c = b.compartmentAt({4.5, 4.5, 0.5});
+    std::vector<std::uint32_t> beams;
+    for (std::uint32_t i : t.beams) {
+        const auto& m = t.model.members[i];
+        const Eigen::Vector3d mid = 0.5 * (t.model.nodes[m.n0].pos + t.model.nodes[m.n1].pos);
+        if (std::abs(mid.z() - 4.0) < 0.5 && mid.x() < 9.1 && mid.y() < 9.1) beams.push_back(i);
+    }
+    CHECK(beams.size() == 4);
+    std::size_t panel = 0;
+    for (std::size_t p = 0; p < t.model.panels.size(); ++p)
+        if (b.panelBelow(p) == c) panel = p;
+    FloorFire r;
+    for (int s = 1; s <= 90 * 60 && r.failAt < 0; ++s) {
+        b.step(1.0);
+        for (std::uint32_t i : beams) r.steelT = std::max(r.steelT, b.memberTemperature(i));
+        if (s % 30) continue;
+        b.apply(f);
+        for (int k = 0; k < 5 && r.failAt < 0; ++k) {
+            f.advance(0.05);
+            for (std::uint32_t i : beams) {
+                const auto& m = f.member(i);
+                if (m.failed) {
+                    r.failAt = s, r.how = toString(m.failure);
+                    break;
+                }
+                for (const auto& hg : m.hinge) {
+                    r.rotation = std::max({r.rotation, std::abs(hg.y), std::abs(hg.z)});
+                    if (hg.yielding && r.yieldAt < 0) r.yieldAt = s;
+                }
+            }
+            if (r.failAt < 0 && !f.panelActive(panel)) r.failAt = s, r.how = "the floor fell";
+        }
+    }
+    return r;
+}
+}  // namespace
+
+TEST(a_fire_brings_down_a_floor_on_bare_steel_and_not_on_protected) {
+    // A shop floor (EN 1991-1-2 Table E.4 and E.5: fast growth, 250 kW/m^2): bare beams pass 650 C and the floor
+    // goes; sprayed to R90 (550 C) they hold. An office's lighter load burns out in each bay as the fire travels
+    // across the floor, its steel just reaching EN 1993-1-2's critical temperature (about 585 C at a load ratio of
+    // 0.5): it yields there and holds (no tensile membrane action here, which held Cardington's floors far hotter).
+    const FloorFire bare = burnFloor(false, Occupancy::Shopping), coated = burnFloor(true, Occupancy::Shopping);
+    const FloorFire office = burnFloor(false, Occupancy::Office);
+    auto show = [](const char* what, const FloorFire& r) {
+        std::printf("    %s: steel %.0f C; yielding at %.1f min, hinges to %.0f mrad; failed at %.1f min (%s)\n", what,
+                    toC(r.steelT), r.yieldAt / 60, 1e3 * r.rotation, r.failAt / 60, r.how);
+    };
+    show("shop, bare     ", bare);
+    show("shop, protected", coated);
+    show("office, bare   ", office);
+    CHECK(bare.steelT > fromC(650));
+    CHECK(bare.yieldAt > 0 && bare.failAt >= bare.yieldAt);
+    CHECK(coated.steelT < fromC(550) && coated.failAt < 0);
+    CHECK(office.steelT > fromC(500));
+}

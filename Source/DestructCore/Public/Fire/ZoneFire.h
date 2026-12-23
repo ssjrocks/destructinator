@@ -52,6 +52,9 @@ struct VentSpec {
     double nx = 1, ny = 0;           // normal in plan, from a towards b
     double paneThickness = 0.006;    // Window: a single float pane
     double leafThickness = 0.006;    // Door: timber to char through (6 mm: a hollow-core leaf's faces)
+    // Open: the fuel runs on through it at floor level (open plan between bays), so the flames spread across it.
+    // Otherwise (a doorway) the room beyond is lit only by heat: its fuel ignited by the smoke or the flames.
+    bool continuousFuel = false;
 };
 
 struct CompartmentSpec {

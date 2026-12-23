@@ -83,6 +83,12 @@ double dpsi(double x) { return x >= kX0 ? 0.5 / std::sqrt(x) : 1.0 / std::sqrt(k
 // Over s in [0, L] of a pressure difference x = A + B s: the integrals of psi(x) where x > 0 (ip) and of psi(-x)
 // where x < 0 (in), and of their slopes (dp, dn). Exact, piece by piece between the kinks.
 struct Flow { double ip = 0, in = 0, dp = 0, dn = 0; };
+// A few cut points in order (std::sort on a small local array sets off GCC's -Warray-bounds).
+void sortFew(double* v, int n) {
+    for (int i = 1; i < n; ++i)
+        for (int j = i; j > 0 && v[j] < v[j - 1]; --j) std::swap(v[j], v[j - 1]);
+}
+
 void slabFlow(double A, double B, double L, Flow& f) {
     if (L <= 0) return;
     double cut[5];
@@ -95,7 +101,7 @@ void slabFlow(double A, double B, double L, Flow& f) {
         }
     }
     cut[n++] = L;
-    std::sort(cut, cut + n);
+    sortFew(cut, n);
     const double r0 = std::sqrt(kX0);
     for (int k = 0; k + 1 < n; ++k) {
         const double ds = cut[k + 1] - cut[k];
@@ -437,7 +443,7 @@ void ZoneFire::cacheSlabs() {
         if (ia > lo && ia < hi) z[n++] = ia;
         if (B && ib > lo && ib < hi) z[n++] = ib;
         z[n++] = hi;
-        std::sort(z, z + n);
+        sortFew(z, n);
         for (int k = 0; k + 1 < n; ++k) {
             if (z[k + 1] - z[k] < 1e-6) continue;
             const double zm = 0.5 * (z[k] + z[k + 1]);
@@ -989,6 +995,30 @@ void ZoneFire::phases() {
             break;
         }
         c.flashed = false;
+    }
+    // Flame spread over a floor of fuel that runs on through an opening (open plan, the desks continuing past the
+    // bay's line): once the burning area reaches the opening the compartment beyond is lit there. The t^2 fire's
+    // area grows at about 5 mm/s of radius for a medium fire, within the 1.4-19 mm/s that travelling fires spread
+    // at in tests (Stern-Gotfried and Rein 2012).
+    for (const Vent& v : vents_) {
+        if (v.leak || v.s.kind != VentKind::Open || !v.s.continuousFuel || v.s.b < 0) continue;
+        for (int side = 0; side < 2; ++side) {
+            const Comp& from = comps_[side ? v.s.b : v.s.a];
+            Comp& to = comps_[side ? v.s.a : v.s.b];
+            if (to.phase != FirePhase::None || from.phase == FirePhase::None || from.phase == FirePhase::Out) continue;
+            if (std::abs(v.s.sill - from.s.z0) > 0.1 || std::abs(v.s.sill - to.s.z0) > 0.1) continue;
+            const double tx = -v.s.ny, ty = v.s.nx;
+            const double along = std::clamp((from.fireX - v.s.x) * tx + (from.fireY - v.s.y) * ty, -0.5 * v.s.width,
+                                            0.5 * v.s.width);
+            const double px = v.s.x + along * tx, py = v.s.y + along * ty;
+            double reach = 1e30;
+            if (from.phase == FirePhase::Growing) {
+                double a = std::min(1e6 * sq(from.age / from.s.fuel.growthTime) / from.s.fuel.rhrf, from.area);
+                if (from.s.fuel.fireArea > 0) a = std::min(a, from.s.fuel.fireArea);
+                reach = std::sqrt(a / kPi);
+            }
+            if (std::hypot(px - from.fireX, py - from.fireY) <= reach) startFire(to, false, px, py);
+        }
     }
 }
 
