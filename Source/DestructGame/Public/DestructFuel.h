@@ -20,6 +20,7 @@
 #include "DestructFuel.generated.h"
 
 class ADestructBuilding;
+class ADestructVehicle;
 class UInstancedStaticMeshComponent;
 
 UCLASS()
@@ -37,6 +38,11 @@ public:
     // A pressurised liquefied-gas tank (an LPG bullet) lying on saddles, its axis along YawDeg, centre at Centre (cm).
     int32 AddPressureTank(dc::fuel::ProductId Product, const FVector& Centre, double LengthM, double DiameterM, double Fill,
                           double YawDeg);
+    // A road tanker's tank (docs/fuel.md): with a liquid fuel, its compartments (the vehicle's payload groups) as
+    // tanks; with a liquefied gas, one pressure tank across them (an LPG truck); Fill of their capacity. They move
+    // with it, drain through holes that tools cut and crashes tear (beams broken round a compartment), and give it
+    // their fuel's mass as its payload. The first tank's index, or INDEX_NONE.
+    int32 AddVehicleTank(ADestructVehicle* Vehicle, dc::fuel::ProductId Product, double Fill);
     int32 NumTanks() const { return Tanks.Num(); }
     int32 TankFromHit(const FHitResult& Hit) const;  // the tank a trace hit, or INDEX_NONE
     // The point on a tank's shell HeightM above its bottom on the side facing From (world, cm).
@@ -100,6 +106,21 @@ private:
         FVector PendingAt = FVector::ZeroVector;
         bool bJetLogged = false;
         int32 Instance = INDEX_NONE;
+        // On a road tanker: the vehicle, its payload groups (one compartment, or all of them for a pressure tank) and
+        // each one's share of the tank's mass; the nodes and the beams between them as built; how many of those
+        // beams have broken and the hole their tear made. C, F, Y, U: the tank's centre and the vehicle's axes now
+        // (core frame, m); CentreOffset: the centre from its nodes' mean as built, and each hole (where, which way)
+        // in the vehicle's axes from the centre.
+        bool bVehicle = false;
+        TWeakObjectPtr<ADestructVehicle> Vehicle;
+        TArray<int32> Groups, Nodes, Beams;
+        TArray<double> Shares, Sent;
+        int32 BrokenSeen = 0, TearHole = INDEX_NONE;
+        double TornM2 = 0;
+        FVector TearAt = FVector::ZeroVector;
+        Eigen::Vector3d C = Eigen::Vector3d::Zero(), F = Eigen::Vector3d::UnitX(), Y = Eigen::Vector3d::UnitY(),
+                        U = Eigen::Vector3d::UnitZ(), CentreOffset = Eigen::Vector3d::Zero();
+        TArray<Eigen::Vector3d> HoleLocal, HoleNormalLocal;
     };
     struct FSpill {
         dc::fuel::ProductId Product;
@@ -122,6 +143,11 @@ private:
     void StepFires(double Dt);
     void HeatMembers(double Dt);
     void Rupture(FTank& T);
+    // Road tankers: moves a tank and its holes with its vehicle and tears it where its beams broke (false once the
+    // vehicle is gone); notes a new hole in the vehicle's axes; hands the vehicle the fuel's mass.
+    bool FollowVehicle(FTank& T, int32 I);
+    void NoteHole(FTank& T, const FVector& At, const FVector& Normal);
+    void SendPayload(FTank& T);
     void Explode(const FVector& At, double KgTnt, const TCHAR* What);
     void BurnCloud(FSpill& S, const FVector& At, double RadiusM);
     dc::fuel::HeatExposure SurfaceExposure(const FVector& At, const FVector& Normal) const;

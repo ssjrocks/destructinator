@@ -193,6 +193,7 @@ tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
 tools/test_game.sh [--packaged]                                            # headless: tools, held tools, C4 on brick and on a floor, debris, a lost column carried, concrete and walk-up collapses, a steel tower cut along one side and felled with a notch, the block of flats felled, wrecking ball, crane, standing on a floor, the menus and settings; pass/fail
 tools/game.sh --nullrhi -DcScriptFile=$PWD/tools/scripts/fuel_bleve.txt  # an LPG tank in a fire BLEVEs (docs/fuel.md)
+tools/game.sh --nullrhi -DcScriptFile=$PWD/tools/scripts/tanker.txt      # road tankers: holed, crashed, an LPG truck BLEVEs
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/block_shots.txt             # screenshots of the block of flats falling
 tools/game.sh -DcMenu -DcScriptFile=$PWD/tools/scripts/ui.txt              # screenshots of every menu and the HUD
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/notch_shots.txt             # screenshots of the steel tower felled with a notch
@@ -208,7 +209,7 @@ low priority, stopped if a game appears on the GPU). Screenshots go to `Saved/Sc
 or more commands a line, split by `;`, and lines starting with `#` are comments. `debrisinfo` reports each
 building's motion (and what woke it), `debrisawake N` the N fastest debris pieces still awake in Jolt,
 `debrisfar B R N` how much debris lies more than R m from building B's centre, `spread B R` where building B's mass
-is (frame, debris within R m, both) off its centre, `fueltank`, `lpgtank`, `aimtank`, `fuelpour`, `fuelignite`, `fuelstep`, `fuelwatch` and `fuelinfo` place, hole, light and step fuel (docs/fuel.md), `cutrange B I0 I1 J0 J1 S0 S1` cuts a range of what `cut` cuts. Run with `DC_DEBRIS_KICKS=1`, the
+is (frame, debris within R m, both) off its centre, `fueltank`, `lpgtank`, `fueltanker`, `fuelload`, `aimtank`, `fuelpour`, `fuelignite`, `fuelstep`, `fuelwatch` and `fuelinfo` place, hole, light and step fuel (docs/fuel.md), `cutrange B I0 I1 J0 J1 S0 S1` cuts a range of what `cut` cuts. Run with `DC_DEBRIS_KICKS=1`, the
 log names every piece that gets faster than 25 m/s in one step and what it touched. With `DC_TRACE_AFTER=T`, the
 log follows the fastest frame node at T s of simulation (or, with `DC_TRACE_MIN=V`, the first after T faster than
 V m/s) and its neighbours every step for 3 s, or `DC_TRACE_FOR` s (`trace` lines:

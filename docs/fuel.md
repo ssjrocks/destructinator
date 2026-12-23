@@ -78,6 +78,36 @@ on the game clock.
   the upper flammable limit); a jet or relief vent in a flame burns as a jet fire (its radiation is not modelled yet).
   Every building's bounds count as medium congestion for vapour-cloud explosions.
 
+### Road tankers and LPG trucks
+
+`AddVehicleTank` puts fuel on the vehicles stream's tanker (`ADestructVehicle`, docs/vehicles.md). With a liquid fuel
+each of its four compartments (the lattice's payload groups 0-3, front to back) is a horizontal cylinder; with a
+liquefied gas one pressure tank runs the length of all four (an LPG truck), with its ASME wall and NFPA 58 valve.
+
+- **Size** (estimates): a fuel tank is taken as round with about the area of the elliptical tank that fills 90 % of
+  the lattice's 1.8 by 2.5 m section, 1.91 m across: 17.8 m3 of gasoline (13.2 t) at 90 %, near the 14 t the
+  vehicles stream tested with. An LPG tank, round, fills 90 % of the narrower side: 1.62 m across and 6.9 m long,
+  14.2 m3, 4.0 t of propane half full, with a 10.2 mm wall.
+- **It moves with the truck**: each step the tank's centre and axes come from its nodes, and its holes go with it;
+  liquid from a hole falls from where the hole is to the ground under it.
+- **Its mass is the truck's payload**: as a compartment drains, `SetPayload` takes its fuel off the lattice's nodes.
+- **Tools**: the grinder, torch and lance cut the compartment nearest the point they work on (the trace hits the
+  truck's bump box), as on a storage tank.
+- **Crashes tear it** (estimates): each beam of a compartment's shell, heads or bulkheads (a beam with an end on its
+  nodes) that breaks tears 200 cm2 (a 3 cm split along a 0.6 m cell), up to 0.5 m2, where the lowest broken beam is;
+  an LPG tank's wall, three to four times thicker, 50 cm2 a beam, up to 0.05 m2. A tear below the liquid drains it.
+  Liquid thrown out by the impact itself (surge) is not modelled.
+- **Checked** (`tools/scripts/tanker.txt`, headless):
+  - **Holed with the lance:** the lance holes compartment 1 of a gasoline tanker 0.49 m up its side, 97 cm2.
+    27.4 L/s pours out, the Torricelli flow for the head.
+  - **Drained:** the compartment drains until 1.04 m3 is left, the volume below the hole. The truck's lattice is
+    2662 kg lighter, the 2664 kg of gasoline that left it.
+  - **The LPG truck beside it:** the fire lights and spreads under the LPG truck parked 6 m away. Its relief valve
+    opens at 17.2 bar g after 161 s, and it BLEVEs after 273 s: 3.4 t of propane, an 87 m fireball, 93 kg of TNT.
+  - **The crash:** a second tanker run at 80 km/h into the 10-storey tower's corner column crushes its cab 1.2 m.
+    It breaks 17 beams round its front compartment and tears 0.34 m2 open, at the top of its front head. That is
+    above the liquid, so none drains.
+
 ### Members: the heat interface with the fire stream
 
 Agreed with the fire stream (docs/fire.md): per steel member, per fire step, an exposure `{qInc W/m^2 incident
@@ -105,6 +135,8 @@ tilted flame and a fireball is one large glow; the spill is drawn as flat cells,
 | --- | --- |
 | `fueltank PRODUCT X Y DIAMETER HEIGHT FILL` | A storage tank on the ground (m; FILL a share of its height). |
 | `lpgtank PRODUCT X Y LENGTH DIAMETER FILL YAW` | A pressure tank on saddles 0.6 m high. |
+| `fueltanker PRODUCT X Y YAW FILL` | A road tanker loaded with it (a liquefied gas makes it an LPG truck); the `car` commands drive it. |
+| `fuelload PRODUCT FILL` | Load the tanker the `car` commands drive (one `car crash tanker ...` made, say). |
 | `aimtank TANK HEIGHT` | Look at the tank's shell HEIGHT m above its bottom, on the near side. |
 | `fuelpour PRODUCT X Y M3` | Pour liquid on the ground. |
 | `fuelignite X Y Z` | A burning match there. |
@@ -117,6 +149,7 @@ Products: gasoline (petrol), diesel, jeta, kerosene, crude, heptane, propane (lp
 
 ## Not done yet
 
-Road tankers and LPG trucks (they wait for the vehicles stream: a vehicle's tank is a `Compartment` or a
-`PressureTank`); C4 placed on a tank; jet-fire radiation; BLEVE fragments thrown as debris; wind and weather from the
+Blasts and fireballs don't move or burn vehicles (a BLEVE leaves its truck standing, empty); a road tanker's own
+tank isn't heated by a fire under it (its shell giving way over the liquid, as aluminium ones do); liquid thrown
+out by a crash's surge; C4 placed on a tank; jet-fire radiation; BLEVE fragments thrown as debris; wind and weather from the
 world; members heated by the fire stream's model (the stand-in above); the player taking heat.
