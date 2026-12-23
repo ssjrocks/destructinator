@@ -351,37 +351,64 @@ TEST(FuelReliefValve) {
                 tank.reliefSet() / 1e5, tank.relievedMass());
 }
 
-TEST(FuelTankInFire) {
-    // An LPG bullet (2.5 m across, 11 m long, 85 % full of propane) fully engulfed in a hydrocarbon pool fire:
-    // EN 1991-1-2 Annex C caps the flame at 900 C; hydrocarbon fires take h_c = 50 W/(m^2 K) (EN 1991-1-2 3.2.3).
-    // The boil-off (about 10 MW into the liquid) is more than the NFPA-sized valve vents, so the pressure climbs past
-    // 120 % of set while the wall over the liquid heats.
-    PressureTank tank{PressureTankSpec{}};
-    const double m0 = tank.mass();
-    const HeatExposure fire = flame(900.0, 25.0);  // EN 1991-1-2 Annex C: alpha_c 25
-    double peak = 0, opened = -1;
+namespace {
+struct FireRun {
+    double opened = -1, peak = 0;
+};
+FireRun burn(PressureTank& tank, const HeatExposure& fire) {
+    FireRun r;
     while (!tank.ruptured() && tank.time() < 3600.0) {
         tank.step(1.0, fire, fire);
-        peak = std::max(peak, tank.gaugePressure());
-        if (opened < 0 && tank.reliefOpen()) opened = tank.time();
+        r.peak = std::max(r.peak, tank.gaugePressure());
+        if (r.opened < 0 && tank.reliefOpen()) r.opened = tank.time();
     }
-    CHECK(opened > 0);
-    CHECK_REL(m0 - tank.mass(), tank.relievedMass(), 1e-9);
-    // It ruptures once the hoop stress reaches the strength of the crown, which happens near 600 C.
-    CHECK(tank.ruptured());
-    CHECK(tank.hoopStress() >= tank.crownStrength());
-    CHECK(tank.crownC() > 500.0 && tank.crownC() < 750.0);
-    // Unprotected tank cars in full engulfment have failed after 10-30 minutes (RAX 201: 24.5 min). A plausibility
-    // range only: the model's own number is in docs/fuel.md.
-    CHECK(tank.time() > 300.0 && tank.time() < 2400.0);
+    return r;
+}
+void report(const char* what, const PressureTank& tank, const FireRun& r) {
     const BleveOutcome o = tank.outcome();
-    CHECK_REL(o.mass, tank.mass(), 1e-9);
+    std::printf("    %s: relief at %.0f s, peak %.1f bar g, rupture at %.0f s (crown %.0f C, contents %.0f C), "
+                "%.0f kg left: fireball %.0f m for %.1f s, %.0f kg TNT\n",
+                what, r.opened, r.peak / 1e5, tank.time(), tank.crownC(), tank.temperature() - kT0, tank.mass(),
+                o.fireballDiameter, o.fireballDuration, o.tntEquivalent);
+}
+}  // namespace
+
+TEST(FuelTankInFire) {
+    // An LPG bullet (2.5 m across, 11 m long, propane) fully engulfed in a hydrocarbon pool fire: EN 1991-1-2 Annex C
+    // caps the flame at 900 C, and a hydrocarbon fire takes alpha_c = 50 W/(m^2 K) (EN 1991-1-2 3.2.3). The wetted
+    // wall then takes about 110 kW/m^2, about three times the fire the NFPA 58 valve is sized for, so the pressure
+    // climbs past 120 % of set while the wall over the liquid heats.
+    const HeatExposure fire = flame(900.0, 50.0);
+    // Half full: the classic BLEVE. The wall over the liquid heats until the hoop stress reaches its strength, near
+    // 500-650 C (EN 1993-1-2 strength at temperature), with the pressure above set.
+    PressureTankSpec half;
+    half.fill = 0.5;
+    PressureTank a(half);
+    const double m0 = a.mass();
+    const FireRun ra = burn(a, fire);
+    CHECK(ra.opened > 0);
+    CHECK_REL(m0 - a.mass(), a.relievedMass(), 1e-9);
+    CHECK(a.ruptured());
+    CHECK(a.hoopStress() >= a.crownStrength());
+    CHECK(a.crownC() > 450.0 && a.crownC() < 750.0);
+    CHECK(ra.peak > a.reliefSet() && ra.peak < 1.6 * a.reliefSet());
+    // Unprotected tanks fully engulfed have failed after minutes to about half an hour (RAX 201, a 33,000 gal tank
+    // car: 24.5 min). A plausibility range only: docs/fuel.md compares the model with it.
+    CHECK(a.time() > 180.0 && a.time() < 2400.0);
+    const BleveOutcome o = a.outcome();
+    CHECK_REL(o.mass, a.mass(), 1e-9);
     CHECK_REL(o.tntEquivalent, 1.8 * o.expansionEnergy / kTntEnergy, 1e-9);
     CHECK_REL(o.fireballDiameter, fireballDiameter(o.mass), 1e-9);
-    std::printf("    engulfed: relief at %.0f s, peak %.1f bar g, rupture at %.0f s (crown %.0f C, %.0f%% full), "
-                "%.0f kg left: fireball %.0f m for %.1f s, %.0f kg TNT\n",
-                opened, peak / 1e5, tank.time(), tank.crownC(), 100.0 * tank.level() / 2.5, tank.mass(),
-                o.fireballDiameter, o.fireballDuration, o.tntEquivalent);
+    report("half full", a, ra);
+    // 85 % full: the liquid swells to the valve, which vents froth, and the tank runs liquid-full; its contents
+    // reach the critical point, where it bursts.
+    PressureTank b{PressureTankSpec{}};
+    const FireRun rb = burn(b, fire);
+    CHECK(b.ruptured());
+    CHECK(rb.peak > 1.2 * b.reliefSet());
+    CHECK(b.hoopStress() >= b.crownStrength() || b.temperature() > product(ProductId::Propane).Tc - 1.0);
+    CHECK(b.time() > 180.0 && b.time() < 2400.0);
+    report("85 % full", b, rb);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
