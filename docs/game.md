@@ -114,7 +114,8 @@ comes in. Script commands `boatinfo`, `boathole`, `boataim`, `boatrun` and `boat
 | I or Tab | inspect: the member's role, section, grade, axial force, moment, utilisation, damage; members coloured by utilisation (blue -> green -> yellow -> red, magenta buckled or released) |
 | `,` / `.` / `/` | slower / faster / real time (0.01x to 4x) |
 | P | freeze all structures |
-| B | spawn menu: props (a concrete block, a floor slab, a steel plate, a timber beam, a pallet of bricks) dropped where you look |
+| B | spawn menu (docs/ui.md): props (a concrete block, a floor slab, a steel plate, a timber beam, a pallet of bricks) dropped where you look; the sedan, box truck, city bus, gasoline tanker and LPG truck, storage tanks of six fuels and LPG and butane tanks put on the ground where you look, side on (or a notice why not: no ground in reach, the basin, a slope, something in the way); the workboat's quay; Remove last and Remove all |
+| F1 | the key list (F1 or Esc closes it); Unreal's own F1-F5 view modes are off |
 | Esc | pause menu: resume, settings, report a problem, back to the main menu, quit |
 
 In the crane's cab:

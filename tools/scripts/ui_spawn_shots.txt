@@ -1,0 +1,55 @@
+# Screenshots of the spawn menu (docs/ui.md), offscreen: tools/game.sh -DcScriptFile=$PWD/tools/scripts/ui_spawn_shots.txt
+# The Vehicles, Fuel and Ships tabs; what they put down, side on; the "G get in" hint; a refusal; the key list (F1).
+cam -50 40 1.0 -15 180
+wait 0.5
+ui key B
+wait 1
+ui press Vehicles
+wait 1
+shot spawn_vehicles
+ui press Fuel
+wait 1
+shot spawn_fuel
+ui press Ships
+wait 1
+shot spawn_ships
+ui key Escape
+wait 0.5
+ui spawn sedan
+cam -50 22 1.0 -10 180
+wait 0.1
+ui spawn tank-gasoline
+cam -50 8 1.0 -10 180
+wait 0.1
+ui spawn lpgtank-propane
+cam -30 55 1.0 -12 90
+wait 0.1
+ui spawn tanker
+cam -30 70 1.0 -12 90
+wait 0.1
+ui spawn lpgtruck
+cam -30 85 1.0 -12 90
+wait 0.1
+ui spawn bus
+cam -50 85 1.0 -12 90
+wait 0.1
+ui spawn truck
+cam 0 40 14 -18 180
+wait 3
+shot spawn_set
+cam -53 40 1.0 0 180
+wait 1
+shot spawn_hint
+cam -14 18 1.0 -30 180
+wait 0.3
+ui key B
+wait 0.5
+ui press Fuel
+ui press Diesel tank
+wait 0.5
+shot spawn_refused
+ui key F1
+wait 1
+shot spawn_keys
+ui key F1
+quit

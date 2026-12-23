@@ -1,0 +1,12 @@
+# A screenshot of a sedan put down on West 42nd Street, Bryant Park, offscreen:
+# tools/game.sh --map "/Engine/Maps/Entry?DcMap=bryant-park" -DcScriptFile=$PWD/tools/scripts/ui_spawn_city_shots.txt
+cam -118.2 -160.6 -1.8 -15 -61
+wait 0.5
+ui spawn sedan
+cam -118.2 -160.6 -1.8 -4 -61
+wait 0.1
+ui spawnfail boat
+cam -122.6 -155.3 -1.0 -10 -61
+wait 3
+shot spawn_city
+quit
