@@ -373,9 +373,10 @@ TEST(SoftBodySedanTurns) {
 }
 
 TEST(SoftBodyFullFrontal56) {
-    // NCAP's full-frontal rigid barrier at 56 km/h. Mid-size sedans in NHTSA's tests: dynamic crush 0.55-0.75 m, a
-    // CFC 60 peak of 30-55 g at the rear sills, stopped 55-95 ms after contact, rebound up to a quarter of the speed;
-    // the passenger cell keeps its shape (docs/vehicles.md has the sources).
+    // NCAP's full-frontal rigid barrier at 56 km/h. Published: 86 cars averaged a 28.7 g peak over a 120 ms pulse
+    // (Glass 2002), and mid-size cars' peaks rose and pulses shortened through 2010 (Locey et al. 2012). The bounds
+    // here (dynamic crush 0.55-0.75 m, a CFC 60 peak of 30-55 g on the cabin, stopped in 55-95 ms, some rebound, the
+    // passenger cell keeping its shape) are estimates around those, not one car's test: docs/vehicles.md.
     const Crash r = frontal(sedan(), 56, 5, 9);
     std::printf("  crush %.2f m, peak %.1f g, stopped at %.0f ms, rebound %.1f m/s, left %.2f m, cell %.3f m, "
                 "plastic %.0f %%, %d beams broken\n",
@@ -390,8 +391,9 @@ TEST(SoftBodyFullFrontal56) {
 }
 
 TEST(SoftBodySidePole29) {
-    // Euro NCAP's pole test: 29 km/h sideways into a 254 mm pole at the driver's head. Published crush at the pole of
-    // mid-size sedans: 0.3-0.45 m left after; the pole doesn't reach the far half of the car.
+    // Euro NCAP's former pole test: 29 km/h sideways into a 254 mm pole at the driver's head. The bounds (0.25-0.5 m
+    // left at the pole, the pole not reaching the far half of the car) are estimates, not checked against a published
+    // test's intrusion: docs/vehicles.md.
     double dynamic = 0, residual = 0, peakG = 0;
     sidePole(sedan(), 29, dynamic, residual, peakG);
     std::printf("  pole: in %.2f m at most, %.2f m left, peak %.1f g\n", dynamic, residual, peakG);

@@ -305,7 +305,7 @@ FString ADestructVehicle::Describe() const {
                                  TargetBuilding->IsMemberGone(TargetMember) ? TEXT("gone") : TEXT("standing"));
     // (tools/test_game.sh reads these fields by their order: add new ones at the end.)
     return FString::Printf(TEXT("%s %.1f km/h (top %.1f), gear %d at %.0f rpm, %d of %d wheels down, front crushed %.2f m, "
-                                "%d beams broken, struck structure for %.1f kN s (hardest %.1f in a frame, %d frames), "
+                                "%d beams broken, struck solids for %.1f kN s (hardest %.1f in a frame, %d frames), "
                                 "at (%.1f, %.1f, %.2f) m heading %.0f deg, tilt %.1f deg; step %.2f ms (peak %.2f), %d substeps, "
                                 "%d boxes near%s"),
                            *Kind(), V.speed() * 3.6, TopKmh, V.gear(), V.rpm(), V.wheelsOnGround(), V.wheelCount(),
