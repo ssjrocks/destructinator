@@ -182,7 +182,7 @@ TEST(every_archetype_stands_under_its_design_loads) {
 
 TEST(every_archetype_comes_to_rest_in_the_dynamic_solver) {
     // Started from its static state under the game's loads, each one stays as it is: nothing breaks, nothing falls,
-    // and it comes to rest (a supertall sways for a few seconds first: its first mode is about 4 s, damped at 0.5 /s).
+    // and it comes to rest.
     for (const Case& k : archetypeCases()) {
         const ArchetypeBuilding b = designArchetype(k.rec);
         const SolveResult st = solveStatic(b.model);
@@ -194,6 +194,10 @@ TEST(every_archetype_comes_to_rest_in_the_dynamic_solver) {
         f.startFromStatic(st);
         const auto t0 = std::chrono::steady_clock::now();
         double t = 0;
+        // 15 s, not the few seconds the others need, for the supertall: started from static it sways about 14 mm at the
+        // roof (its ~4 s first mode) and takes 8 s to rest. That is a known start-up mismatch between the static and
+        // dynamic models, under investigation in DynamicFrame (2026-12-24), not how it should behave: a frame started
+        // from its static state should already be at rest.
         while (t < 15.0 && !(t >= 1.0 && f.atRest())) {
             f.advance(0.5), t += 0.5;
             if (std::getenv("DC_ARCHETYPE_DEBUG")) {

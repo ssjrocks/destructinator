@@ -175,8 +175,9 @@ in `DynamicFrame` started from it with no member released:
 | flat slab, 14, 1975 | 1.00 / 0.59 | 0.71 s | 1.5 s | 0.56 ms |
 | warehouse, 1980 | 0.93 / 0.40 | 1 ms | 1.5 s | 2.22 ms |
 
-The supertall sways first, its first mode about 4 s at the solver's mass damping of 0.5 /s, about 14 mm at the roof.
-It comes from the small difference between the static and the dynamic load model.
+The supertall sways first, about 14 mm at the roof in its first mode (about 4 s). That is a known start-up mismatch
+between the static and dynamic models, under investigation in `DynamicFrame`: a frame started from its static state
+should already be at rest. Until then the test allows it 15 s.
 
 Five Midtown footprints give sensible grids and members:
 
