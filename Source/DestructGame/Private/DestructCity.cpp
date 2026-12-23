@@ -1253,20 +1253,21 @@ void ADestructCity::UpdateLive(double Now) {
 
     if (Now < L.NextScan) return;
     L.NextScan = Now + 0.25;
-    if (CVarBreakable.GetValueOnGameThread() == 0) return;
+    // Off, nothing wants buildings live but scripts: untouched ones go back to massing.
+    const bool bOn = CVarBreakable.GetValueOnGameThread() != 0;
     UWorld* World = GetWorld();
     APawn* Pawn = UGameplayStatics::GetPlayerPawn(World, 0);
     // What wants buildings live, with a priority (m, lowest first).
     TMap<int32, double> Wanted;
     TSet<int32> Urgent;
-    if (Pawn) {
+    if (Pawn && bOn) {
         const FVector2D P = MapOf(Pawn->GetActorLocation());
         BuildingsNear(L, BuildingBox, FBox2D(P, P), CVarLiveRadius.GetValueOnGameThread(), Wanted);
         AddDebrisGround(FBox2D(P, P).ExpandBy(150.0));  // what the player knocks loose lands on the street
     }
     // The building the player aims at, as far as a tool reaches: its massing, or the frame of a live one (which only
     // the debris world's boxes stand for), whichever is nearer.
-    if (APlayerController* PC = World->GetFirstPlayerController()) {
+    if (APlayerController* PC = bOn ? World->GetFirstPlayerController() : nullptr) {
         FVector Eye;
         FRotator Rot;
         PC->GetPlayerViewPoint(Eye, Rot);
@@ -1295,7 +1296,7 @@ void ADestructCity::UpdateLive(double Now) {
     // progressive collapse spreads its rubble about half its height round it) goes live now.
     for (auto& KV : L.Entries) {
         const ADestructBuilding* B = KV.Value.Actor.Get();
-        if (KV.Value.State != EState::Live || !B || B->IsAtRest() || MembersDamaged(KV.Key) == 0) continue;
+        if (!bOn || KV.Value.State != EState::Live || !B || B->IsAtRest() || MembersDamaged(KV.Key) == 0) continue;
         TMap<int32, double> Near;
         BuildingsNear(L, BuildingBox, BuildingBox[KV.Key], FMath::Max(15.0, 0.75 * DrawHeight(Map->buildings[KV.Key])), Near);
         for (const auto& N : Near) {
@@ -1331,7 +1332,7 @@ void ADestructCity::UpdateLive(double Now) {
         for (auto& KV : L.Entries) {
             const FCityLive::FEntry& E = KV.Value;
             const ADestructBuilding* B = E.Actor.Get();
-            if (E.State == EState::Live && !E.bHeld && Now - E.LastWanted > kForget && B && B->IsAtRest() &&
+            if (E.State == EState::Live && !E.bHeld && (!bOn || Now - E.LastWanted > kForget) && B && B->IsAtRest() &&
                 MembersDamaged(KV.Key) == 0)
                 Back.Add(KV.Key);
         }
@@ -1503,7 +1504,7 @@ bool ADestructCity::RunCommand(UWorld* World, const TArray<FString>& A) {
     const FString& Cmd = A[0];
     if (!C || !C->Map || !C->Live) {
         UE_LOG(LogDestructCity, Error, TEXT("DcScript: %s: no city loaded"), *Cmd);
-        return Cmd == TEXT("citybuilding") || Cmd == TEXT("citycut") || Cmd == TEXT("cityinfo");
+        return Cmd == TEXT("citybuilding") || Cmd == TEXT("citycut") || Cmd == TEXT("cityinfo") || Cmd == TEXT("citydebris");
     }
     FCityLive& L = *C->Live;
     if (Cmd == TEXT("citybuilding") && A.Num() == 3) {
@@ -1555,12 +1556,27 @@ bool ADestructCity::RunCommand(UWorld* World, const TArray<FString>& A) {
         UE_LOG(LogDestructCity, Log, TEXT("DcScript: city building %d: %d columns and walls cut on storeys %d to %d"), I, Cut, S0, S1);
         return true;
     }
+    if (Cmd == TEXT("citydebris") && A.Num() == 4) {
+        // citydebris X Y R: the debris within R m across the ground of map point (X, Y), against all of it.
+        const ADestructDebris* D = ADestructDebris::Get(World);
+        double Kg = 0, AllKg = 0;
+        FVector Centre, AllCentre;
+        const int32 N = D ? D->MassNear(C->ToWorld(F(1), F(2), C->OriginZ), F(3), Kg, Centre) : 0;
+        const int32 All = D ? D->MassNear(C->ToWorld(F(1), F(2), C->OriginZ), 1e6, AllKg, AllCentre) : 0;
+        UE_LOG(LogDestructCity, Log, TEXT("DcScript: city debris within %.0f m of (%.1f, %.1f): %d of %d pieces, %.0f of %.0f t"),
+               F(3), F(1), F(2), N, All, Kg / 1000.0, AllKg / 1000.0);
+        return true;
+    }
     if (Cmd == TEXT("cityinfo") && A.Num() == 1) {
+        double SimMs = 0;
+        for (const auto& KV : L.Entries)
+            if (const ADestructBuilding* B = KV.Value.Actor.Get()) SimMs += B->LastSimMs;
         UE_LOG(LogDestructCity, Log,
-               TEXT("DcScript: city breakable buildings: %d live, %d designing, %d queued, %d ready; %d designs (slowest %.2f s), "
-                    "%d failed, %d swaps (spawn up to %.1f ms, swap up to %.1f ms), %d back to massing; %d ground tiles in the debris world"),
-               L.Count(EState::Live), L.Count(EState::Designing), L.Count(EState::Queued), L.Count(EState::Ready), L.Designs,
-               L.DesignSecondsMax, L.Failures, L.Swaps, L.SpawnMsMax, L.SwapMsMax, L.Reverts, L.GroundInDebris.Num());
+               TEXT("DcScript: city breakable buildings: %d live (their simulation %.2f ms last frame), %d designing, %d queued, "
+                    "%d ready; %d designs (slowest %.2f s), %d failed, %d swaps (spawn up to %.1f ms, swap up to %.1f ms), %d back "
+                    "to massing; %d ground tiles in the debris world"),
+               L.Count(EState::Live), SimMs, L.Count(EState::Designing), L.Count(EState::Queued), L.Count(EState::Ready),
+               L.Designs, L.DesignSecondsMax, L.Failures, L.Swaps, L.SpawnMsMax, L.SwapMsMax, L.Reverts, L.GroundInDebris.Num());
         TArray<int32> Keys;
         L.Entries.GetKeys(Keys);
         Keys.Sort();

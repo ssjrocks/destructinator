@@ -635,6 +635,32 @@ else
     check2 "the player starts on the sidewalk"   "$(echo "$first" | awk '{print ($4 >= 0.1 && $4 <= 0.2 && $3 <= 0.05 && $5 == "Walking")}')" "x y, m over the floor, floor over the terrain, movement: $first"
     check2 "and walks 10 m along it"             "$(echo "$first $last" | awk '{print (sqrt(($6 - $1)^2 + ($7 - $2)^2) >= 10 && $9 >= 0.1 && $9 <= 0.2 && $10 == "Walking")}')" "from $first to $last"
     errors
+
+    # Breakable city buildings (docs/maps.md, "Breakable buildings"): tools/scripts/city_break.txt has the 6-storey
+    # building of 1930 south of 42nd Street (building 267) and its neighbours made breakable as the player stands by
+    # them, cuts its two lowest storeys, and checks that it comes down, that its neighbours stand and that its pile
+    # comes to rest on the street and the ground round it, mostly on its own site.
+    run city_break "$@" --map "/Engine/Maps/Entry?DcMap=bryant-park" || { echo "test_game: the city break run failed" >&2; exit 1; }
+    expect "city break script ran to the end"     'DcScript: quit'
+    expect "the building goes live"               'city: building 267 \(record 267, .*\) live: designed in'
+    lives=$(grep -cE 'city: building [0-9]+ \(record [0-9]+, .*\) live: designed in' "$log")
+    check2 "and its neighbours round the player"  "$(echo "$lives" | awk '{print ($1 >= 4)}')" "buildings gone live: $lives"
+    cut=$(grep -oE 'city building 267: [0-9]+ columns and walls cut' "$log" | grep -oE '[0-9]+ columns' | grep -oE '^[0-9]+')
+    check2 "its two lowest storeys are cut"       "$(echo "${cut:-0}" | awk '{print ($1 >= 10)}')" "members cut: ${cut:-?}"
+    # The last cityinfo: each live building's mass centre against where it was when it went live, m.
+    blk=$(awk '/DcScript: city breakable buildings:/ {b = ""} /DcScript: city building [0-9]+ \(record/ {b = b $0 "\n"} END {printf "%s", b}' "$log")
+    drop=$(echo "$blk" | grep 'city building 267 (' | grep -oE '[-+][0-9.]+ m\)$' | grep -oE '[-+][0-9.]+')
+    check2 "it comes down"                        "$(echo "${drop:-0}" | awk '{print ($1 <= -5)}')" "its mass centre moved ${drop:-?} m"
+    others=$(echo "$blk" | grep -v 'city building 267 (' | grep -oE '[-+][0-9.]+ m\)$' | grep -oE '[-+][0-9.]+')
+    check2 "its neighbours stand"                 "$(echo "$others" | awk 'NF {n++; if ($1 < -0.5 || $1 > 0.5) f = 1} END {print (n >= 3 && !f)}')" "their mass centres moved (m): $(echo $others)"
+    expect "it comes to rest"                     'DcScript: all buildings at rest'
+    pile=$(grep -oE 'DcScript: [0-9]+ debris pieces, [0-9]+ moving, centres at -?[0-9.]+ to -?[0-9.]+ m, fastest [0-9.]+' "$log" | tail -1)
+    lowv=$(echo "$pile" | sed -E 's/.*centres at (-?[0-9.]+) to .*fastest ([0-9.]+)$/\1 \2/')
+    # (The street there is 1.6 m below the map's origin height, world z = 0.)
+    check2 "its pile rests on the street"         "$(echo "${lowv:--99 99}" | awk '{print ($1 >= -4 && $2 <= 0.5)}')" "${pile:-no debrisinfo}"
+    near=$(grep -oE 'city debris within 40 m .*' "$log" | tail -1 | sed -E 's/.*: ([0-9]+) of ([0-9]+) pieces, ([0-9]+) of ([0-9]+) t$/\3 \4/')
+    check2 "mostly on its own site"               "$(echo "${near:-0 0}" | awk '{print ($2 > 0 && $1 >= 0.8 * $2)}')" "t within 40 m, of all: ${near:-?}"
+    errors
 fi
 
 # What stands in the test block when it is played: all of it placed, nothing leaking, and the player can drive the sedan.

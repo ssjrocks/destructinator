@@ -84,8 +84,9 @@ public:
     // Breakable buildings (docs/maps.md, "Breakable buildings"): a building near the player, or one a collapsing
     // neighbour's debris may reach, is designed from its record on a worker thread (DestructCore's ArchetypeDesigner)
     // and an ADestructBuilding takes its massing's place; an untouched one at rest goes back to massing once the
-    // player has moved away. Script commands "citybuilding X Y", "cityhold X Y", "citycut X Y STOREYS" and
-    // "cityinfo" (map metres); false for other commands.
+    // player has moved away. Script commands (map metres): "citybuilding X Y" makes the building there live and keeps
+    // it so, "citycut X Y S0 S1" cuts its columns and walls on storeys S0 to S1, "citydebris X Y R" logs the debris
+    // within R m, "cityinfo" each live building's state; false for other commands. "citywait" is DestructGameMode's.
     static bool RunCommand(UWorld* World, const TArray<FString>& Args);
     bool IsDesigning() const;                    // a design under way, or one a script asked for not yet live
     int32 BuildingAt(double X, double Y) const;  // the building whose footprint holds a map point, or INDEX_NONE

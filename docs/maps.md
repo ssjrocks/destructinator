@@ -161,6 +161,50 @@ Found while building it (Unreal 5.9):
   `UDestructCityMesh` returns a hash of its colliding triangles.
 - Triangles keep the map's counter-clockwise order: `ToWorld`'s y flip and Unreal's left-handed view cancel.
 
+## Breakable buildings
+
+Any building on a city map can be broken. Until the player has business with it, a building is massing: prisms of
+its footprint (or its parts) in its tile's massing mesh. A building goes live when the player comes within 60 m of
+its footprint (`dc.City.LiveRadius`), aims at it from up to 400 m (as far as the tools reach; a live one is found
+through the debris world's boxes, since its members have no collision of their own), or when a building coming down
+is within three quarters of its own height of it (at least 15 m: a progressive collapse spreads its rubble about half
+its height round it). The city then designs its structure from its record on a thread of its own
+(`designArchetype`, docs/archetypes.md; two at once, `dc.City.DesignThreads`), the most wanted first, and swaps an
+`ADestructBuilding` in for the massing: the building is spawned where the design stands (`SetArchetypeDesign`,
+`ArchetypeTransform`) and in the same frame its tile's massing mesh is rebuilt without it, its collision cooked on a
+worker while the old collision stays. Up to 8 buildings are live at once (`dc.City.MaxLive`); one a collapse may
+reach goes live past that, up to 16. An untouched building at rest that nothing has wanted for 5 s goes back to
+massing and keeps its design for the next time; a damaged one stays live. `dc.City.Breakable 0` turns it off (and
+sends the untouched ones back).
+
+On a city map the debris world has no flat ground. The ground tiles round the player and round each live building
+(each 250 m tile's terrain, streets, sidewalks and kerbs as one fixed triangle mesh) and the massing of every
+building within reach of a live one go into it as mesh solids (`ADestructDebris::AddMeshSolid`), so rubble lands on
+the street, the terrain and the buildings next door; a building going live takes its massing's solid out and one
+going back puts it in again. A destroyed `ADestructBuilding` takes its boxes out of the debris world with it.
+
+Script commands (map metres): `citybuilding X Y` makes the building at that point live and keeps it so,
+`citycut X Y S0 S1` cuts every column and wall of its storeys S0 to S1 (0 the ground storey), `citydebris X Y R` logs
+the debris within R m against all of it, `cityinfo` each live building's state (at rest, members damaged or gone, the
+frame's mass and how far its centre has moved since it went live) and the swap counts and times, and `citywait S`
+waits until the designs asked for are live. `tools/scripts/city_break.txt` (in `tools/test_game.sh`) brings down the
+6-storey building of 1930 south of 42nd Street on Bryant Park by cutting its two lowest storeys, and checks that it
+falls, that its neighbours stand and that its pile comes to rest on the street. `bench_city_live.txt` measures
+Midtown's frame time with buildings live round the player.
+
+Measured on Bryant Park (headless, from the map's start on 42nd Street): 8 buildings go live round the player, each
+designed in 0.03-0.83 s (a 4-storey brick building 0.03 s, the 23-storey hotel 0.83 s, a 33-storey flat slab of 2018
+8.7 s) and spawned in 9-150 ms (390 ms for the 33-storey one, 4455 members); rebuilding a tile's massing and the
+debris solids takes 1-6 ms. Cut through its two lowest storeys, the 6-storey building's frame comes down 13 m, its 8
+neighbours stand untouched, and 140 of its 152 t of debris lies within 40 m of it. A live building at rest costs no
+simulation time (0.00 ms a frame for all 8).
+
+Not yet: the structure is the archetype's, a rectangular grid fitted to the footprint's main axis, so a building with
+setbacks or an odd footprint changes shape when it goes live, and live buildings look like the test block's frames
+until the era facades of the building look (PR #9) are on them. The spawn itself (frame set-up and drawing on the
+game thread) is a hitch of 0.1-0.4 s for the larger buildings. Designs are made on demand; storing them with the map
+(which needs a way to save archetype models) would make big towers ready at once.
+
 ## Licence
 
 The maps are derived from OpenStreetMap, so each `maps/*.dcmap` is a Derivative Database under the Open Database
