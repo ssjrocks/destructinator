@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "DestructCharacter.h"
 
+#include "DestructBoat.h"
 #include "DestructBuilding.h"
 #include "DestructCrane.h"
 #include "DestructDebris.h"
@@ -473,6 +474,7 @@ bool ADestructCharacter::TraceView(FHitResult& Hit, const FVector& Start, const 
 
 void ADestructCharacter::UpdateTarget() {
     TargetBuilding.Reset();
+    TargetBoat.Reset();
     TargetMember = INDEX_NONE;
     TargetSlab = INDEX_NONE;
     TargetDistance = 0.f;
@@ -482,6 +484,11 @@ void ADestructCharacter::UpdateTarget() {
     const FVector End = Start + GetViewRotation().Vector() * 30000.0;  // inspect reaches 300 m
     FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructTarget), false, this);
     if (!TraceView(TargetHit, Start, End, Params)) return;
+    if (ADestructBoat* Boat = Cast<ADestructBoat>(TargetHit.GetActor())) {
+        TargetBoat = Boat;
+        TargetDistance = TargetHit.Distance;
+        return;
+    }
     if (ADestructBuilding* B = Cast<ADestructBuilding>(TargetHit.GetActor())) {
         const int32 M = B->MemberFromHit(TargetHit);
         if (M != INDEX_NONE && !B->IsMemberGone(M)) {
@@ -498,6 +505,23 @@ void ADestructCharacter::UpdateTarget() {
 
 void ADestructCharacter::UseTool(float DeltaSeconds) {
     const FDestructToolSpec& Spec = DestructToolSpec(Tool);
+    if (ADestructBoat* Boat = TargetBoat.Get(); Boat && TargetDistance <= Spec.Reach * 100.f) {
+        // A boat's steel plate: the cutting tools' kerf through it, m (the grinder's disc, the torch's jet, the
+        // lance's burning rod); the hammers and the breaker only ring on it.
+        const double Kerf = Tool == EDestructTool::AngleGrinder   ? 0.003
+                            : Tool == EDestructTool::OxyTorch     ? 0.003
+                            : Tool == EDestructTool::ThermalLance ? 0.03
+                                                                  : 0.0;
+        const double Rate = Kerf > 0 ? Spec.CutRate[static_cast<int>(EDestructMaterial::Steel)] *
+                                           FMath::Clamp(CVarToolPower.GetValueOnGameThread(), 1.f, 100.f)
+                                     : 0.0;
+        int32 Blows = 0;
+        if (Spec.BlowsPerSecond > 0)
+            for (BlowTimer += DeltaSeconds; BlowTimer >= 1.f / Spec.BlowsPerSecond; BlowTimer -= 1.f / Spec.BlowsPerSecond) ++Blows;
+        ToolEffects(DeltaSeconds, Blows, EDestructMaterial::Steel, Rate);
+        ToolStatus = Boat->Cut(TargetHit.ImpactPoint, TargetHit.ImpactNormal, Rate * DeltaSeconds, Kerf);
+        return;
+    }
     ADestructBuilding* B = TargetBuilding.Get();
     if (!B || TargetMember == INDEX_NONE || TargetDistance > Spec.Reach * 100.f) {
         ToolStatus = TEXT("nothing in reach");
@@ -602,9 +626,10 @@ void ADestructCharacter::ToolEffects(float DeltaSeconds, int32 Blows, EDestructM
 
 void ADestructCharacter::PlaceCharge() {
     ADestructBuilding* B = TargetBuilding.Get();
-    if (!B || (TargetMember == INDEX_NONE && TargetSlab == INDEX_NONE) ||
+    ADestructBoat* Boat = TargetBoat.Get();
+    if ((!Boat && (!B || (TargetMember == INDEX_NONE && TargetSlab == INDEX_NONE))) ||
         TargetDistance > DestructToolSpec(EDestructTool::C4).Reach * 100.f) {
-        ToolStatus = TEXT("no member or slab in reach to place a charge on");
+        ToolStatus = TEXT("no member, slab or hull in reach to place a charge on");
         return;
     }
     // The block, 28 x 5 x 5 cm, against the member's face.
@@ -619,13 +644,23 @@ void ADestructCharacter::PlaceCharge() {
         UStaticMeshComponent* C = Mesh->GetStaticMeshComponent();
         C->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
         C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        if (UMaterialInterface* Base = B->Members->GetMaterial(0))
+        if (UMaterialInterface* Base = B ? B->Members->GetMaterial(0)
+                                         : LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Destruct/M_Structure.M_Structure")))
             if (UMaterialInstanceDynamic* Mat = UMaterialInstanceDynamic::Create(Base, Mesh)) {
                 Mat->SetVectorParameterValue(TEXT("BaseColor"), FLinearColor(0.75f, 0.72f, 0.58f));
                 Mat->SetScalarParameterValue(TEXT("Metallic"), 0.f);
                 Mat->SetScalarParameterValue(TEXT("Roughness"), 0.7f);
                 C->SetMaterial(0, Mat);
             }
+    }
+    if (Boat) {  // on a boat's hull: it rides with the boat
+        if (Mesh) Mesh->AttachToActor(Boat, FAttachmentTransformRules::KeepWorldTransform);
+        Charges.Add({nullptr, INDEX_NONE, INDEX_NONE, Mesh, Boat});
+        double OnHull = 0;
+        for (const FCharge& Ch : Charges)
+            if (Ch.Boat == TargetBoat) OnHull += kC4BlockKg;
+        ToolStatus = FString::Printf(TEXT("%.2f kg on the hull; right-click to detonate"), OnHull);
+        return;
     }
     if (TargetMember == INDEX_NONE) {
         // On a floor slab: what it takes to blow a hole through it (the breach as deep as the slab is thick).
@@ -658,7 +693,7 @@ void ADestructCharacter::Detonate() {
     // Blocks within 50 cm of each other go off as one charge.
     struct FGroup {
         FVector At = FVector::ZeroVector, Normal = FVector::ZeroVector;
-        double Kg = 0;
+        double Kg = 0, OnHull = 0;
         int32 N = 0;
         TMap<TPair<ADestructBuilding*, int32>, double> OnMember, OnSlab;
     };
@@ -675,6 +710,7 @@ void ADestructCharacter::Detonate() {
         G->Normal += Normal;
         G->Kg += kC4BlockKg;
         ++G->N;
+        if (Ch.Boat.IsValid()) G->OnHull += kC4BlockKg;
         if (B && Ch.Member != INDEX_NONE) G->OnMember.FindOrAdd({B, Ch.Member}) += kC4BlockKg;
         if (B && Ch.Slab != INDEX_NONE) G->OnSlab.FindOrAdd({B, Ch.Slab}) += kC4BlockKg;
     }
@@ -742,6 +778,7 @@ void ADestructCharacter::Detonate() {
         const int32 Thrown = D ? D->ApplyBlast(G.At, KgTnt, Fragments) : 0;
         double Given = 0;
         for (TActorIterator<ADestructBuilding> It(GetWorld()); It; ++It) Given += It->ApplyBlast(G.At, KgTnt);
+        if (ADestructBoat* Boat = ADestructBoat::Get(GetWorld())) Boat->ApplyBlast(G.At, G.Normal, G.OnHull, KgTnt);
         TakeBlast(G.At, KgTnt);
         if (FX) FX->Explosion(G.At, G.Normal, KgTnt, Dust);
         UE_LOG(LogDestructPlayer, Log,

@@ -3,6 +3,7 @@
 
 #include "GameFramework/CharacterMovementComponent.h"
 
+#include "DestructBoat.h"
 #include "DestructBuilding.h"
 #include "DestructCrane.h"
 #include "DestructCharacter.h"
@@ -414,6 +415,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
             UE_LOG(LogDestructScript, Log, TEXT("DcScript: report %s"), bSent ? TEXT("sent") : TEXT("not sent (queued or reports off)"));
             if (ADestructGameMode* Self = Weak.Get()) Self->bReportAnswered = true;
         });
+    } else if (Cmd.StartsWith(TEXT("boat"))) {  // the boat in the test basin (DestructBoat.h)
+        if (!ADestructBoat::RunCommand(GetWorld(), A)) return false;
     } else if (Cmd == TEXT("quit")) {
         if (PC) PC->ConsoleCommand(TEXT("quit"));
     } else {

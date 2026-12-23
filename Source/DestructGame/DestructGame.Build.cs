@@ -14,7 +14,7 @@ public class DestructGame : ModuleRules
 			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "DestructCore"
 		});
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"DestructReports", "EngineSettings", "HTTP", "Json", "Slate", "SlateCore"
+			"DestructReports", "EngineSettings", "HTTP", "Json", "ProceduralMeshComponent", "Slate", "SlateCore"
 		});
 	}
 }
