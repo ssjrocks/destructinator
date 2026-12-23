@@ -20,6 +20,7 @@
 #include "DestructReportDialog.h"
 #include "DestructReports.h"
 #include "DestructDebris.h"
+#include "DestructFire.h"
 #include "DestructFuel.h"
 #include "Misc/App.h"
 #include "DestructUpdateCheck.h"
@@ -537,6 +538,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         });
     } else if (Cmd.StartsWith(TEXT("boat"))) {  // the boat in the test basin (DestructBoat.h)
         if (!ADestructBoat::RunCommand(GetWorld(), A)) return false;
+    } else if (Cmd.StartsWith(TEXT("fire"))) {  // a building on fire (DestructFire.h)
+        if (!UDestructFire::RunCommand(GetWorld(), A, Buildings())) return false;
     } else if (Cmd.StartsWith(TEXT("fuel")) || Cmd == TEXT("lpgtank") || Cmd == TEXT("aimtank")) {
         return RunFuel(A, Player);
     } else if (Cmd == TEXT("ui") && A.Num() >= 2) {

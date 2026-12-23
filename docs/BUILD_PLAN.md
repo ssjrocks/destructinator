@@ -97,12 +97,18 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 
 ## M3: Fire and fuel
 
-- [ ] Compartment zone fire model, spread, heating of members, fire-induced collapse.
+- [x] Compartment zone fire model, spread, heating of members, fire-induced collapse.
+  A two-zone/one-zone model per bay and storey (EN 1991-1-2 Annexes A, B, D, E), spread through doorways, across
+  open plan, up the facade and through fallen floors; members heated by EN 1993-1-2, EN 1992-1-2 and EN 1995-1-2
+  and weakened through `DynamicFrame::setMemberFire`. Checked in `core/tests/FireTests.cpp`. In the game
+  (`tools/scripts/fire.txt`), a shop fire on the steel tower's bare first floor: its beams yield and give way, and
+  the floor falls at about 20 min. No tensile membrane action; no Cardington comparison (papers paywalled);
+  concrete regains its strength on cooling; no player tool yet (the `fire` command). See docs/fire.md.
 - [ ] Smoke and fire volumes from the fire models.
 - [x] Fuel tanks with compartments, orifice drainage, shallow-water spills, pool fires, radiant heating.
   Core models checked in `core/tests/FuelTests.cpp`; in the game, a gasoline storage tank holed with the lance
-  pours, lights and burns as a pool fire that heats a steel column (`tools/scripts/fuel.txt`). Members are heated by
-  a stand-in that logs their temperature until the fire stream's member heating takes the exposure (docs/fuel.md).
+  pours, lights and burns as a pool fire that heats a steel column (`tools/scripts/fuel.txt`). The fire's member
+  heating takes the exposure (docs/fire.md), so the column heats by EN 1993-1-2 and weakens in the frame.
 - [ ] Gasoline tanker, LPG truck (BLEVE), storage tanks; vapour-cloud explosions.
   Done: storage tanks, pressurised LPG tanks that BLEVE in a fire (`tools/scripts/fuel_bleve.txt`), vapour clouds,
   flash fires and vapour-cloud explosions (core). Waiting: the tankers and the LPG truck (vehicles stream).
