@@ -46,6 +46,10 @@ public:
     // is still what collides). Returns its slot, or INDEX_NONE.
     int32 AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
                    const FVector& SpinRadS = FVector::ZeroVector, int32 Shape = 0);
+    // AddPiece at the end of this frame, in this actor's tick: AddPiece now waits for the step running alongside the
+    // buildings' (StepsAlongside), this doesn't. For debris that may as well fall a frame later: a facade's glass.
+    void AddPieceLater(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
+                       const FVector& SpinRadS, int32 Shape);
     // An explosion of KgTnt of TNT at a world location (cm): pieces in reach are thrown (DestructCore's
     // DebrisWorld::applyBlast), except the slots in Skip. Returns how many moved.
     int32 ApplyBlast(const FVector& WorldLocation, double KgTnt, TArray<uint32> Skip = {});
@@ -133,6 +137,14 @@ private:
     // Each piece is drawn as an instance of its shape's mesh (Shapes[0], Pieces, the plain box).
     TArray<uint8> SlotShape;  // per slot
     TArray<int32> SlotInst;   // per slot: its instance in Shapes[SlotShape], INDEX_NONE when it has none
+    struct FLaterPiece {
+        FTransform World;
+        double MassKg;
+        FVector Velocity, Spin;
+        TArray<float, TInlineAllocator<10>> Look;
+        int32 Shape;
+    };
+    TArray<FLaterPiece> Later;  // AddPieceLater's, added in Tick
     struct FShapeInstances {
         TArray<int32> Slot;  // per instance: the slot it draws, INDEX_NONE when free
         TArray<int32> Free;

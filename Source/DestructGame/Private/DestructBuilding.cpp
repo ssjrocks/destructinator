@@ -967,6 +967,15 @@ int32 ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, con
     return D->AddPiece(World, MassKg, Velocity, MakeArrayView(Data, kCustomFloats), Spin, static_cast<int32>(Shape));
 }
 
+void ADestructBuilding::SpawnDebrisLater(const FTransform& World, double MassKg, const FVector& Velocity, const FKitLook& Look,
+                                         EKitMesh Shape, const FVector& Spin) {
+    if (ADestructDebris* D = Debris()) {
+        float Data[kCustomFloats];
+        Look.Write(Data);
+        D->AddPieceLater(World, MassKg, Velocity, MakeArrayView(Data, kCustomFloats), Spin, static_cast<int32>(Shape));
+    }
+}
+
 void ADestructBuilding::SetDebrisLoads(TArrayView<const FDebrisLoad> Loads, double Seconds) {
     // Debris resting on members and slabs becomes mass on their nodes (it moves with them and weighs on them);
     // then what landed this step strikes, node and debris together.

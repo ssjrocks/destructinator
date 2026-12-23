@@ -26,7 +26,7 @@ const FTransform kHidden(FQuat::Identity, FVector(0, 0, -100000.0), FVector(1e-3
 constexpr float kMinMove2 = 0.3f * 0.3f;  // cm^2: as SyncInstances, 3 mm isn't worth a transform update
 
 // Debris a building's facade may throw: in one frame (more waits for the next), and in all (more just goes).
-constexpr int32 kShardsPerFrame = 300, kPiecesPerFrame = 120, kShardsMax = 4000, kPiecesMax = 3000;
+constexpr int32 kShardsPerFrame = 120, kPiecesPerFrame = 60, kShardsMax = 800, kPiecesMax = 1000;
 constexpr double kSound = 340.0;  // m/s: a blast's wave reaches a pane r m off r / 340 s after the charge (near it,
                                   // faster; this is when the far panes go)
 
@@ -266,6 +266,7 @@ void FDestructFacade::Create() {
                         if (bLast) Add(1, EKind::Cladding, EKitMesh::Chunk, W - 0.5 * Pw, Ext1(E, Out0), Out0, E, 0, H, PierL, PierKg);
                         const int32 NWin = FMath::Max(1, FMath::RoundToInt((W - Pw) / 1.75));
                         const double WW = (W - Pw - (NWin - 1) * Inner) / NWin;
+                        Pn.Module = static_cast<float>(WW);
                         const double VS = bBase ? 0.6 : 0.9, VH = bBase ? H - 0.5 : H - 0.9;
                         Add(0, EKind::Cladding, SpFalls, 0.5 * Pw, W - 0.5 * Pw, Out0, Face, 0, VS, SpL, SpKg);
                         Add(0, EKind::Cladding, SpFalls, 0.5 * Pw, W - 0.5 * Pw, Out0, Face, VH, H, bBase ? kLimestone : SpL, SpKg);
@@ -292,10 +293,15 @@ void FDestructFacade::Create() {
                         const double E = Out0 + Dc, GW = Out0 + 0.07;
                         const int32 NM = FMath::Max(1, FMath::RoundToInt(W / 1.5));
                         const double MW = W / NM;
+                        Pn.Module = static_cast<float>(MW);
                         const double VS = S == 0 ? 0.15 : 0.85, VH = H - 0.45;
-                        if (S > 0)
-                            Add(0, EKind::Glass, EKitMesh::GlassShard, 0, W, GW - 0.006, GW + 0.006, 0, VS, kSpandrelGlass, kGlassKg);
-                        Add(0, EKind::Glass, EKitMesh::GlassShard, 0, W, GW - 0.006, GW + 0.006, VH, H, kSpandrelGlass, kGlassKg);
+                        for (int32 K = 0; K < NM; ++K) {
+                            if (S > 0)
+                                Add(0, EKind::Glass, EKitMesh::GlassShard, K * MW + 0.03, (K + 1) * MW - 0.03, GW - 0.006, GW + 0.006, 0, VS,
+                                    kSpandrelGlass, kGlassKg);
+                            Add(0, EKind::Glass, EKitMesh::GlassShard, K * MW + 0.03, (K + 1) * MW - 0.03, GW - 0.006, GW + 0.006, VH, H,
+                                kSpandrelGlass, kGlassKg);
+                        }
                         for (int32 K = 0; K < NM; ++K) Glass(K * MW + 0.03, (K + 1) * MW - 0.03, GW - 0.005, GW + 0.005, VS + 0.03, VH - 0.03, kBronzeGlass);
                         for (int32 K = bFirst ? 1 : 0; K < NM; ++K)
                             Add(0, EKind::Frame, EKitMesh::Box, K * MW - 0.5 * Mw, K * MW + 0.5 * Mw, Out0, E, 0, H, kBronze, kMullionKg);
@@ -323,6 +329,7 @@ void FDestructFacade::Create() {
                         if (bTop) Add(0, EKind::Cladding, EKitMesh::Chunk, U0, U1, Out0, E, H - 0.2, H + 0.9, kWhiteBand, kBandKg);
                         const int32 NM = FMath::Max(1, FMath::RoundToInt(W / 1.5));
                         const double MW = W / NM, V0 = S > 0 ? 0.3 : 0.0, V1 = H - 0.2;
+                        Pn.Module = static_cast<float>(MW);
                         for (int32 K = 0; K < NM; ++K) Glass(K * MW + 0.02, (K + 1) * MW - 0.02, GW - 0.005, GW + 0.005, V0, V1, kBlueGlass);
                         for (int32 K = bFirst ? 1 : 0; K < NM; ++K)
                             Add(0, EKind::Frame, EKitMesh::Box, K * MW - 0.025, K * MW + 0.025, Out0 + 0.05, Out0 + Dm, V0, V1, kSilver, kMullionKg);
@@ -337,6 +344,7 @@ void FDestructFacade::Create() {
                         const double T2 = 0.5 * B.WalkupDesign->thickness[FMath::Min(S, int32(B.WalkupDesign->thickness.size()) - 1)];
                         const double U0 = HL, U1 = W - HR;
                         const double VB = S == 0 ? 0.0 : Band, VT = H - Band;
+                        Pn.Module = static_cast<float>(U1 - U0);
                         const double Set = T2 - 0.15;  // the window, 15 cm back from the face
                         if (S == 0 && F.bFront) {
                             if (A == (NL - 1) / 2) {
@@ -375,6 +383,7 @@ void FDestructFacade::Create() {
                         const double T2 = 0.5 * Wall;
                         const double U0 = HL, U1 = W - HR;
                         const double V0 = 0.5 * Band, V1 = H - 0.5 * Band;
+                        Pn.Module = static_cast<float>(U1 - U0);
                         if (S == 0) Add(0, EKind::Cladding, EKitMesh::Chunk, U0, U1, -T2 + 0.02, T2 - 0.02, 0, V0, kPrecast, kPrecastKg);
                         Window(U0, U1, V0, V1, T2 - 0.085, kBrownAlu, kClearGlass, T2, 0, kPrecast, kPrecastKg);
                         Add(0, EKind::Frame, EKitMesh::Box, U0 - 0.02, U1 + 0.02, T2 - 0.05, T2 + 0.05, V0 - 0.03, V0, kFlashing, kFrameKg);
@@ -472,7 +481,6 @@ void FDestructFacade::DrawLate() {
 
 void FDestructFacade::Sync(bool bAll) {
     if (Panels.IsEmpty()) return;
-    const DynamicFrame& Fr = *B.Frame;
     for (int32 Pid = 0; Pid < Panels.Num(); ++Pid) {
         FPanel& Pn = Panels[Pid];
         if (Pn.State >= 2) continue;
@@ -484,18 +492,30 @@ void FDestructFacade::Sync(bool bAll) {
         // How far it is out of square (racking: the storey's drift), stretched or squeezed along its edges, or out of its
         // plane (one corner off the others'), and whether a corner has come away from every member.
         uint8 Want = Pn.State;
-        for (int32 K = 0; K < 4; ++K)
-            if (Fr.nodeMemberCount(Pn.N[K]) == 0) Want = 2;
-        if (Want < 2) {
+        double Drift = 0, Stretch = 0, Warp = 0, PaneWarp = 0;
+        // (Not "a corner node with no member left": when a connection lets go, the solver moves the member's end to a node
+        // of its own, and the column still stands where the old node was. A member that has gone is MemberGone's.)
+        {
             const double W = Pn.W0 * 100.0, H = Pn.H0 * 100.0;
             const double D1 = FVector::DistSquared(P[0], P[3]), D2 = FVector::DistSquared(P[1], P[2]);
-            const double Drift = FMath::Abs(D1 - D2) / (4.0 * W) / H;
-            const double Stretch = FMath::Max(FMath::Max(FMath::Abs(FVector::Dist(P[0], P[1]) / W - 1.0), FMath::Abs(FVector::Dist(P[2], P[3]) / W - 1.0)),
+            Drift = FMath::Abs(D1 - D2) / (4.0 * W) / H;
+            Stretch = FMath::Max(FMath::Max(FMath::Abs(FVector::Dist(P[0], P[1]) / W - 1.0), FMath::Abs(FVector::Dist(P[2], P[3]) / W - 1.0)),
                                               FMath::Max(FMath::Abs(FVector::Dist(P[0], P[2]) / H - 1.0), FMath::Abs(FVector::Dist(P[1], P[3]) / H - 1.0)));
             const FVector Nrm = FVector::CrossProduct(P[1] - P[0], P[2] - P[0]).GetSafeNormal();
-            const double Warp = FMath::Abs(FVector::DotProduct(P[3] - P[0], Nrm)) / FMath::Sqrt(W * W + H * H);
+            // Warp: one corner out of the others' plane. Frames and cladding span the whole bay and take all of it; a pane
+            // takes its share of the twist (bilinear: in proportion to its width), and turns rigidly with the rest.
+            const double Off = FMath::Abs(FVector::DotProduct(P[3] - P[0], Nrm));
+            const double Mw = FMath::Min<double>(Pn.Module * 100.0, W);
+            Warp = Off / FMath::Sqrt(W * W + H * H);
+            PaneWarp = Off * (Mw / W) / FMath::Sqrt(Mw * Mw + H * H);
             if (Drift > Pn.FrameDrift || Stretch > 0.06 || Warp > 0.06) Want = 2;
-            else if (Want < 1 && (Drift > Pn.GlassDrift || Stretch > 0.02 || Warp > 0.02)) Want = 1;
+            else if (Want < 1 && (Drift > Pn.GlassDrift || Stretch > 0.02 || PaneWarp > 0.02)) Want = 1;
+        }
+        if (Want > Pn.State && LoggedWhy[Want - 1] < 6) {
+            ++LoggedWhy[Want - 1];
+            UE_LOG(LogDestructFacade, Log,
+                   TEXT("%s: facade panel %d (nodes %u %u %u %u) breaks to %d: drift %.4f, stretch %.4f, warp %.4f (a pane's %.4f)"),
+                   *B.GetName(), Pid, Pn.N[0], Pn.N[1], Pn.N[2], Pn.N[3], Want, Drift, Stretch, Warp, PaneWarp);
         }
         if (Want > Pn.State && !Break(Pid, Want, nullptr)) Queue({Pid, Want, 0.0, false, {}});
         if (Pn.State >= 2) continue;
@@ -544,8 +564,14 @@ void FDestructFacade::Queue(const FPending& E) {
 void FDestructFacade::MemberGone(int32 Member) {
     TArray<int32, TInlineAllocator<8>> On;
     PanelsOn.MultiFind(Member, On);
-    for (const int32 Pid : On)
-        if (Panels[Pid].State < 2 && !Break(Pid, 2, nullptr)) Queue({Pid, 2, 0.0, false, {}});
+    for (const int32 Pid : On) {
+        if (Panels[Pid].State >= 2) continue;
+        if (LoggedWhy[1] < 6) {
+            ++LoggedWhy[1];
+            UE_LOG(LogDestructFacade, Log, TEXT("%s: facade panel %d breaks to 2: member %d along its edge has gone"), *B.GetName(), Pid, Member);
+        }
+        if (!Break(Pid, 2, nullptr)) Queue({Pid, 2, 0.0, false, {}});
+    }
 }
 
 void FDestructFacade::ApplyBlast(const FVector& WorldLocation, double KgTnt) {
@@ -615,7 +641,7 @@ bool FDestructFacade::Break(int32 Pid, uint8 Want, const FBlast* Blast) {
         if (!D) continue;
         const FTransform T = PartTransform(Pn, P, Pt);
         if (Pt.Kind == EKind::Glass) Shatter(Pt, I, T, Vel, CamM, Blast, Pn.ArealKg);
-        else Fall(Pt, I, T, Vel, Blast);
+        else Fall(Pt, I, T, Vel, CamM, Blast);
     }
     if (Pn.State < 1) ++BrokenGlass;
     if (Want >= 2) ++BrokenAll;
@@ -626,8 +652,9 @@ bool FDestructFacade::Break(int32 Pid, uint8 Want, const FBlast* Blast) {
 
 void FDestructFacade::Shatter(const FPart& Pt, int32 Index, const FTransform& T, const FVector& Vel, double CamM, const FBlast* Blast,
                               double ArealKg) {
-    // Shards by how near the camera is (what can be seen breaking), within the frame's and the building's budgets.
-    int32 N = CamM < 20.0 ? 8 : CamM < 50.0 ? 4 : CamM < 120.0 ? 2 : 1;
+    // Shards by how near the camera is (what can be seen breaking: past 100 m a pane is a few pixels, and goes without
+    // any), within the frame's and the building's budgets.
+    int32 N = CamM < 15.0 ? 6 : CamM < 40.0 ? 2 : CamM < 100.0 ? 1 : 0;
     N = FMath::Min(N, FMath::Min(kShardsPerFrame - ShardsFrame, kShardsMax - ShardsAll));
     if (N <= 0) return;
     const FVector S = T.GetScale3D();  // m: along, out, up
@@ -651,21 +678,24 @@ void FDestructFacade::Shatter(const FPart& Pt, int32 Index, const FTransform& T,
             const FVector Spread = FVector(Hash(H, 6) - 0.5, Hash(H, 7) - 0.5, Hash(H, 8) - 0.5) * 60.0 + EY * (30.0 * Hash(H, 9));
             const FVector Spin = FVector(Hash(H, 10) - 0.5, Hash(H, 11) - 0.5, Hash(H, 12) - 0.5) * 12.0;
             const double Kg = SX * SY * ArealKg;
-            B.SpawnDebris(Shard * ToWorld, Kg, ToWorld.TransformVectorNoScale(Vel + Push + Spread), Pt.Look, EKitMesh::GlassShard,
+            B.SpawnDebrisLater(Shard * ToWorld, Kg, ToWorld.TransformVectorNoScale(Vel + Push + Spread), Pt.Look, EKitMesh::GlassShard,
                           ToWorld.TransformVectorNoScale(Spin));
             ++ShardsFrame, ++ShardsAll;
         }
 }
 
-void FDestructFacade::Fall(const FPart& Pt, int32 Index, const FTransform& T, const FVector& Vel, const FBlast* Blast) {
+void FDestructFacade::Fall(const FPart& Pt, int32 Index, const FTransform& T, const FVector& Vel, double CamM, const FBlast* Blast) {
     // Cladding in pieces of about 0.8 m (stone and terracotta as broken lumps, brick still bedded in clusters); bars,
     // frames and cornices whole, or in lengths of up to 2.5 m.
     if (PiecesFrame >= kPiecesPerFrame || PiecesAll >= kPiecesMax) return;
     const FVector S = T.GetScale3D();
     int32 NU = 1, NV = 1;
     if (Pt.Falls == EKitMesh::Chunk || Pt.Falls == EKitMesh::BrickCluster) {
-        NU = FMath::Clamp(FMath::RoundToInt(S.X / 0.8), 1, 6);
-        NV = FMath::Clamp(FMath::RoundToInt(S.Z / 0.8), 1, 6);
+        const double Size = CamM < 30.0 ? 0.8 : 2.0;  // (further off, bigger pieces: the same look for less debris)
+        NU = FMath::Clamp(FMath::RoundToInt(S.X / Size), 1, 6);
+        NV = FMath::Clamp(FMath::RoundToInt(S.Z / Size), 1, 6);
+    } else if (CamM >= 30.0) {
+        // Bars and frames whole.
     } else if (S.X >= S.Z) {
         NU = FMath::Clamp(FMath::CeilToInt(S.X / 2.5), 1, 4);
     } else {
@@ -688,7 +718,7 @@ void FDestructFacade::Fall(const FPart& Pt, int32 Index, const FTransform& T, co
             DestructKit::SetFrame(L, Piece);
             const uint32 H = uint32(Index) * 131u + uint32(I) * 7u + uint32(J);
             const FVector Spin = FVector(Hash(H, 1) - 0.5, Hash(H, 2) - 0.5, Hash(H, 3) - 0.5) * 3.0;
-            B.SpawnDebris(Piece * ToWorld, Pt.Kg / (NU * NV), ToWorld.TransformVectorNoScale(Vel + Push), L, Pt.Falls, ToWorld.TransformVectorNoScale(Spin));
+            B.SpawnDebrisLater(Piece * ToWorld, Pt.Kg / (NU * NV), ToWorld.TransformVectorNoScale(Vel + Push), L, Pt.Falls, ToWorld.TransformVectorNoScale(Spin));
             ++PiecesFrame, ++PiecesAll;
         }
 }

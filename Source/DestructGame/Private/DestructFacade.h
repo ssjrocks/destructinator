@@ -52,6 +52,7 @@ private:
         // which its frames and cladding come away.
         float GlassDrift = 0.01f, FrameDrift = 0.05f, GlassKPa = 6.f, FrameKPa = 30.f;
         float ArealKg = 15.f;  // its glass's mass per m^2 (what a blast's impulse throws)
+        float Module = 1.5f;   // m: its widest pane's frame across it (a pane takes that share of the panel's twist)
         uint8 State = 0;       // 0 whole, 1 its glass gone, 2 all gone
         bool bLate = false;
         FVector3f Synced[4];
@@ -77,7 +78,7 @@ private:
     void Shatter(const FPart& Pt, int32 Index, const FTransform& T, const FVector& Vel, double CamM, const FBlast* Blast, double ArealKg);
     void Queue(const FPending& E);
     void Process();  // the breaks waiting whose time has come, as far as this frame's debris goes
-    void Fall(const FPart& Pt, int32 Index, const FTransform& T, const FVector& Vel, const FBlast* Blast);
+    void Fall(const FPart& Pt, int32 Index, const FTransform& T, const FVector& Vel, double CamM, const FBlast* Blast);
     FVector BlastPush(const FTransform& T, double ArealKg, const FBlast* Blast) const;  // cm/s, component space
 
     ADestructBuilding& B;
@@ -92,4 +93,5 @@ private:
     int32 ShardsFrame = 0, PiecesFrame = 0, ShardsAll = 0, PiecesAll = 0;
     uint64 FrameNo = 0;
     int32 BrokenGlass = 0, BrokenAll = 0, LoggedGlass = 0, LoggedAll = 0;
+    int32 LoggedWhy[2] = {0, 0};  // breaks logged with their cause (the first few of each kind a building)
 };
