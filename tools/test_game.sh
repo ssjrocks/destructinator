@@ -21,6 +21,9 @@
 # stopped by a column and aims at it (the buildings' meshes have no collision: boxes stand in near the player); then
 # tools/scripts/held_c4_test.txt, that every tool is held and moves as it works, that C4 holes a floor slab, and that two blocks of C4 blow a pier
 # out of the walk-up's brick wall, the wall above standing.
+# Then tools/scripts/tool_settings.txt: that the tools' settings (Shift and the mouse wheel; docs/tools.md) change what
+# they do: how fast each cuts, how hard it hits, how deep a disc goes, what plate a torch tip can cut, how much C4 a click
+# places and when it goes off, and the wrecking ball's blow.
 # Then tools/scripts/boat.txt: that the workboat floats upright in the test basin, takes holes from C4 and the lance,
 # floods its hold and settles where the lost-buoyancy model puts it, and holed everywhere sinks to the bed.
 # Then the menus and settings (docs/ui.md): tools/scripts/ui_flow.txt, started at the main menu as the game starts (-DcMenu),
@@ -59,6 +62,11 @@ expect "lance: 13.8 % after 5 s more"          'tool status: 13\.[6-9] % of the 
 expect "five C4 blocks placed"                 'tool status: 2\.85 kg on this member, 2\.3 kg cuts it through'
 expect "C4 cuts the column"                    'Detonated 2\.85 kg of C4 on 1 members, 1 cut through'
 expect "the frame comes to rest"               'DcScript: all buildings at rest'
+after() {  # after DESCRIPTION FIRST THEN: a line matching THEN comes after the first line matching FIRST
+    local n
+    n=$(grep -nE "$2" "$log" | head -1 | cut -d: -f1)
+    if [ -n "$n" ] && tail -n +"$((n + 1))" "$log" | grep -qE "$3"; then echo "ok   $1"; else echo "FAIL $1 (no line matching $3 after $2)"; fail=1; fi
+}
 errors() {  # (a debris piece whose pose a step made NaN is removed, and logged as "went non-finite")
     if grep -qE "DcScript: bad command|wait timed out|Fatal error|Assertion failed|went non-finite" "$log"; then
         echo "FAIL errors in the log:"; grep -E "DcScript: bad command|wait timed out|Fatal error|Assertion failed|went non-finite" "$log" | head -5
@@ -298,6 +306,62 @@ check2 "the tower stands after the floor blast"  "$(echo "$w0" | awk '{for (i = 
 fz=$(grep -oE 'DcScript: target: eye \(-?[0-9.]+, -?[0-9.]+, -?[0-9.]+\)' "$log" | tail -1 | sed -E 's/.*, (-?[0-9.]+)\)$/\1/')
 check2 "the player falls through the hole"     "$(echo "${fz:-9}" | awk '{print ($1 <= 2.0)}')" "eye at ${fz:-?} m"
 errors
+run tool_settings "$@" || { echo "test_game: the tool-settings run failed" >&2; exit 1; }
+expect "tool-settings script ran to the end"    'DcScript: quit'
+# "DcTool: used NAME, SETTING, T s: A cm2 of section gone, N blows, I N s", one a use, by what was really taken off the
+# member and put into it. used NAME SETTING: "T A N I" of the first use of that tool on that setting.
+used() {
+    grep -oE 'DcTool: used .*' "$log" | grep -F "used $1, $2, " | head -1 |
+        sed -E 's/.* ([0-9.]+) s: ([0-9.]+) cm2 of section gone, ([0-9]+) blows, ([0-9.]+) N s.*/\1 \2 \3 \4/'
+}
+faster() {  # faster DESCRIPTION NAME SETTING1 SETTING2 LO HI: SETTING2 cuts LO to HI times as fast as SETTING1
+    local r
+    r="$(used "$2" "$3") $(used "$2" "$4")"
+    check2 "$1" "$(echo "$r" | awk -v lo="$5" -v hi="$6" '{q = $1 * $2 * $5 > 0 ? ($6 / $5) / ($2 / $1) : 0; print (NF == 8 && q >= lo && q <= hi)}')" "s, cm2, blows, N s: $r"
+}
+# The rates go with the grinders' motor power over their kerf (2.71), the lances' oxygen (4.48) and the breakers' impact
+# power (10.8, 21.75, 39.1 and 62 kJ a minute): docs/tools.md.
+faster "the 9\" grinder cuts steel 2.7 times as fast as the 4 1/2\"" "Angle grinder" '4½" (115 mm)' '9" (230 mm)' 2.5 2.9
+faster "the 5/8\" bar burns through 4.5 times as fast as the 1/4\" rod" "Thermal lance" '1/4" rod' '5/8" bar' 4.2 4.8
+faster "the 30 kg breaker takes 5.7 times the concrete of the SDS-plus" "Jackhammer" 'SDS-plus' '30 kg' 5.4 6.1
+faster "2.9 times the SDS-max's"                "Jackhammer" 'SDS-max' '30 kg' 2.7 3.0
+faster "and 1.6 times the 11 kg hammer's"       "Jackhammer" '11 kg' '30 kg' 1.5 1.7
+expect "the tip for 6 mm plate can't cut the 10 mm column" 'tool status: tip 00 only cuts steel up to 6 mm; this is 10 mm: take tip 0'
+check2 "and takes nothing off it; the tip for 38 mm cuts" "$(echo "$(used 'Oxy-fuel torch' 'tip 00') $(used 'Oxy-fuel torch' 'tip 2')" | awk '{print (NF == 8 && $2 == 0 && $6 / $5 >= 16 && $6 / $5 <= 18)}')" "$(used 'Oxy-fuel torch' 'tip 00') / $(used 'Oxy-fuel torch' 'tip 2')"
+expect "nor the workboat's 8 mm side"           'tool status: tip 00 only cuts steel up to 6 mm; this is 8 mm: take tip 0'
+expect "which the tip for 13 mm cuts"           'tool status: a [0-9]+ cm kerf into the engine room'
+blows() {  # blows DESCRIPTION NAME SETTING1 SETTING2 LO HI: a blow of SETTING2 is LO to HI times one of SETTING1
+    local r
+    r="$(used "$2" "$3") $(used "$2" "$4")"
+    check2 "$1" "$(echo "$r" | awk -v lo="$5" -v hi="$6" '{q = $3 * $4 * $7 > 0 ? ($8 / $7) / ($4 / $3) : 0; print (NF == 8 && q >= lo && q <= hi && $7 <= $3)}')" "s, cm2, blows, N s: $r"
+}
+blows "a 20 lb sledge hits the wall 1.7 times as hard as an 8 lb one, no more often" "Sledgehammer" '8 lb' '20 lb' 1.65 1.75
+blows "a 4 lb club hammer 2.9 times as hard as a 16 oz one" "Hammer" '16 oz' '4 lb club' 2.8 3.0
+# The wall is 180 mm thick: a disc that cuts 33 mm deep reaches 36.7 % of it from its two faces, a 68 mm one goes on.
+expect "the 5\" disc goes 33 mm into each face and no further" 'tool status: 36\.7 % of the section gone: the disc has gone in all the way, 33 mm from each face'
+check2 "the 9\" one goes on from there"         "$(grep -A999 'the disc has gone in all the way' "$log" | grep -oE 'DcTool: used Angle grinder, 9.*' | head -1 | awk '{for (i = 1; i < NF; ++i) if ($(i + 1) == "cm2") a = $i} END {print (a > 100)}')" "$(grep -A999 'the disc has gone in all the way' "$log" | grep -oE 'DcTool: used Angle grinder, 9.*' | head -1)"
+tank=$(grep -oE 'tool status: holed the tank: [0-9]+ cm2' "$log" | sed -E 's/.* ([0-9]+) cm2/\1/' | tr '\n' ' ')
+check2 "the bigger grinder opens a tank faster" "$(echo "$tank" | awk '{q = $1 > 0 ? ($2 - $1) / $1 : 0; print (q >= 2.2 && q <= 3.4)}')" "cm2 open after each: $tank"
+# Shift and the wheel, as the player's own keys: the charge steps up twice; the wheel alone still changes tools.
+expect "Shift and the wheel set a three-block charge" 'DcUI: line tool \[7\] C4, 3 blocks'
+after "the wheel alone still changes tools"     'DcUI: line tool \[7\] C4, 3 blocks' 'DcUI: screen none, map TestBlock, tool 8'
+after "and back, the charge as it was"          'DcUI: screen none, map TestBlock, tool 8' 'DcUI: line tool \[7\] C4, 3 blocks'
+expect "one click places all three blocks"      'tool status: 1\.71 kg on this slab'
+expect "and they go off as one"                 'Detonated 1\.71 kg of C4 on 0 members, 0 cut through, 1 slabs holed'
+# Delays: Ctrl and the wheel step them; fired once, each charge goes off when its own is up (within a frame, 7 ms of
+# game time at this script's slow motion), and one 1000 ms charge right beside the first with it.
+expect "Ctrl and the wheel set a detonator's delay" 'DcUI: line tool \[7\] C4, 1 block, 25 ms'
+off() { grep -oE "DcTool: 0\.57 kg on a $1 ms detonator went off [0-9]+ ms after firing" "$log" | grep -oE '[0-9]+ ms after' | grep -oE '[0-9]+'; }
+delays="$(off 0) $(off 1000) $(off 100) $(off 500)"
+check2 "the charges go off at 0, 100 and 500 ms, a close one with its neighbour" "$(echo "$delays" | awk '{print (NF == 4 && $1 == 0 && $2 == 0 && $3 >= 100 && $3 <= 110 && $4 >= 500 && $4 <= 510)}')" "ms (0, 1000 beside it, 100, 500): $delays"
+# The wrecking ball: hung on when the crane is brought in, also while the one before still swings.
+wb=$(grep -E 'DcScript: crane: crane ' "$log" | sed -E 's/.*; ([0-9.]+) t ball .*fastest ([0-9.na-]+)\).*blow ([0-9.na-]+) MN, ([0-9]+) blows, ([0-9]+) broken/\1 \2 \3 \4 \5/')
+check2 "the 0.9 t ball swings in and strikes"   "$(echo "$wb" | sed -n 2p | awk '{print ($1 == 0.9 && $2 >= 7.5 && $2 <= 10 && $3 > 0)}')" "$(echo "$wb" | sed -n 2p)"
+check2 "the 3.6 t one is hung on, and strikes harder" "$(echo "$(echo "$wb" | sed -n 2p) $(echo "$wb" | sed -n 4p)" | awk '{print ($6 == 3.6 && $7 >= 7.5 && $7 <= 10 && $8 > 1.1 * $3)}')" "t, m/s, MN, blows, broken: $(echo "$wb" | sed -n 2p) / $(echo "$wb" | sed -n 4p)"
+# In the hands: the smallest and biggest of each that changes size, at least half its parts in view and none cut.
+hs=$(grep -oE 'DcScript: held: .*' "$log" | sed -E 's/.*held: [^,]+, ([0-9]+) parts,.* ([0-9]+) to [0-9]+ parts in view, ([0-9]+) cut by the near plane/\1 \2 \3/')
+check2 "every size of tool stays in view, none cut away" "$(echo "$hs" | awk '$3 == 0 && 2 * $2 >= $1 {n++} END {print (n == NR && n == 15)}')" "$(echo "$hs" | awk '{printf "%s/%s, %s cut; ", $2, $1, $3}')"
+errors
 run boat "$@" || { echo "test_game: the boat run failed" >&2; exit 1; }
 expect "boat script ran to the end"             'DcScript: quit'
 # boatinfo lines, in order: intact, after the C4, after the hold has flooded, after the sinking. Fields: z m, heel deg,
@@ -344,11 +408,6 @@ expect "the blast reaches the buildings"         'BLEVE blast of [0-9.]+ kg TNT 
 errors
 
 # ---- The menus and settings (docs/ui.md)
-after() {  # after DESCRIPTION FIRST THEN: a line matching THEN comes after the first line matching FIRST
-    local n
-    n=$(grep -nE "$2" "$log" | head -1 | cut -d: -f1)
-    if [ -n "$n" ] && tail -n +"$((n + 1))" "$log" | grep -qE "$3"; then echo "ok   $1"; else echo "FAIL $1 (no line matching $3 after $2)"; fail=1; fi
-}
 count() {  # count DESCRIPTION REGEX N: exactly N lines match
     local c
     c=$(grep -cE "$2" "$log")

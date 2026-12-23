@@ -64,6 +64,7 @@ public:
     // A cutting tool at work on the shell: RemovedM2 of steel section taken away (its rate times the time), by a kerf
     // KerfM wide, at Point (cm, world). Returns what it has done, for the HUD.
     FString Cut(const FVector& Point, const FVector& Normal, double RemovedM2, double KerfM);
+    double PlateAt(const FVector& Point) const;  // the plating's thickness there, m (Point in cm, world)
     // A charge gone off at At (cm, world), facing Normal, KgTnt its TNT equivalent as the blast sees it. KgOnHull of
     // it was placed on the hull (0 for one elsewhere): that cuts a hole in the plate there. Above the water the blast
     // pushes the hull.

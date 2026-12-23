@@ -34,27 +34,38 @@ double C4ToCut(EDestructMaterial Material, double AreaM2, double DepthM, double 
 // C4ToCut uses (P = R^3 K C) solved for R. 0 for steel and timber, which charges cut but don't breach.
 double C4BreachRadius(EDestructMaterial Material, double Kg);
 
-// ---- Tool settings (Shift and the mouse wheel; docs/tools.md, "Tool settings")
+// ---- Tool settings (Shift and the mouse wheel; docs/tools.md)
 //
 // The real-world choices a tool comes in: a disc size, a head weight, a breaker's class, a cutting tip, a lance rod,
-// a charge's size. Each is what changes against the tool's spec above, which is its default choice.
+// a charge's size, a wrecking ball's weight. Each is what changes against the tool's spec above, which is its default
+// choice.
 struct FDestructToolOption {
     FString Label;              // short, for the HUD and the wheel: 9" (230 mm)
     FString Note;               // one line: what it is and does
     double RateScale = 1.0;     // times the spec's CutRate
     double Impulse = 0;         // N s a blow, for the hammers (0: the spec's)
     double BlowsPerSecond = 0;  // swings or blows a second (0: the spec's)
-    double BlowJ = 0;           // J a blow, for the hammers and breakers
     double DepthM = 0;          // grinder: how deep its disc cuts, m, past the flange and the guard (0: no limit)
-    double TipMaxM = 0;         // torch: the thickest steel its tip is rated for, m
-    double ModelScale = 1.0;    // the held model's disc, head, rod or body against the default
-    double MassKg = 0;          // what the tool weighs, or the charge
+    double TipMaxM = 0;         // torch: the thickest steel its tip is rated for, m (0: no limit)
+    double ModelScale = 1.0;    // the held model's disc, head, rod or body against the default's
+    double MassKg = 0;          // what the tool, the ball or the charge weighs
     int32 Blocks = 0;           // C4: M112 blocks in a charge
 };
-// The choices a tool has (none for the wrecking ball yet), smallest first.
+// The choices a tool has, smallest first.
 const TArray<FDestructToolOption>& DestructToolOptions(EDestructTool Tool);
 // The one the spec describes, and so the one a tool starts on.
 int32 DestructToolDefaultOption(EDestructTool Tool);
-// How fast an oxy-acetylene cut runs through steel plate this thick (m/s), from the tip chart in the .cpp. Its tip
-// must be rated for the plate; a bigger tip doesn't cut a given plate faster, only thicker plate.
-double OxyCutSpeed(double PlateM);
+// The tool's spec with one of its choices made: its rates, blow and blow rate.
+FDestructToolSpec DestructToolWith(EDestructTool Tool, int32 Option);
+
+// The most of a solid section (W by D m) a disc that cuts DepthM deep can take away, a share of it: the rim it reaches
+// from every face. A wall is only reached from its two faces (its ends run on into the next piece).
+double DiscReach(double DepthM, double WidthM, double SectionDepthM, bool bWall);
+// The smallest tip rated for steel this thick (m), or INDEX_NONE.
+int32 TipForPlate(double PlateM);
+// A C4 charge of so many M112 blocks as it is placed: (out from the face, along the block, up the stack), cm.
+FVector C4ChargeSize(int32 Blocks);
+// The delays (ms) a C4 charge's detonator comes in, 0 first: a nonelectric millisecond series.
+const TArray<int32>& DetonatorDelaysMs();
+// The radius (m) of a wrecking ball of MassKg: a steel sphere, the 2.7 t one 0.9 m across.
+double BallRadius(double MassKg);

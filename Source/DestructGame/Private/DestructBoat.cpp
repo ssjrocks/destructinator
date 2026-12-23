@@ -360,6 +360,10 @@ void ADestructBoat::Mark(const FVector& Body, const FVector& BodyNormal, double 
     C->SetRelativeTransform(FTransform(Rot, Body * 100.0 + Nn * 0.4, FVector(FMath::Max(Width, 0.01), FMath::Max(Height, 0.01), 0.004)));
 }
 
+double ADestructBoat::PlateAt(const FVector& Point) const {
+    return Sim && Sim->pose().toBody(ToCore(Point)).z() > Sim->spec().hull.bounds().max().z() - 0.05 ? kDeckPlate : kShell;
+}
+
 FString ADestructBoat::Cut(const FVector& Point, const FVector& Normal, double RemovedM2, double KerfM) {
     if (!Sim || RemovedM2 <= 0 || KerfM <= 0) return TEXT("makes no impression on the hull's steel");
     const dc::water::Pose P = Sim->pose();

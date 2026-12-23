@@ -90,12 +90,13 @@ double C4BreachRadius(EDestructMaterial Material, double Kg) {
     return std::cbrt(TntLb / (K * 1.8)) * 0.3048;
 }
 
-// ---- Tool settings. Sources and the working are in docs/tools.md, "Tool settings".
+// ---- Tool settings. Sources and the working are in docs/tools.md.
 namespace {
 
 constexpr double kG = 9.81;
-constexpr double kLbKg = 0.45359237;
+constexpr double kLbKg = 0.45359237, kOzKg = kLbKg / 16.0;
 constexpr double kInM = 0.0254;
+constexpr double kBallKg = 2700.0, kBallM = 0.45;  // the default ball and its radius (DestructCore's Striker)
 
 // Hammers and sledges. A swing puts about the same work W into the head and the arms swinging it (their effective
 // mass at the head about 1 kg, from arm segment masses), so a heavier head lands slower and only a little harder:
@@ -104,20 +105,22 @@ constexpr double kInM = 0.0254;
 // blows a second, and 5 kg at 10 m/s 0.7 a second (the figures the spec's rates were set for). Each blow takes
 // away material in proportion to its energy.
 struct FSwing {
-    double DefaultKg, DefaultV, DefaultBps, LiftM;
+    EDestructTool Tool;
+    double DefaultKg, DefaultV, LiftM;
 };
 constexpr double kArmKg = 1.0;
 FDestructToolOption Swung(const FSwing& S, double Kg, const TCHAR* Label, const TCHAR* What) {
+    const FDestructToolSpec& Spec = DestructToolSpec(S.Tool);
+    const double Bps0 = Spec.BlowsPerSecond;
     const double W = 0.5 * (S.DefaultKg + kArmKg) * S.DefaultV * S.DefaultV;
-    const double Power = S.DefaultBps * (W + S.DefaultKg * kG * S.LiftM);
+    const double Power = Bps0 * (W + S.DefaultKg * kG * S.LiftM);
     const double V = FMath::Sqrt(2.0 * W / (Kg + kArmKg));
     const double E = 0.5 * Kg * V * V, E0 = 0.5 * S.DefaultKg * S.DefaultV * S.DefaultV;
     FDestructToolOption O;
     O.Label = Label;
-    O.Impulse = Kg * V;
+    O.Impulse = Spec.Impulse * (Kg * V) / (S.DefaultKg * S.DefaultV);
     O.BlowsPerSecond = Power / (W + Kg * kG * S.LiftM);
-    O.BlowJ = E;
-    O.RateScale = E * O.BlowsPerSecond / (E0 * S.DefaultBps);
+    O.RateScale = E * O.BlowsPerSecond / (E0 * Bps0);
     O.ModelScale = FMath::Pow(Kg / S.DefaultKg, 1.0 / 3.0);
     O.MassKg = Kg;
     O.Note = FString::Printf(TEXT("%s: %.1f kg head, lands at %.1f m/s with %.0f J, %.1f swings a second"), What, Kg, V, E,
@@ -131,7 +134,6 @@ FDestructToolOption Swung(const FSwing& S, double Kg, const TCHAR* Label, const 
 FDestructToolOption Breaker(const TCHAR* Label, const TCHAR* What, double J, double Bpm, double Kg) {
     FDestructToolOption O;
     O.Label = Label;
-    O.BlowJ = J;
     O.RateScale = J * Bpm / (62.0 * 1000.0);
     O.ModelScale = FMath::Pow(Kg / 29.5, 1.0 / 3.0);
     O.MassKg = Kg;
@@ -157,21 +159,18 @@ FDestructToolOption Grinder(const TCHAR* Label, double DiscMm, double Watts, dou
     return O;
 }
 
-// Oxy-acetylene cutting tips, Victor style (1-101 and the rest of its series), from the Stoody/Victor tip chart:
-// the thickest plate each size is rated for, the speed at that thickness (the middle of the chart's range) and the
-// cutting oxygen it uses. The chart's speeds by thickness are OxyCutSpeed's.
+// Oxy-acetylene cutting tips, Victor style (1-101 and the rest of its series), from the Stoody/Victor tip chart: the
+// thickest plate each size is rated for and the cutting oxygen it uses. The chart cuts a given plate at one speed
+// whichever tip is used: a bigger tip only goes through thicker plate, so the tips all cut at the spec's rate and differ
+// in what they can cut at all.
 struct FTip {
     const TCHAR* Size;
-    double MaxIn, Ipm, OxygenScfh;
+    double MaxIn, OxygenScfh;
 };
 constexpr FTip kTips[] = {
-    {TEXT("000"), 0.125, 30, 22.5}, {TEXT("00"), 0.25, 28.5, 32.5}, {TEXT("0"), 0.5, 22, 62.5}, {TEXT("1"), 0.75, 19, 82.5},
-    {TEXT("2"), 1.5, 15, 155},     {TEXT("3"), 2.5, 11.5, 232.5},  {TEXT("4"), 3.0, 10.5, 295}, {TEXT("5"), 5.0, 8, 437.5},
-    {TEXT("6"), 8.0, 5.5, 550},
+    {TEXT("000"), 0.125, 22.5}, {TEXT("00"), 0.25, 32.5}, {TEXT("0"), 0.5, 62.5}, {TEXT("1"), 0.75, 82.5}, {TEXT("2"), 1.5, 155},
+    {TEXT("3"), 2.5, 232.5},    {TEXT("4"), 3.0, 295},    {TEXT("5"), 5.0, 437.5}, {TEXT("6"), 8.0, 550},
 };
-// The chart's cutting speeds (in/min, the middle of each range) by plate thickness (in).
-constexpr double kChart[][2] = {{0.125, 30},  {0.25, 28.5}, {0.375, 26}, {0.5, 22},  {0.75, 19}, {1.0, 17},  {1.5, 15}, {2.0, 13.5},
-                                {2.5, 11.5}, {3.0, 10.5}, {4.0, 9.5},  {5.0, 8.0}, {6.0, 7.0}, {8.0, 5.5}, {10.0, 4.5}, {12.0, 4.0}};
 
 // Thermal lance rods: the burning iron needs its oxygen, and the heat it gives (what melts the steel or the
 // concrete) goes with the oxygen it burns. Stoody's figures at 80 psi, 1/4" 7-7.5 cfm and 3/8" 11-12 cfm, and a
@@ -185,19 +184,34 @@ FDestructToolOption Rod(const TCHAR* Label, const TCHAR* What, double DiaIn, dou
     return O;
 }
 
+// Wrecking balls. OSHA 1926.859(b) limits a ball to half the crane's rated load, at the boom's length and lowest
+// working angle, and to a quarter of its line's breaking strength. This crane tips at 10.5 t on the hook with its boom
+// 17 degrees up (core/tests/CraneTests.cpp); 85 % of that is its rated load, as load charts rate cranes on outriggers,
+// and half of it 4.5 t. A 5/8" rotation-resistant hoist line breaks at 50 000 lb (Tadano TC 500's data), a quarter of
+// it 5.7 t. So the heaviest here is 8000 lb.
+FDestructToolOption Ball(const TCHAR* Label, double Kg) {
+    FDestructToolOption O;
+    O.Label = Label;
+    O.MassKg = Kg;
+    O.Note = FString::Printf(TEXT("%.1f t ball, %.2f m across, on a truck crane: click the ground to bring it, a wall to rig it there; "
+                                  "hold to haul the ball back, let go to swing; G gets in to drive it; right-click sends it away"),
+                             Kg / 1000.0, 2.0 * BallRadius(Kg));
+    return O;
+}
+
 TArray<FDestructToolOption> MakeOptions(EDestructTool Tool) {
     TArray<FDestructToolOption> L;
     switch (Tool) {
         case EDestructTool::Hammer: {
-            const FSwing S{20 * 0.0283495, 8.0, 2.0, 0.4};
-            L.Add(Swung(S, 16 * 0.0283495, TEXT("16 oz"), TEXT("16 oz claw hammer")));
-            L.Add(Swung(S, 20 * 0.0283495, TEXT("20 oz"), TEXT("20 oz claw hammer")));
-            L.Add(Swung(S, 28 * 0.0283495, TEXT("28 oz"), TEXT("28 oz framing hammer")));
+            const FSwing S{EDestructTool::Hammer, 20 * kOzKg, 8.0, 0.4};
+            L.Add(Swung(S, 16 * kOzKg, TEXT("16 oz"), TEXT("16 oz claw hammer")));
+            L.Add(Swung(S, 20 * kOzKg, TEXT("20 oz"), TEXT("20 oz claw hammer")));
+            L.Add(Swung(S, 28 * kOzKg, TEXT("28 oz"), TEXT("28 oz framing hammer")));
             L.Add(Swung(S, 4 * kLbKg, TEXT("4 lb club"), TEXT("4 lb club hammer, one hand")));
             break;
         }
         case EDestructTool::Sledgehammer: {
-            const FSwing S{5.0, 10.0, 0.7, 1.2};
+            const FSwing S{EDestructTool::Sledgehammer, 5.0, 10.0, 1.2};
             L.Add(Swung(S, 8 * kLbKg, TEXT("8 lb"), TEXT("8 lb sledge")));
             L.Add(Swung(S, 10 * kLbKg, TEXT("10 lb"), TEXT("10 lb sledge")));
             L.Add(Swung(S, 5.0, TEXT("5 kg (11 lb)"), TEXT("5 kg sledge")));
@@ -223,8 +237,8 @@ TArray<FDestructToolOption> MakeOptions(EDestructTool Tool) {
                 FDestructToolOption O;
                 O.Label = FString::Printf(TEXT("tip %s"), T.Size);
                 O.TipMaxM = T.MaxIn * kInM;
-                O.Note = FString::Printf(TEXT("Size %s tip: steel up to %.0f mm at %.0f mm a minute, %.0f L of cutting oxygen a minute"),
-                                         T.Size, O.TipMaxM * 1000.0, T.Ipm * 25.4, T.OxygenScfh * 28.3168 / 60.0);
+                O.Note = FString::Printf(TEXT("Size %s tip: cuts steel up to %.0f mm thick, %.0f L of cutting oxygen a minute; no use on concrete"),
+                                         T.Size, O.TipMaxM * 1000.0, T.OxygenScfh * 28.3168 / 60.0);
                 L.Add(O);
             }
             break;
@@ -239,11 +253,17 @@ TArray<FDestructToolOption> MakeOptions(EDestructTool Tool) {
                 FDestructToolOption O;
                 O.Blocks = N;
                 O.MassKg = N * kC4BlockKg;
-                O.Label = N == 16 ? FString(TEXT("16 blocks (M183)")) : FString::Printf(TEXT("%d block%s"), N, N == 1 ? TEXT("") : TEXT("s"));
-                O.Note = FString::Printf(TEXT("%s of C4, %.2f kg, placed with each click; right-click detonates"),
+                O.Label = FString::Printf(TEXT("%d block%s"), N, N == 1 ? TEXT("") : TEXT("s"));
+                O.Note = FString::Printf(TEXT("%s of C4, %.2f kg, placed with each click; Ctrl and the wheel set its detonator's delay; right-click fires"),
                                          N == 16 ? TEXT("An M183 assembly's 16 blocks") : *O.Label, O.MassKg);
                 L.Add(O);
             }
+            break;
+        case EDestructTool::WreckingBall:
+            L.Add(Ball(TEXT("0.9 t (2,000 lb)"), 2000 * kLbKg));
+            L.Add(Ball(TEXT("1.8 t (4,000 lb)"), 4000 * kLbKg));
+            L.Add(Ball(TEXT("2.7 t (6,000 lb)"), kBallKg));
+            L.Add(Ball(TEXT("3.6 t (8,000 lb)"), 8000 * kLbKg));
             break;
         default:
             break;
@@ -254,13 +274,12 @@ TArray<FDestructToolOption> MakeOptions(EDestructTool Tool) {
 }  // namespace
 
 const TArray<FDestructToolOption>& DestructToolOptions(EDestructTool Tool) {
-    static TArray<FDestructToolOption> All[static_cast<int>(EDestructTool::Count)];
-    static bool bMade = false;
-    if (!bMade) {
-        for (int32 I = 0; I < static_cast<int>(EDestructTool::Count); ++I) All[I] = MakeOptions(static_cast<EDestructTool>(I));
-        bMade = true;
-    }
-    return All[FMath::Clamp(static_cast<int>(Tool), 0, static_cast<int>(EDestructTool::Count) - 1)];
+    static const TArray<TArray<FDestructToolOption>> All = [] {
+        TArray<TArray<FDestructToolOption>> A;
+        for (int32 I = 0; I < static_cast<int32>(EDestructTool::Count); ++I) A.Add(MakeOptions(static_cast<EDestructTool>(I)));
+        return A;
+    }();
+    return All[static_cast<int32>(Tool)];
 }
 
 int32 DestructToolDefaultOption(EDestructTool Tool) {
@@ -272,18 +291,48 @@ int32 DestructToolDefaultOption(EDestructTool Tool) {
         case EDestructTool::OxyTorch: return 4;      // tip 2
         case EDestructTool::ThermalLance: return 1;  // 3/8"
         case EDestructTool::C4: return 0;            // one block
+        case EDestructTool::WreckingBall: return 2;  // 2.7 t
         default: return INDEX_NONE;
     }
 }
 
-double OxyCutSpeed(double PlateM) {
-    const double In = PlateM / kInM;
-    constexpr int32 N = UE_ARRAY_COUNT(kChart);
-    if (In <= kChart[0][0]) return kChart[0][1] * kInM / 60.0;
-    for (int32 I = 1; I < N; ++I)
-        if (In <= kChart[I][0]) {
-            const double F = (In - kChart[I - 1][0]) / (kChart[I][0] - kChart[I - 1][0]);
-            return FMath::Lerp(kChart[I - 1][1], kChart[I][1], F) * kInM / 60.0;
-        }
-    return kChart[N - 1][1] * kInM / 60.0;
+FDestructToolSpec DestructToolWith(EDestructTool Tool, int32 Option) {
+    FDestructToolSpec S = DestructToolSpec(Tool);
+    const TArray<FDestructToolOption>& All = DestructToolOptions(Tool);
+    if (!All.IsValidIndex(Option)) return S;
+    const FDestructToolOption& O = All[Option];
+    for (float& Rate : S.CutRate) Rate = static_cast<float>(Rate * O.RateScale);
+    if (O.Impulse > 0) S.Impulse = static_cast<float>(O.Impulse);
+    if (O.BlowsPerSecond > 0) S.BlowsPerSecond = static_cast<float>(O.BlowsPerSecond);
+    return S;
 }
+
+double DiscReach(double DepthM, double WidthM, double SectionDepthM, bool bWall) {
+    if (bWall) return FMath::Min(1.0, 2.0 * DepthM / FMath::Max(FMath::Min(WidthM, SectionDepthM), 1e-6));
+    const double Core = FMath::Max(0.0, WidthM - 2.0 * DepthM) * FMath::Max(0.0, SectionDepthM - 2.0 * DepthM);
+    return 1.0 - Core / FMath::Max(WidthM * SectionDepthM, 1e-9);
+}
+
+int32 TipForPlate(double PlateM) {
+    const TArray<FDestructToolOption>& Tips = DestructToolOptions(EDestructTool::OxyTorch);
+    return Tips.IndexOfByPredicate([PlateM](const FDestructToolOption& T) { return PlateM <= T.TipMaxM + 1e-6; });
+}
+
+FVector C4ChargeSize(int32 Blocks) {
+    // Blocks of 28 x 5 x 5 cm side by side up the face, four to a layer; the last layer spread over the stack.
+    const int32 Rows = FMath::Clamp(Blocks, 1, 4);
+    return FVector(5.0 * FMath::Max(Blocks, 1) / Rows, 28.0, 5.0 * Rows);
+}
+
+const TArray<int32>& DetonatorDelaysMs() {
+    // Dyno Nobel's NONEL MS series, nominal firing times (docs/tools.md): every 25 ms to 525, then every 100 from 600.
+    static const TArray<int32> All = [] {
+        TArray<int32> A;
+        for (int32 Ms = 0; Ms <= 525; Ms += 25) A.Add(Ms);
+        for (int32 Ms = 600; Ms <= 1000; Ms += 100) A.Add(Ms);
+        return A;
+    }();
+    return All;
+}
+
+double BallRadius(double MassKg) { return kBallM * std::cbrt(MassKg / kBallKg); }
