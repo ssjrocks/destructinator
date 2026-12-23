@@ -210,6 +210,7 @@ tools/game.sh -DcScriptFile=$PWD/tools/scripts/tools.txt                   # eve
 tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench.txt   # frame-time benchmark
 python3 tools/csv_summary.py Saved/Profiling/CSV/*.csv                     # where the frame time goes
 tools/test_game.sh [--packaged]                                            # headless: tools, held tools, C4 on brick and on a floor, debris, a lost column carried, concrete and walk-up collapses, a steel tower cut along one side and felled with a notch, the block of flats felled, wrecking ball, crane, standing on a floor, the menus and settings; pass/fail
+SUITE_JOBS=4 tools/test_game.sh                                            # the same, four game runs at a time
 tools/game.sh --nullrhi -DcScriptFile=$PWD/tools/scripts/fuel_bleve.txt  # an LPG tank in a fire BLEVEs (docs/fuel.md)
 tools/game.sh --nullrhi -DcScriptFile=$PWD/tools/scripts/tanker.txt      # road tankers: holed, crashed, an LPG truck BLEVEs
 tools/game.sh -DcScriptFile=$PWD/tools/scripts/block_shots.txt             # screenshots of the block of flats falling

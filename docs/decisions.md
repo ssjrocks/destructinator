@@ -29,8 +29,9 @@ Settled choices, newest first, with the reasons. Change one only with a new entr
   averaged in over half a second), so a loose 370 kg beam took the whole momentum of a 6.8 t slab by itself. On a part
   that nothing holds up, the mass now joins first: a plastic impact. A part that is held up takes the blow as before:
   the frame behind it takes it, and debris joining floors at once had changed how the 30-storey tower comes down.
-- **What is left.** A light piece hit by a slab 20 times its mass still leaves at up to twice the slab's speed: the
-  fastest in the notch's runs is about 25 to 42 m/s.
+- **The result.** Six fellings of the tower with both changes: the fastest piece 24.7 to 32.6 m/s, and none made
+  already moving at over 25 m/s (`DC_DEBRIS_KICKS=1` and the game's warning report them). A light piece hit by a slab 20
+  times its mass can still leave at up to twice the slab's speed. `tools/test_game.sh` fails above 45 m/s.
 
 ## 2026-12-24: heavy debris meets the player in Unreal's movement, through collision boxes
 

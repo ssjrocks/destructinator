@@ -98,9 +98,10 @@ expect "lance: 13.8 % after 5 s more"          'tool status: 13\.[6-9] % of the 
 expect "five C4 blocks placed"                 'tool status: 2\.85 kg on this member, 2\.3 kg cuts it through'
 expect "C4 cuts the column"                    'Detonated 2\.85 kg of C4 on 1 members, 1 cut through'
 expect "the frame comes to rest"               'DcScript: all buildings at rest'
-errors() {  # (a debris piece whose pose a step made NaN is removed, and logged as "went non-finite")
-    if grep -qE "DcScript: bad command|wait timed out|Fatal error|Assertion failed|went non-finite" "$log"; then
-        echo "FAIL errors in the log:"; grep -E "DcScript: bad command|wait timed out|Fatal error|Assertion failed|went non-finite" "$log" | head -5
+errors() {  # (a debris piece whose pose a step made NaN is removed, and logged as "went non-finite"; `debrisawake` counts them)
+    local bad='DcScript: bad command|wait timed out|Fatal error|Assertion failed|went non-finite'
+    if grep -E "$bad" "$log" | grep -qvE '[ ,]0 went non-finite'; then
+        echo "FAIL errors in the log:"; grep -E "$bad" "$log" | grep -vE '[ ,]0 went non-finite' | head -5
         fail=1
     fi
 }
