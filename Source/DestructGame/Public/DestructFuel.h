@@ -47,6 +47,7 @@ public:
     int32 TankFromHit(const FHitResult& Hit) const;  // the tank a trace hit, or INDEX_NONE
     // The point on a tank's shell HeightM above its bottom on the side facing From (world, cm).
     FVector TankShellPoint(int32 Tank, double HeightM, const FVector& From) const;
+    double ShellThickness(int32 Tank) const { return Tanks.IsValidIndex(Tank) ? Tanks[Tank].ShellM : 0.0; }  // m
     // A tool used on a tank for Dt s at a world point: the grinder, the oxy-fuel torch and the thermal lance cut a hole
     // through the shell, which grows as they work; the torch's and lance's flames light what comes out. Returns the
     // tool's status line.

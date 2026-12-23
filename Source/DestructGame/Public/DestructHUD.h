@@ -59,7 +59,7 @@ public:
     // What the HUD shows, as text: the overlay draws it and tests read it (made once a frame).
     struct FHudText {
         int32 ToolNumber = 0;  // 1 to 8; 0 without a player
-        FString ToolName, ToolNote, ToolStatus;
+        FString ToolName, ToolSetting, ToolNote, ToolStatus;  // the setting: 5" (125 mm), what Shift and the wheel change
         TArray<TPair<FString, bool>> Modes;  // (text, a warning): time scale, frozen, free camera, crane, inspect
         bool bInspect = false;
         FString Inspect;  // what the crosshair is on, in inspect mode
@@ -76,7 +76,7 @@ public:
     // one, else to the player's input.
     bool Press(const FString& Label, FString& Why);
     bool Click(const FString& Label, FString& Why);
-    bool Key(const FKey& Key, FString& Why);
+    bool Key(const FKey& Key, FString& Why, const FKey& With = EKeys::Invalid);  // With: held as it is pressed (Shift, Ctrl)
     TArray<FString> ScreenLines() const;  // the open screen's text and buttons
     FString Describe() const;
 

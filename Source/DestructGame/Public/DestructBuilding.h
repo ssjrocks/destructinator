@@ -105,6 +105,9 @@ public:
     double MemberDepth(int32 Member) const;  // m
     double MemberWidth(int32 Member) const;  // m
     bool MemberIsWall(int32 Member) const;
+    // The thickest plate a cutting torch meets in it (m): an I-section's web or flange, a box's wall; a solid
+    // section's smaller side.
+    double MemberPlate(int32 Member) const;
     EDestructMaterial MemberMaterial(int32 Member) const;
     // Take section away (tools); at zero the member is gone.
     void SetMemberRemaining(int32 Member, double Remaining);

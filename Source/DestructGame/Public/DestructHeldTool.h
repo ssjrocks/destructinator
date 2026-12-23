@@ -24,8 +24,9 @@ class DESTRUCTGAME_API UDestructHeldTool : public USceneComponent {
 
 public:
     UDestructHeldTool();
-    // Build that tool's parts in the hands (EDestructTool::Count: nothing).
-    void Show(EDestructTool Tool);
+    // Build that tool's parts in the hands (EDestructTool::Count: nothing), as its setting makes them: a heavier head,
+    // a bigger disc, a thicker rod, a stack of blocks.
+    void Show(EDestructTool Tool, int32 Setting = INDEX_NONE);
     EDestructTool Shown() const { return Current; }
     // Pose it for this frame. BlowPhase: how far through its blow the striking tools are (0 just after one lands,
     // 1 as the next does); Speed: how fast the player walks, cm/s, for the bob.
@@ -70,10 +71,12 @@ private:
     TObjectPtr<UMaterialInterface> FlameMaterial;  // M_Flame
 
     EDestructTool Current = EDestructTool::Count;
+    int32 CurrentSetting = INDEX_NONE;
     float Time = 0.f;
     float SwingDeg = 0.f;   // the stroke, forward positive
     float SpinRate = 0.f;   // the disc, degrees a second
     float SpinAngle = 0.f;
+    double FlameScale = 1.0;  // the lance's, with its rod
     float Burn = 0.f;       // the torch or lance, 0 idle to 1 cutting
     float SwingLo = 0.f, SwingHi = 0.f, SpinPeak = 0.f, BurnPeak = 0.f;  // since the last Report
     int32 InViewLo = 0, InViewHi = 0, CutHi = 0;                          // parts the eye sees, and parts cut away

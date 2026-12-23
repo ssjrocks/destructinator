@@ -16,6 +16,8 @@
 //   cutrange B I0 I1 J0 J1 S0 S1   cut what cut finds for every I, J, S in those ranges (inclusive)
 //   spread B R            log where building B's mass is off its centre: its frame's, its debris within R m, both
 //   tool N / inspect 0|1 / slomo X
+//   toolset N             the held tool's setting (1 the smallest), as Shift and the mouse wheel step it
+//   c4delay MS            the detonators of the C4 charges placed next (DetonatorDelaysMs), as Ctrl and the wheel set them
 //   aim B I J S           turn the camera to the middle of that column
 //   use S                 hold the tool on what the crosshair is on for S seconds (C4: place a charge; wrecking
 //                         ball: bring the crane in there and haul the ball back for S seconds, then let go)
@@ -39,7 +41,8 @@
 //   ui state              log the screen, pause, map, tool, wheel, mouse cursor, view and view angles ("DcUI:")
 //   ui menu NAME          open a screen: main, maps, settings, credits, pause, spawn, none
 //   ui press LABEL...     run a menu button by its label; ui click LABEL... clicks it through Slate (needs a frame)
-//   ui key KEY            a key (Escape, B, T...) to the open menu, or else to the player for two frames
+//   ui key KEY            a key (Escape, B, T...) to the open menu, or else to the player for two frames;
+//                         Shift+KEY or Ctrl+KEY presses it with Left Shift or Left Ctrl held
 //   ui lines              log the open screen's text and buttons, or the HUD's when no menu is open
 //   ui wheel open|close / ui wheel aim DX DY   the tool wheel, aimed as the mouse aims it (look input)
 //   ui set KEY VALUE / ui reset / ui settings  change, reset or log the settings (and what the engine holds)

@@ -336,11 +336,12 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         ADestructCrane* Crane = ADestructCrane::Get(GetWorld(), true);
         if (!Crane) return false;
         const FString& Sub = A[1];
+        const double BallKg = Player ? Player->ToolChoice(EDestructTool::WreckingBall).MassKg : Crane->BallMass();
         FString Why;
         if (Sub == TEXT("deliver") && A.Num() == 5) {
-            Why = Crane->Deliver(FVector(F(2), F(3), 0.0) * 100.0, F(4));
+            Why = Crane->Deliver(FVector(F(2), F(3), 0.0) * 100.0, F(4), BallKg);
         } else if (Sub == TEXT("place") && A.Num() == 7) {
-            Why = Crane->PlaceRigged(FVector(F(2), F(3), 0.0) * 100.0, F(4), F(5), F(6));
+            Why = Crane->PlaceRigged(FVector(F(2), F(3), 0.0) * 100.0, F(4), F(5), F(6), BallKg);
         } else if (Sub == TEXT("rig") && A.Num() == 6) {
             const TArray<ADestructBuilding*> Bs = Buildings();
             const int32 BI = FCString::Atoi(*A[2]);
@@ -352,7 +353,7 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
             FVector Out = At - Bs[BI]->GetComponentsBoundingBox().GetCenter();
             Out.Z = 0;
             Out = FMath::Abs(Out.X) >= FMath::Abs(Out.Y) ? FVector(FMath::Sign(Out.X), 0, 0) : FVector(0, FMath::Sign(Out.Y), 0);
-            Why = Crane->Rig(At + Out * 20.0, Out);
+            Why = Crane->Rig(At + Out * 20.0, Out, BallKg);
         } else if (Sub == TEXT("enter") && Player) {
             if (!Player->EnterCrane()) Why = TEXT("no crane within 8 m");
         } else if (Sub == TEXT("exit") && Player) {
@@ -444,6 +445,14 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         if (Cars.IsEmpty()) UE_LOG(LogDestructScript, Log, TEXT("DcScript: car: none"));
     } else if (Cmd == TEXT("tool") && A.Num() == 2 && Player) {
         Player->SelectTool(FCString::Atoi(*A[1]) - 1);
+    } else if (Cmd == TEXT("c4delay") && A.Num() == 2 && Player) {
+        const int32 Step = DetonatorDelaysMs().Find(FCString::Atoi(*A[1]));
+        if (Step == INDEX_NONE) return false;
+        Player->SetC4Delay(Step);
+    } else if (Cmd == TEXT("toolset") && A.Num() == 2 && Player) {
+        const int32 N = FCString::Atoi(*A[1]);
+        if (!DestructToolOptions(Player->Tool).IsValidIndex(N - 1)) return false;
+        Player->SetToolOption(N - 1);
     } else if (Cmd == TEXT("inspect") && A.Num() == 2 && Player) {
         Player->SetInspect(FCString::Atoi(*A[1]) != 0);
     } else if (Cmd == TEXT("slomo") && A.Num() == 2) {
@@ -862,7 +871,10 @@ bool ADestructGameMode::RunUi(const TArray<FString>& A) {
             return Fail(FString::Printf(TEXT("can't %s '%s': %s"), *Sub, *Rest, *Why));
         UE_LOG(LogDestructScript, Log, TEXT("DcUI: %s '%s'"), bPress ? TEXT("pressed") : TEXT("clicked"), *Rest);
     } else if (Sub == TEXT("key") && A.Num() == 3) {
-        if (!H->Key(FKey(*A[2]), Why)) return Fail(FString::Printf(TEXT("can't send key %s: %s"), *A[2], *Why));
+        FString With, Name;
+        if (!A[2].Split(TEXT("+"), &With, &Name)) Name = A[2];
+        const FKey Held = With == TEXT("Shift") ? EKeys::LeftShift : With == TEXT("Ctrl") ? EKeys::LeftControl : EKeys::Invalid;
+        if (!H->Key(FKey(*Name), Why, Held)) return Fail(FString::Printf(TEXT("can't send key %s: %s"), *A[2], *Why));
     } else if (Sub == TEXT("lines")) {
         for (const FString& L : H->ScreenLines()) UE_LOG(LogDestructScript, Log, TEXT("DcUI: line %s"), *L);
     } else if (Sub == TEXT("wheel") && A.Num() >= 3) {

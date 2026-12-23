@@ -5,8 +5,8 @@
 // it brings it in set up on its outriggers, the ball hanging just off the face, ready for the drag line. G near the
 // cab gets in to drive and work it (DestructCharacter has the keys).
 //
-// The ball is DestructCore's Striker (docs/structure-solver.md, "Wrecking ball"): a 2.7 t steel ball, 0.9 m across,
-// on a cable that doesn't stretch, paid out and reeled in by the hoist winch, its brake let off for a free fall. A
+// The ball is DestructCore's Striker (docs/structure-solver.md, "Wrecking ball"): a steel ball, 2.7 t and 0.9 m across
+// unless another is chosen (the tool's setting, docs/tools.md), on a cable that doesn't stretch, paid out and reeled in by the hoist winch, its brake let off for a free fall. A
 // building steps it with its frame whenever it may touch it (ADestructBuilding::Tick, so contact is as stable as
 // the frame itself); this actor steps it the rest of the time. The cable's pull goes to the boom's tip and the drag
 // line's to the fairlead on the upper works (Crane.h says how the two are coupled), so the ball rocks, slews and can
@@ -37,13 +37,14 @@ public:
     // The world's crane actor, or none; with bSpawn, spawned on first use (game worlds only).
     static ADestructCrane* Get(UWorld* World, bool bSpawn = false);
 
-    // Brings the crane to stand on its wheels at Ground (cm), facing YawDeg, the ball hanging under the boom.
-    FString Deliver(const FVector& Ground, double YawDeg);
+    // Brings the crane to stand on its wheels at Ground (cm), facing YawDeg, a ball of BallKg hanging under the boom.
+    FString Deliver(const FVector& Ground, double YawDeg, double BallKg);
     // Brings it in set up on its outriggers so the ball hangs just off a face at Point (cm), whose outward normal
     // is Normal. Returns why it can't, or an empty string.
-    FString Rig(const FVector& Point, const FVector& Normal);
+    FString Rig(const FVector& Point, const FVector& Normal, double BallKg);
     // Test scripts: set up on its outriggers at Ground (cm), facing YawDeg, its boom at BoomDeg, the ball on CableM.
-    FString PlaceRigged(const FVector& Ground, double YawDeg, double BoomDeg, double CableM);
+    FString PlaceRigged(const FVector& Ground, double YawDeg, double BoomDeg, double CableM, double BallKg);
+    double BallMass() const { return Striker.mass; }  // kg, of the ball it was brought in with
     bool IsPresent() const { return Core != nullptr; }
     void Remove();
     FVector Target() const { return TargetPoint; }  // where it was last rigged to strike (cm)
@@ -82,7 +83,7 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
-    bool MakeCore(const FVector& Ground, double YawDeg, double BoomAngle, bool bRigged, FString& Why);
+    bool MakeCore(const FVector& Ground, double YawDeg, double BoomAngle, bool bRigged, double BallKg, FString& Why);
     void PrepareBall();
     void UpdateHaul();
     void Draw();
