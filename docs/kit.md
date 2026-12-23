@@ -159,3 +159,11 @@ simulated:
   `FDestructFacade::Create` sets them).
 
 The looks the facades use (`kLimestone`, `kBuffBrick`, `kTerracotta`, ...) are at the top of `DestructFacade.cpp`.
+
+The city maps (`ADestructCity`, landed alongside this kit) still draw their unsimulated buildings as extruded
+footprints in one procedural mesh (`UDestructCityMesh`), coloured by `FacadeLook` in `DestructCity.cpp`. Dressing
+them means mapping each `FacadeLook` look to a kit surface and `FKitLook`, and drawing walls, window bands and
+cornices as kit instances along each footprint edge, per the rules above. A building the player can break from its
+record (`ADestructBuilding::SetBuildingRecord`, an archetype design) gets no facade yet: `FDestructFacade::Create`
+builds its faces from the tower, walk-up and block layouts only, so an archetype needs its faces (the perimeter
+column lines, bottom node first, and the way out) built the same way from its model.
