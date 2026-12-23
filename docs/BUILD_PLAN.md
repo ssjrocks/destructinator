@@ -63,7 +63,10 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 
 ## M2: Midtown Manhattan
 
-- [ ] Map builder: OSM + NYC building footprints + MapPLUTO + USGS 3DEP for a bounding box, to our map format.
+- [x] Map builder: OSM + NYC building footprints + MapPLUTO + USGS 3DEP for a bounding box, to our map format.
+  *`tools/map/build_map.py` (docs/maps.md, docs/decisions.md 2026-12-23), adding NYC's planimetric sidewalks,
+  roadbed and curbs and the street tree census. Bryant Park: 397 buildings, 824 parts, 2451 props in 0.62 MB, built
+  in under a second from cached downloads; the game loads it in 0.21 s and the player walks its sidewalks.*
 - [x] Archetype structures for every building (DESIGN.md section 3.3), sized by load.
   *2026-12-24 (docs/archetypes.md, docs/decisions.md): `ArchetypeDesigner` turns a map building record into one of six
   systems by year, use and height (brick and joists, riveted steel, steel frame with a concrete core, supertall with
