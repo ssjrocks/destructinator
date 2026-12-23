@@ -662,6 +662,17 @@ private:
         if (n < asleep_.size() && asleep_[n]) ++nodeWakes_.other, tallyWake(n, 4);
         if (n < asleep_.size()) asleep_[n] = 0, quiet_[n] = 0;
     }
+    // A node of a part nothing holds up (rubble) that woke and fell asleep again within kLaySame of where it lay was
+    // woken for nothing: each time doubles the change in its debris, and the acceleration left over, that wake it, up to
+    // kMostPatience; having moved further, it starts again from 1. (With the thresholds fixed, loose beam ends under a
+    // settling heap woke 50 to 130 times in two minutes, moving under a millimetre each time and stirring the heap,
+    // whose shifting weight woke the next: 3 of 20 felled towers weren't at rest two minutes after the cut.) What is
+    // still held up keeps to the thresholds as they are.
+    static constexpr float kMostPatience = 8.f;
+    static constexpr double kLaySame = 0.005;  // m
+    std::vector<float> patience_;
+    std::vector<Eigen::Vector3d> layAt_;  // where it last fell asleep
+    double patience(std::size_t n) const { return supported_[n] ? 1.0 : double(patience_[n]); }
     NodeWakes nodeWakes_;
     std::vector<float> imbalance_;  // per node, at its last step: the acceleration the balance test found (m/s^2)
     struct TraceExtra {  // what moveNodes found for a traced node, for its trace sample

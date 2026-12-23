@@ -11,6 +11,7 @@
 #include "Core/Parallel.h"
 
 #include <cmath>
+#include <numeric>
 #include <algorithm>
 #include <cstdio>
 #include <vector>
@@ -556,6 +557,48 @@ TEST(a_beam_end_lying_under_a_pile_keeps_its_debris_till_the_pile_goes) {
     for (int k = 0; k < 100; ++k) f.advance(0.05);  // (at rest the frame averages the debris once an advance)
     std::printf("    with nothing left: %.0f kg on it, risen %.2f m\n", f.nodeAddedMass(lb.b), f.position(lb.b).z() - z0);
     CHECK(f.position(lb.b).z() - z0 > 0.1);
+}
+
+TEST(a_loose_beam_end_stops_waking_for_rubble_that_shifts_and_shifts_back) {
+    // A piece of frame lying on the ground, its first beam held down by 3 t at each end, its second sticking up into a
+    // heap that puts 800 kg on its free end, give or take 4 % every second. Each change bends it by a fraction of a
+    // millimetre. Loose, it wakes for the first few and then lets it be; it still takes up a change that matters.
+    // Built in at the far end, it is structure: it follows every change, as before.
+    for (const bool built : {false, true}) {
+        Model m;
+        const Material st = makeSteel();
+        const auto mat = m.addMaterial(st);
+        const auto sec = m.addSection(makeSteelI(st, 0.30, 0.135, 0.0075, 0.012));
+        const auto a = m.addNode({0, 0, 0.15}), b = m.addNode({3, 0, 0.15}), c = m.addNode({5.6, 0, 1.65});
+        m.addMember(a, b, sec, mat, MemberRole::Beam);
+        m.addMember(b, c, sec, mat, MemberRole::Beam);
+        if (built) m.nodes[a].fixed = kFixAll;
+        DynamicSettings ds;
+        ds.groundZ = 0;
+        DynamicFrame f(m, ds);
+        for (std::uint32_t n : {a, b}) f.setNodeAddedMass(n, 3000);
+        f.setNodeAddedMass(c, 800);
+        f.advance(10.0);
+        CHECK(f.atRest());
+        const Eigen::Vector3d c0 = f.position(c);
+        std::vector<double> stepped;  // seconds stepped in each ten of rubble shifting
+        for (int k = 0; k < 60; ++k) {
+            f.setNodeAddedMass(c, k % 2 ? 768 : 832);
+            if (k % 10 == 0) stepped.push_back(0);
+            for (int j = 0; j < 20; ++j) stepped.back() += f.advance(0.05) > 0 ? 0.05 : 0.0;
+        }
+        std::printf("    %s: stepped", built ? "built in" : "loose");
+        for (const double s : stepped) std::printf(" %.1f", s);
+        std::printf(" of each 10 s; the end moved %.3f mm\n", 1e3 * (f.position(c) - c0).norm());
+        // (After 40 s balanceShare has narrowed the share down for both.)
+        const double all = std::accumulate(stepped.begin(), stepped.end(), 0.0);
+        if (built) CHECK(all > 15.0);
+        else CHECK(all < 3.0 && f.atRest());
+        CHECK((f.position(c) - c0).norm() < 0.002);
+        f.setNodeAddedMass(c, 1200);
+        for (int j = 0; j < 100; ++j) f.advance(0.05);
+        CHECK_NEAR(f.nodeAddedMass(c), 1200, 5.0);
+    }
 }
 
 TEST(a_beam_on_the_ground_pushed_inside_friction_does_not_creep) {

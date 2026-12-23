@@ -141,6 +141,8 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     approach_.assign(nN, 0.0);
     approachGround_.assign(nN, 0.0);
     asleep_.assign(nN, 0);
+    patience_.assign(nN, 1.f);
+    layAt_ = x_;
     quiet_.assign(nN, 0.0f);
     imbalance_.assign(nN, 0.0f);
     sleptAt_.assign(nN, 0.0f);
@@ -697,6 +699,8 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     approach_.push_back(approach_[from]);
     approachGround_.push_back(approachGround_[from]);
     asleep_.push_back(0);
+    patience_.push_back(1.f);
+    layAt_.push_back(x_.back());
     quiet_.push_back(0.0f);
     imbalance_.push_back(0.0f);
     sleptAt_.push_back(0.0f);
@@ -890,8 +894,9 @@ void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
     const double limit = std::max(1.0, 0.02 * (m_[node] + addedMass_[node]));
     if (asleep_[node]) {
         // Held in balance (balanceShare), it keeps that share while the debris world's share stays as it was.
-        const bool same = std::abs(kg - rawTarget_[node]) <= limit;
-        if (debrisChange(node, addedMass_[node], same ? std::clamp(kg, shareLo_[node], shareHi_[node]) : kg) <= limit) {
+        const double change = std::max(1.0, patience(node) * limit);
+        const bool same = std::abs(kg - rawTarget_[node]) <= change;
+        if (debrisChange(node, addedMass_[node], same ? std::clamp(kg, shareLo_[node], shareHi_[node]) : kg) <= change) {
             addedTarget_[node] = addedAverage_[node] = addedMass_[node];  // as for forces: held as it fell asleep with
             return;
         }
@@ -954,7 +959,7 @@ void DynamicFrame::idle(double seconds) {
             addedAverage_[n] += seconds / (settings_.addedMassAverage + seconds) * gap;
             if (std::abs(gap) <= std::max(0.1, 1e-3 * (m_[n] + addedTarget_[n]))) addedAverage_[n] = addedTarget_[n];
         }
-        if (debrisChange(n, massWake_[n], addedAverage_[n]) > std::max(1.0, 0.02 * (m_[n] + massWake_[n]))) {
+        if (debrisChange(n, massWake_[n], addedAverage_[n]) > std::max(1.0, 0.02 * patience(n) * (m_[n] + massWake_[n]))) {
             ++wakeStats_.mass;
             wakeStats_.massNode = n;
             wakeStats_.massRested = massWake_[n];
@@ -1939,7 +1944,7 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
                 // Asleep, it wakes once the average has moved as far as setNodeAddedMass's threshold: a change of
                 // the share that comes and goes within a few steps (a piece in the heap above settling again) leaves
                 // it be. In the 30-storey drop most of the changes that woke sleeping nodes went back within 0.5 s.
-                if (debrisChange(std::uint32_t(n), addedMass_[n], addedAverage_[n]) <= std::max(1.0, 0.02 * (m_[n] + addedMass_[n]))) {
+                if (debrisChange(std::uint32_t(n), addedMass_[n], addedAverage_[n]) <= std::max(1.0, 0.02 * patience(n) * (m_[n] + addedMass_[n]))) {
                     v_[n].setZero();
                     w_[n].setZero();
                     continue;
@@ -2075,7 +2080,7 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
         // lying on the ground under 17 t woke 118 times in two minutes, each time its load had changed by the wake
         // threshold, half a percent of it, as the frame round it settled by micrometres; and the frame of the tower
         // cut along one side never came to rest.) A slab keeps its spring: what it pushes with goes to its corners.
-        const double wa = settings_.wakeAcceleration;
+        const double wa = settings_.wakeAcceleration * patience(n);
         Eigen::Vector3d fRes = f - fDamp - fMemberDamp - fGround - fRubble,
                         mRes = mom - mDamp - mMemberDamp - mGround - mRubble;
         const bool slab = hasContact_[n] && contact_[n].fn > 0;
@@ -2135,11 +2140,13 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
                 // average over 0.5 s, as a sleeping node judges it: the share now, which a heap of rubble changes
                 // by a few per cent from one step to the next, kept nodes under the walk-up's heap awake for
                 // minutes, and the whole frame stepping.)
-                const double settle = std::max(1.0, 0.02 * (m_[n] + addedMass_[n]));
+                const double settle = std::max(1.0, 0.02 * patience(n) * (m_[n] + addedMass_[n]));
                 if (quiet_[n] >= settings_.nodeRestTime && balanced && debrisChange(std::uint32_t(n), addedMass_[n], addedAverage_[n]) <= settle) {
                     ++sleeps;
                     sleptAt_[n] = float(time_);
                     asleep_[n] = 1;
+                    patience_[n] = (x_[n] - layAt_[n]).squaredNorm() < kLaySame * kLaySame ? std::min(kMostPatience, 2.f * patience_[n]) : 1.f;
+                    layAt_[n] = x_[n];
                     // (What is left of its debris still to come, under the threshold, it keeps: it takes it up as the
                     // frame comes to rest, or wakes for it once the average has moved past the threshold. Dropped
                     // here, a light node lost up to 1 kg of a steady load for good.)
