@@ -35,16 +35,50 @@
 # Exit 0 if every check passes. Logs: build/logs/test_NAME.log, one a script. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-log=$root/build/logs/game.log
-# One run of tools/scripts/NAME.txt, headless; its log is kept as build/logs/test_NAME.log.
-run() {
-    local name=$1 status
+log=
+# One run of tools/scripts/NAME.txt, headless; its log is build/logs/test_NAME.log. SUITE_JOBS=N (4, say) has all the
+# runs below started ahead, N at a time, each still checked in its turn; ui_settings_load waits for ui_settings_save,
+# whose settings it loads.
+play() {  # play NAME [game.sh arguments]
+    local name=$1
     shift
-    "$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/$name.txt"
-    status=$?
-    cp "$log" "$root/build/logs/test_$name.log"
-    return $status
+    GAME_LOG=$root/build/logs/test_$name.log "$root/tools/game.sh" --nullrhi "$@" -DcScriptFile="$root/tools/scripts/$name.txt"
 }
+ahead=
+start_ahead() {  # start_ahead JOBS [game.sh arguments]: every "run NAME" line of this file
+    local jobs=$1 line name
+    shift
+    rm -f "$root"/build/logs/test_*.status
+    while read -r line; do
+        name=$(echo "$line" | cut -d' ' -f2)
+        while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
+        (
+            if [ "$name" = ui_settings_load ]; then
+                for _ in $(seq 900); do [ -f "$root/build/logs/test_ui_settings_save.status" ] && break; sleep 1; done
+            fi
+            eval "play ${line#run }" > /dev/null 2>&1
+            echo $? > "$root/build/logs/test_$name.status"
+        ) &
+    done < <(grep -oE '^ *run [a-z0-9_]+ "\$@"[^|]*' "$0" | sed 's/^ *//')
+    wait
+}
+run() {
+    local name=$1 status=$root/build/logs/test_$1.status
+    log=$root/build/logs/test_$name.log
+    if [ -z "$ahead" ]; then
+        play "$@"
+        return
+    fi
+    while [ ! -f "$status" ]; do
+        kill -0 "$ahead" 2>/dev/null || { [ -f "$status" ] || { echo "test_game: the $name run never started" >&2; return 1; }; }
+        sleep 1
+    done
+    return "$(cat "$status")"
+}
+if [ "${SUITE_JOBS:-1}" -gt 1 ]; then
+    start_ahead "$SUITE_JOBS" --mem 14G "$@" &
+    ahead=$!
+fi
 run tools "$@" || { echo "test_game: the game run failed" >&2; exit 1; }
 
 fail=0
@@ -154,9 +188,9 @@ side
 check2 "a felling notch brings the whole tower down" "$(echo "${top:-99}" | awk '{print ($1 <= 10)}')" "highest ${top:-?} m"
 check2 "it falls toward the cut"                "$(echo "${sp:--9 9}" | awk '{print ($1 >= 1.2 && $2 >= -1.0 && $2 <= 1.0)}')" "mass off centre (x y): ${sp:-?}"
 check2 "no debris rests on the other buildings" "$(echo "$others" | awk '$1 > 0.5 {f=1} END {print 1 - f}')" "t of debris on buildings 1-4: $(echo $others)"
-# (A fall from the roof gives 28 m/s, a light piece hit by a slab up to 42; jammed pieces were thrown at 60-150.)
+# (A fall from the roof gives 28 m/s; jammed pieces were thrown at 60-150, and since 2026-12-24 the fastest is 25-27.)
 fastest=$(grep -oE 'fastest piece ever [0-9.]+' "$log" | tail -1 | grep -oE '[0-9.]+$')
-check2 "nothing is thrown out of the pile"      "$(echo "${fastest:-999}" | awk '{print ($1 <= 55)}')" "fastest piece ${fastest:-?} m/s"
+check2 "nothing is thrown out of the pile"      "$(echo "${fastest:-999}" | awk '{print ($1 <= 45)}')" "fastest piece ${fastest:-?} m/s"
 expect "and the pile comes to rest"             'DcScript: all buildings at rest'
 errors
 
