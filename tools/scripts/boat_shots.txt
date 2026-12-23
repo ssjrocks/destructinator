@@ -1,0 +1,21 @@
+# Screenshots of the workboat in the test basin (rendered offscreen: tools/game.sh without --nullrhi): afloat, with
+# its hold flooded (down by the bow), and sunk on the bed, seen from under the water.
+waitshaders 600
+wait 2
+cam -38 -116 3 -6 127
+wait 1
+shot boat_afloat
+boathole 2 0 0.05 0.3
+boatrun 600
+wait 1
+shot boat_hold_flooded
+boathole -10.5 0 0.05 0.3
+boathole -6 0 0.05 0.3
+boathole 6.5 0 0.05 0.3
+boathole 10.5 0 0.05 0.3
+boatrun 900
+boatinfo
+cam -50 -110 -5 -10 90
+wait 1
+shot boat_sunk
+quit

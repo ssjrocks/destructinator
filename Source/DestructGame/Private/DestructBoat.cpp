@@ -181,9 +181,11 @@ void ADestructWater::Build() {
         (void)Down;
     }
     // The water's surface (the plane mesh is 1 m square).
-    AddPart(TEXT("Water"), Plane, FTransform(FRotator::ZeroRotator, FVector(CentreX, CentreY, Level) * 100.0,
+    // It casts no shadow: light goes through water, and what's under it (a sunk boat, the bed) is lit.
+    UStaticMeshComponent* Surface = AddPart(TEXT("Water"), Plane, FTransform(FRotator::ZeroRotator, FVector(CentreX, CentreY, Level) * 100.0,
                                              FVector(X1 - X0, Y1 - Y0, 1.0)),
             Water, false);
+    Surface->SetCastShadow(false);
     UE_LOG(LogDestructBoat, Log, TEXT("Basin: %.0f x %.0f m at (%.0f, %.0f), water at %.1f m, bed at %.1f m"), X1 - X0,
            Y1 - Y0, CentreX, CentreY, Level, Bed);
 }
@@ -226,8 +228,12 @@ void ADestructBoat::BuildMeshes() {
     Base = StructureMaterial();
     const dc::water::TriMesh& M = Sim->spec().hull;
     const double Deck = M.bounds().max().z();
-    // The boot top: the red bottom paint up to a little over the waterline it floats at.
-    const double Boot = 0.5 * (Sim->draughtFore() + Sim->draughtAft()) + 0.2;
+    // The boot top: the red bottom paint up to the first waterline of the hull's offsets 10 cm or more over the line
+    // it floats at, so the paint's edge runs along the triangles' edges.
+    const double Float = 0.5 * (Sim->draughtFore() + Sim->draughtAft()) + 0.1;
+    double Boot = Deck;
+    for (const Vec3& P : M.v)
+        if (P.z() >= Float && P.z() < Boot) Boot = P.z();
     // Each corner's normal is the area-weighted mean of the faces round its vertex that lie within 35 degrees of its
     // own face, so the round bilge shades smooth and the deck edge, stem and transom stay sharp.
     const std::size_t NT = M.t.size();
