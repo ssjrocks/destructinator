@@ -1,0 +1,26 @@
+# Pictures of the soft-body vehicles (docs/vehicles.md): a sedan, a truck and a bus parked on open ground west of the
+# walk-up, close to the sedan and all three; then a sedan after rolling at 50 km/h into the walk-up's west wall, its
+# front crumpled.
+wait 2
+car spawn sedan -60 -40 180
+car spawn truck -60 -50 180
+car spawn bus -60 -62 180
+wait 3
+cam -67 -35 2.2 -8 -35
+wait 1
+shot vehicle_sedan
+cam -40 -76 9 -14 131
+wait 1
+shot vehicle_all
+car crash sedan 3 0 1 0
+wait 1
+car launch 50
+wait 3
+carinfo
+cam -50.5 -9.5 2.3 -14 45
+wait 1
+shot vehicle_crashed
+cam -44 -9 1.6 -6 120
+wait 1
+shot vehicle_crashed_front
+quit
