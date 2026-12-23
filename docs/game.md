@@ -392,6 +392,10 @@ solver) the fall takes 9.1-9.2 ms of solver a frame at the median and 15-16.5 ms
 - Frames take 15-95 s to come to rest after a cut: the 10-storey steel tower brought down whole, 27-43 s after its
   side cut and 31-95 s after its notch (2026-12-23, 0.7.1, three and four runs; in 0.7.0 most of those runs were
   still moving after 3 minutes).
+- The notch's pile doesn't always settle: in 3 of 20 runs on 0.8.0's code (2026-12-24), and in 3 of 20 on the code
+  before its debris fixes, it was not at rest 2 minutes after the cut. In the one looked at, two of its 347 frame nodes
+  were moving at up to 0.07 m/s, loose beam ends with 800 kg of debris on them, and 18 of 479 pieces crept at up to
+  0.04 m/s: they keep waking each other. `tools/test_game.sh` then fails "and the pile comes to rest".
 - Once in testing (2026-12-23, `side_cut.txt`) the debris report gave the debris' mass centre as NaN: a piece at an
   invalid position. The debris world now takes out any piece a step leaves non-finite, and logs it ("went
   non-finite", which fails `tools/test_game.sh`); it hasn't happened since in five runs, and the cause is unknown.
