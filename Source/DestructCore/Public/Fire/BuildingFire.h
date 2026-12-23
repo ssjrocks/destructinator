@@ -49,14 +49,21 @@ public:
     const BuildingFireSpec& spec() const { return spec_; }
     int compartmentAt(const Eigen::Vector3d& p) const;  // the compartment holding p (model coordinates), or -1
     int storeyOf(int c) const { return comps_[c].storey; }
+    int storeyCount() const { return static_cast<int>(storeyZ0_.size()); }
+    double storeyFloor(int s) const { return storeyZ0_[s]; }   // m, model z
+    double storeyCeiling(int s) const { return storeyZ1_[s]; }
+    std::size_t memberCount() const { return members_.size(); }
+    // Warmed by fire enough to matter (20 K, or any strength lost).
+    bool memberHeated(std::uint32_t i) const { return members_[i].T > kAmbient + 20 || members_[i].fire.strength < 0.999; }
     // A fire starting at p (false when p is in no compartment). throughWindow: it came in through the compartment's
     // nearest window (an incendiary thrown in), which is broken. Behind intact glass a fire on a big floor can run
     // out of air before its smoke is hot enough to break a pane, and dies down to a smoulder.
     bool ignite(const Eigen::Vector3d& p, bool throughWindow = false);
 
-    // Heat from fires outside the compartments (fuel's pool fires, jet fires): added to the member's exposure for
-    // the next step only.
-    void addExposure(std::uint32_t member, const Exposure& e);
+    // Heat from fires outside the compartments (fuel's pool fires, jet fires), held for `seconds` of fire time: the
+    // members' heating takes its time-weighted mean (incident radiation above the surroundings', the gas temperature
+    // weighted by h_c) on top of the rooms' own.
+    void addExposure(std::uint32_t member, const Exposure& e, double seconds);
     void setProtection(bool on);  // strip the steel's fire protection (blast, impact) or put it back
     bool protection() const { return protect_; }
 
@@ -91,9 +98,9 @@ private:
         double T = kAmbient, ast = kAmbient;
         MemberFire fire, applied;
         bool broken = false;
-        bool extra = false, accumulating = false, outside = false;
-        Exposure added, outsideMean;   // this step's from outside; its mean over the members' last step
-        double accQ = 0, accHc = 0, accGas = 0, accTime = 0;
+        bool accumulating = false, outside = false;
+        Exposure outsideMean;  // the heat from outside the rooms, its mean over the members' last step
+        double accQ = 0, accHc = 0, accGas = 0;
         std::vector<ThermalProfile> own;  // its own faces, once a fire outside the compartments has heated it
     };
     struct PanelInfo {
@@ -114,7 +121,7 @@ private:
     std::vector<std::vector<int>> storeyComps_;
     std::vector<MemberHeat> members_;
     std::vector<PanelInfo> panels_;
-    std::vector<std::uint32_t> pending_, accumulating_;
+    std::vector<std::uint32_t> accumulating_;
     double clock_ = 0;
     bool protect_ = true;
 };

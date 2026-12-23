@@ -370,11 +370,13 @@ bool BuildingFire::ignite(const Eigen::Vector3d& p, bool throughWindow) {
     return true;
 }
 
-void BuildingFire::addExposure(std::uint32_t member, const Exposure& e) {
+void BuildingFire::addExposure(std::uint32_t member, const Exposure& e, double seconds) {
+    if (member >= members_.size() || seconds <= 0) return;
     MemberHeat& m = members_[member];
-    if (!m.extra) pending_.push_back(member);
-    m.added = m.extra ? combine(m.added, e) : e;
-    m.extra = true;
+    m.accQ += std::max(0.0, e.qInc - kSigma * std::pow(kAmbient, 4)) * seconds;
+    m.accHc += e.hc * seconds;
+    m.accGas += e.gasT * e.hc * seconds;
+    if (!m.accumulating) accumulating_.push_back(member), m.accumulating = true;
 }
 
 void BuildingFire::setProtection(bool on) { protect_ = on; }
@@ -473,18 +475,6 @@ void BuildingFire::heatMember(MemberHeat& m, double dt) {
 
 void BuildingFire::step(double dt) {
     zones_.step(dt);
-    // Heat from outside the compartments, given for this step: its average over the members' step.
-    for (std::uint32_t i : pending_) {
-        MemberHeat& m = members_[i];
-        m.accQ += std::max(0.0, m.added.qInc - kSigma * std::pow(kAmbient, 4)) * dt;
-        m.accHc += m.added.hc * dt;
-        m.accGas += m.added.gasT * m.added.hc * dt;
-        m.accTime += dt;
-        m.extra = false;
-        m.added = Exposure{};
-        if (!m.accumulating) accumulating_.push_back(i), m.accumulating = true;
-    }
-    pending_.clear();
     clock_ += dt;
     if (clock_ < kMemberStep) return;
     const double h = clock_;
@@ -494,7 +484,7 @@ void BuildingFire::step(double dt) {
         m.outsideMean = {m.accHc > 0 ? m.accGas / m.accHc : kAmbient, m.accHc / h,
                          kSigma * std::pow(kAmbient, 4) + m.accQ / h};
         m.outside = true;
-        m.accQ = m.accHc = m.accGas = m.accTime = 0;
+        m.accQ = m.accHc = m.accGas = 0;
         m.accumulating = false;
     }
     accumulating_.clear();

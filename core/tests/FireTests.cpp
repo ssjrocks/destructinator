@@ -581,3 +581,24 @@ TEST(a_fire_brings_down_a_floor_on_bare_steel_and_not_on_protected) {
     CHECK(coated.steelT < fromC(550) && coated.failAt < 0);
     CHECK(office.steelT > fromC(500));
 }
+
+TEST(heat_from_outside_the_rooms_heats_a_member_as_en_1993_does) {
+    // A pool fire's exposure on a bare ground-storey column (fuel's AddExposure), held a second at a time: the
+    // building heats it exactly as heatSteel does in the members' 5 s steps.
+    const auto t = smallSteelTower();
+    BuildingFire b(t.model, fireSpecFor(t.model));
+    b.setProtection(false);
+    const std::uint32_t col = t.columns[0];
+    const Exposure e = gasExposure(fromC(850), 50.0, 0.9);
+    SteelHeating h;
+    h.sectionFactor = steelSectionFactor(t.model.sections[t.model.members[col].section], false);
+    double T = kAmbient, ast = kAmbient;
+    for (int s = 1; s <= 600; ++s) {
+        b.addExposure(col, e, 1.0);
+        b.step(1.0);
+        if (s % 5 == 0) T = heatSteel(T, h, e, 5.0, ast);
+    }
+    std::printf("    column %.0f C, EN 1993-1-2 %.0f C\n", toC(b.memberTemperature(col)), toC(T));
+    CHECK_NEAR(b.memberTemperature(col), T, 0.01);
+    CHECK(b.memberTemperature(t.columns.back()) < kAmbient + 0.5);  // nothing else
+}

@@ -1,0 +1,492 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+#include "DestructFire.h"
+
+#include "DestructBuilding.h"
+#include "DrawDebugHelpers.h"
+#include "Engine/World.h"
+#include "Fire/FireCurves.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
+#include "Structure/DynamicFrame.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogDestructFire, Log, All);
+
+using namespace dc::fire;
+
+namespace {
+
+TAutoConsoleVariable<float> CVarFireSpeed(TEXT("dc.Fire.Speed"), 1.f,
+                                          TEXT("Fire seconds per game second (fires take tens of minutes; 60: a minute a second)."));
+TAutoConsoleVariable<int32> CVarFireDebug(TEXT("dc.Fire.Debug"), 0,
+                                          TEXT("1: draw each building's rooms on fire, their smoke, open windows, flames and hot members."));
+
+constexpr double kStep = 1.0;          // s of fire time per core step
+constexpr double kHold = 2.0;          // s: an AddExposure holds this long without a fresh one
+constexpr double kBudget = 0.004;      // s of wall clock per tick at most
+constexpr double kMaxOwed = 120.0;     // s of fire time a building may fall behind before it is dropped
+constexpr double kLogEvery = 60.0;     // s of fire time between progress lines
+
+double C(double K) { return K - 273.15; }
+
+const TCHAR* PhaseName(FirePhase P) {
+    switch (P) {
+        case FirePhase::Growing: return TEXT("alight");
+        case FirePhase::Developed: return TEXT("fully involved");
+        case FirePhase::Decay: return TEXT("dying down");
+        case FirePhase::Out: return TEXT("burnt out");
+        default: return TEXT("not burning");
+    }
+}
+
+const TCHAR* RoleName(dc::structure::MemberRole R) {
+    switch (R) {
+        case dc::structure::MemberRole::Column: return TEXT("column");
+        case dc::structure::MemberRole::Beam: return TEXT("beam");
+        case dc::structure::MemberRole::Brace: return TEXT("brace");
+        case dc::structure::MemberRole::SlabStrip: return TEXT("slab strip");
+        default: return TEXT("wall");
+    }
+}
+
+const TCHAR* OccupancyName(Occupancy U) {
+    static const TCHAR* Names[] = {TEXT("dwelling"), TEXT("hospital"), TEXT("hotel"), TEXT("library"), TEXT("office"),
+                                   TEXT("classroom"), TEXT("shopping"), TEXT("theatre"), TEXT("transport")};
+    return Names[static_cast<int>(U)];
+}
+
+FColor HeatColour(double K) {  // dark red at 300 C, through orange, to pale yellow at 1000 C
+    const float A = FMath::Clamp(static_cast<float>((C(K) - 100.0) / 900.0), 0.f, 1.f);
+    return FLinearColor::LerpUsingHSV(FLinearColor(0.4f, 0.05f, 0.f), FLinearColor(1.f, 0.95f, 0.6f), A).ToFColor(true);
+}
+
+}  // namespace
+
+UDestructFire::UDestructFire() {
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.bStartWithTickEnabled = true;
+    bAutoActivate = true;
+}
+
+UDestructFire::~UDestructFire() = default;
+
+ADestructBuilding* UDestructFire::Building() const { return Cast<ADestructBuilding>(GetOwner()); }
+
+UDestructFire* UDestructFire::Find(const ADestructBuilding* B) { return B ? B->FindComponentByClass<UDestructFire>() : nullptr; }
+
+UDestructFire* UDestructFire::For(ADestructBuilding* B) {
+    if (!B || !B->FireFrame()) return nullptr;
+    if (UDestructFire* F = Find(B)) return F;
+    UDestructFire* F = NewObject<UDestructFire>(B);
+    F->RegisterComponent();
+    return F;
+}
+
+double UDestructFire::Speed() { return FMath::Max(0.f, CVarFireSpeed.GetValueOnGameThread()); }
+
+void UDestructFire::Make() {
+    if (Fire) return;
+    ADestructBuilding* B = Building();
+    const dc::structure::DynamicFrame* Frame = B ? B->FireFrame() : nullptr;
+    if (!Frame) return;
+    const dc::structure::Model& M = Frame->model();
+    BuildingFireSpec Spec = fireSpecFor(M);
+    if (bUseSet) Spec.use = Use;
+    Use = Spec.use;
+    const double T0 = FPlatformTime::Seconds();
+    Fire = MakeUnique<BuildingFire>(M, Spec);
+    if (bProtectSet) Fire->setProtection(bProtect);
+    bProtect = Fire->protection();
+    PlanMin = FVector2D(1e30, 1e30), PlanMax = FVector2D(-1e30, -1e30);
+    for (const auto& N : M.nodes) {
+        PlanMin.X = FMath::Min(PlanMin.X, N.pos.x()), PlanMin.Y = FMath::Min(PlanMin.Y, N.pos.y());
+        PlanMax.X = FMath::Max(PlanMax.X, N.pos.x()), PlanMax.Y = FMath::Max(PlanMax.Y, N.pos.y());
+    }
+    const ZoneFire& Z = Fire->zones();
+    RoomPhase.Init(0, Z.compartmentCount());
+    VentOpen.Init(0, Z.ventCount());
+    int32 Windows = 0;
+    for (int32 V = 0; V < Z.ventCount(); ++V) {
+        Windows += Z.ventSpec(V).kind == VentKind::Window;
+        VentOpen[V] = Z.vent(V).open;
+    }
+    MemberGone.Init(0, Fire->memberCount());
+    MemberYield.Init(0, Fire->memberCount());
+    for (int32 I = 0; I < MemberGone.Num(); ++I) MemberGone[I] = Frame->member(I).failed;
+    PanelGone.Init(0, M.panels.size());
+    for (int32 P = 0; P < PanelGone.Num(); ++P) PanelGone[P] = !Frame->panelActive(P);
+    UE_LOG(LogDestructFire, Log,
+           TEXT("DcFire: %s laid out in %d rooms on %d storeys, %d openings (%d windows); %s fuel, steel protection %s (%.1f ms)"),
+           *B->GetName(), Z.compartmentCount(), Fire->storeyCount(), Z.ventCount(), Windows, OccupancyName(Use),
+           bProtect ? TEXT("on") : TEXT("off"), (FPlatformTime::Seconds() - T0) * 1e3);
+}
+
+void UDestructFire::AddExposure(int32 Member, double QInc, double GasT, double Hc) {
+    Make();
+    if (!Fire || Member < 0 || Member >= static_cast<int32>(Fire->memberCount())) return;
+    const Exposure E{GasT, Hc, QInc};
+    FHeld& H = Held.FindOrAdd(Member);
+    H.E = H.Tick == TickCount && H.At > 0 ? combine(H.E, E) : E;  // more than one fire this tick: they add up
+    H.At = FMath::Max(GameTime, 1e-9);
+    H.Tick = TickCount;
+    bQuiet = false;
+}
+
+bool UDestructFire::Ignite(const FVector& WorldCm, bool bThroughWindow) {
+    Make();
+    ADestructBuilding* B = Building();
+    if (!Fire || !B) return false;
+    const FVector P = B->WorldToModel(WorldCm);
+    const Eigen::Vector3d At(P.X, P.Y, P.Z);
+    const int32 Room = Fire->compartmentAt(At);
+    if (!Fire->ignite(At, bThroughWindow)) {
+        UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: no room at (%.1f, %.1f, %.1f) m to light"), *B->GetName(), P.X, P.Y, P.Z);
+        return false;
+    }
+    bQuiet = false;
+    UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: fire lit in room %d of storey %d at (%.1f, %.1f) m%s, at %.1f min"),
+           *B->GetName(), Room, Fire->storeyOf(Room), P.X, P.Y, bThroughWindow ? TEXT(", thrown in through its window") : TEXT(""),
+           Time / 60.0);
+    for (int32 V = 0; V < VentOpen.Num(); ++V) VentOpen[V] = Fire->zones().vent(V).open;  // (the window it broke)
+    return true;
+}
+
+bool UDestructFire::IgniteStorey(int32 Storey, double FX, double FY, bool bThroughWindow) {
+    Make();
+    ADestructBuilding* B = Building();
+    if (!Fire || !B || Storey < 0 || Storey >= Fire->storeyCount()) return false;
+    const FVector P(PlanMin.X + FX * (PlanMax.X - PlanMin.X), PlanMin.Y + FY * (PlanMax.Y - PlanMin.Y), Fire->storeyFloor(Storey) + 0.5);
+    return Ignite(B->ModelToWorld(P), bThroughWindow);
+}
+
+void UDestructFire::SetProtection(bool bOn) {
+    bProtect = bOn;
+    bProtectSet = true;
+    if (Fire) Fire->setProtection(bOn);
+    if (ADestructBuilding* B = Building()) {
+        UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: steel fire protection %s"), *B->GetName(), bOn ? TEXT("on") : TEXT("stripped"));
+    }
+}
+
+bool UDestructFire::SetOccupancy(Occupancy U) {
+    if (Fire && Fire->zones().active()) return false;
+    Use = U;
+    bUseSet = true;
+    Fire.Reset();  // laid out again with that fuel
+    Make();
+    return true;
+}
+
+bool UDestructFire::IsBurning() const {
+    if (!Fire) return false;
+    const ZoneFire& Z = Fire->zones();
+    for (int32 R = 0; R < Z.compartmentCount(); ++R) {
+        const FirePhase P = Z.state(R).phase;
+        if (P == FirePhase::Growing || P == FirePhase::Developed || P == FirePhase::Decay) return true;
+    }
+    return false;
+}
+
+void UDestructFire::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) {
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    GameTime += DeltaTime;
+    ++TickCount;
+    if (!Fire) return;
+    const double FireSeconds = DeltaTime * Speed();
+    for (auto It = Held.CreateIterator(); It; ++It) {
+        if (GameTime - It.Value().At > kHold) {
+            It.RemoveCurrent();
+            continue;
+        }
+        Fire->addExposure(static_cast<uint32>(It.Key()), It.Value().E, FireSeconds);
+    }
+    if (!bQuiet) Advance(FireSeconds, kBudget);
+    if (CVarFireDebug.GetValueOnGameThread()) DrawDebug();
+}
+
+void UDestructFire::Advance(double FireSeconds, double Budget) {
+    ADestructBuilding* B = Building();
+    dc::structure::DynamicFrame* Frame = B ? B->FireFrame() : nullptr;
+    if (!Fire || !Frame) return;
+    Owed += FireSeconds;
+    const double T0 = FPlatformTime::Seconds();
+    bool bStepped = false;
+    while (Owed >= kStep && FPlatformTime::Seconds() - T0 < Budget) {
+        Fire->step(kStep);
+        Time += kStep;
+        Owed -= kStep;
+        LogTimer += kStep;
+        QuietCheck += kStep;
+        bStepped = true;
+        if (Budget > 1e3 && FMath::Fmod(Time, 30.0) < kStep) Fire->apply(*Frame);  // firestep: the frame as it goes
+    }
+    if (Owed > kMaxOwed) {
+        if (!bBehindLogged) {
+            UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: the fire can't keep up with dc.Fire.Speed %.0f; running slower"),
+                   *B->GetName(), Speed());
+        }
+        bBehindLogged = true;
+        Owed = kMaxOwed;
+    }
+    if (!bStepped) return;
+    Fire->apply(*Frame);
+    Report();
+    if (QuietCheck >= kLogEvery) {
+        // Nothing burning, nothing hot left and no heat from outside: stop stepping until something lights.
+        QuietCheck = 0;
+        const ZoneFire& Z = Fire->zones();
+        bool bWarm = IsBurning() || Held.Num() > 0;
+        for (int32 R = 0; R < Z.compartmentCount() && !bWarm; ++R) bWarm = Z.state(R).upperT > kAmbient + 2;
+        for (uint32 I = 0; I < Fire->memberCount() && !bWarm; ++I) bWarm = Fire->memberTemperature(I) > kAmbient + 5;
+        bQuiet = !bWarm;
+        if (bQuiet) {
+            UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: the fire is out and cold at %.1f min"), *B->GetName(), Time / 60);
+        }
+    }
+}
+
+void UDestructFire::Report() {
+    ADestructBuilding* B = Building();
+    const dc::structure::DynamicFrame* Frame = B ? B->FireFrame() : nullptr;
+    if (!Fire || !Frame) return;
+    const ZoneFire& Z = Fire->zones();
+    const dc::structure::Model& M = Frame->model();
+    const FString Name = B->GetName();
+    const double Min = Time / 60.0;
+    for (int32 R = 0; R < Z.compartmentCount(); ++R) {
+        const CompartmentState& S = Z.state(R);
+        if (static_cast<uint8>(S.phase) == RoomPhase[R]) continue;
+        RoomPhase[R] = static_cast<uint8>(S.phase);
+        UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s room %d (storey %d) %s at %.1f min: %.1f MW, smoke %.0f C"), *Name, R,
+               Fire->storeyOf(R), PhaseName(S.phase), Min, S.hrr / 1e6, C(S.upperT));
+    }
+    while (VentOpen.Num() < Z.ventCount()) VentOpen.Add(Z.vent(VentOpen.Num()).open);  // (leaks, added at the first step)
+    for (int32 V = 0; V < Z.ventCount(); ++V) {
+        const bool bOpen = Z.vent(V).open;
+        if (bOpen == (VentOpen[V] != 0)) continue;
+        VentOpen[V] = bOpen;
+        const VentSpec& S = Z.ventSpec(V);
+        if (!bOpen) continue;
+        if (S.kind == VentKind::Window && Z.vent(V).paneT < kAmbient + 50) {
+            UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: window of room %d (storey %d) broken in at %.1f min"), *Name, S.a,
+                   Fire->storeyOf(S.a), Min);
+        } else if (S.kind == VentKind::Window) {
+            UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: window of room %d (storey %d) broke at %.1f min, its glass at %.0f C, the smoke at %.0f C"),
+                   *Name, S.a, Fire->storeyOf(S.a), Min, C(Z.vent(V).paneT), C(Z.state(S.a).upperT));
+        } else if (S.kind == VentKind::Door) {
+            UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: door of room %d burnt through at %.1f min"), *Name, S.a, Min);
+        }
+    }
+    for (int32 I = 0; I < MemberGone.Num(); ++I) {
+        const auto& D = Frame->member(I);
+        if (!Fire->memberHeated(I)) continue;
+        const int32 Room = Fire->memberCompartment(I);
+        const int32 Storey = Room >= 0 ? Fire->storeyOf(Room) : -1;
+        double Rot = 0;
+        for (const auto& H : D.hinge) Rot = FMath::Max3(Rot, FMath::Abs(H.y), FMath::Abs(H.z));
+        if (!MemberYield[I] && !D.failed && (D.hinge[0].yielding || D.hinge[1].yielding || D.folded)) {
+            MemberYield[I] = 1;
+            UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: %s %d (storey %d) yielding at %.0f C, %.1f min: %.0f %% of its strength left"),
+                   *Name, RoleName(M.members[I].role), I, Storey, C(Fire->memberTemperature(I)), Min, 100 * D.fireStrength);
+        }
+        if (!MemberGone[I] && D.failed) {
+            MemberGone[I] = 1;
+            UE_LOG(LogDestructFire, Log,
+                   TEXT("DcFire: %s: %s %d (storey %d) gave way at %.0f C after %.1f min (%s): strength %.0f %%, stiffness %.0f %%, hinges %.0f mrad"),
+                   *Name, RoleName(M.members[I].role), I, Storey, C(Fire->memberTemperature(I)), Min,
+                   UTF8_TO_TCHAR(dc::structure::toString(D.failure)), 100 * D.fireStrength, 100 * D.fireStiffness, 1e3 * Rot);
+        }
+    }
+    for (int32 P = 0; P < PanelGone.Num(); ++P) {
+        if (PanelGone[P] || Frame->panelActive(P)) continue;
+        PanelGone[P] = 1;
+        const int32 Below = Fire->panelBelow(P);
+        UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: the floor over room %d (storey %d) fell at %.1f min, the smoke under it at %.0f C"),
+               *Name, Below, Below >= 0 ? Fire->storeyOf(Below) : -1, Min, Below >= 0 ? C(Z.state(Below).upperT) : 20.0);
+    }
+    if (LogTimer >= kLogEvery) {
+        LogTimer = 0;
+        UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s"), *Describe());
+    }
+}
+
+FString UDestructFire::Describe() const {
+    const ADestructBuilding* B = Building();
+    if (!Fire || !B) return TEXT("no fire");
+    const ZoneFire& Z = Fire->zones();
+    int32 Burning = 0, HotRoom = -1, Windows = 0, Broken = 0, Gone = 0, HotSteel = -1, HotOther = -1;
+    double Q = 0, Hottest = kAmbient, Steel = kAmbient, Other = kAmbient;
+    for (int32 R = 0; R < Z.compartmentCount(); ++R) {
+        const CompartmentState& S = Z.state(R);
+        const bool bOn = S.phase == FirePhase::Growing || S.phase == FirePhase::Developed || S.phase == FirePhase::Decay;
+        Burning += bOn;
+        Q += S.hrr;
+        if (S.upperT > Hottest) Hottest = S.upperT, HotRoom = R;
+    }
+    for (int32 V = 0; V < Z.ventCount(); ++V)
+        if (Z.ventSpec(V).kind == VentKind::Window) ++Windows, Broken += Z.vent(V).open;
+    const dc::structure::DynamicFrame* Frame = B->FireFrame();
+    for (uint32 I = 0; I < Fire->memberCount(); ++I) {
+        const double T = Fire->memberTemperature(I);
+        const bool bSteel = Frame && Frame->model().materials[Frame->model().members[I].material].kind == dc::structure::MaterialKind::Steel;
+        if (bSteel && T > Steel) Steel = T, HotSteel = I;
+        if (!bSteel && T > Other) Other = T, HotOther = I;
+        Gone += MemberGone.IsValidIndex(I) && MemberGone[I];
+    }
+    int32 Fallen = 0;
+    for (uint8 P : PanelGone) Fallen += P;
+    return FString::Printf(
+        TEXT("%s at %.1f min: %d rooms burning (%.1f MW), hottest smoke %.0f C (room %d, storey %d); %d of %d windows broken; ")
+            TEXT("hottest steel %.0f C (member %d), other %.0f C (member %d); %d members and %d floors given way to fire; %s fuel, protection %s"),
+        *B->GetName(), Time / 60, Burning, Q / 1e6, C(Hottest), HotRoom, HotRoom >= 0 ? Fire->storeyOf(HotRoom) : -1, Broken, Windows,
+        C(Steel), HotSteel, C(Other), HotOther, Gone, Fallen, OccupancyName(Use), Fire->protection() ? TEXT("on") : TEXT("off"));
+}
+
+void UDestructFire::Rooms(TArray<FFireRoomView>& Out) const {
+    Out.Reset();
+    const ADestructBuilding* B = Building();
+    if (!Fire || !B) return;
+    const ZoneFire& Z = Fire->zones();
+    for (int32 R = 0; R < Z.compartmentCount(); ++R) {
+        const CompartmentSpec& S = Z.spec(R);
+        const CompartmentState& St = Z.state(R);
+        FFireRoomView V;
+        for (int32 K = 0; K < 8; ++K)
+            V.Box += B->ModelToWorld(FVector(K & 1 ? S.x1 : S.x0, K & 2 ? S.y1 : S.y0, K & 4 ? S.z1 : S.z0));
+        V.Storey = Fire->storeyOf(R);
+        V.Phase = St.phase;
+        V.HrrW = St.hrr;
+        V.UpperK = St.upperT;
+        V.LowerK = St.lowerT;
+        V.LayerZ = B->ModelToWorld(FVector(S.x0, S.y0, S.z0 + St.layerHeight)).Z;
+        V.Extinction = St.extinction;
+        V.Emissivity = St.emissivity;
+        V.FireAt = B->ModelToWorld(FVector(St.fireX, St.fireY, S.z0));
+        Out.Add(V);
+    }
+}
+
+void UDestructFire::Openings(TArray<FFireOpeningView>& Out) const {
+    Out.Reset();
+    const ADestructBuilding* B = Building();
+    if (!Fire || !B) return;
+    const ZoneFire& Z = Fire->zones();
+    for (int32 V = 0; V < Z.ventCount(); ++V) {
+        if (Z.isLeak(V)) continue;
+        const VentSpec& S = Z.ventSpec(V);
+        const VentState& St = Z.vent(V);
+        FFireOpeningView O;
+        const FVector Mid(S.x, S.y, 0.5 * (S.sill + S.soffit));
+        O.Centre = B->ModelToWorld(Mid);
+        O.Normal = (B->ModelToWorld(Mid + FVector(S.nx, S.ny, 0)) - O.Centre).GetSafeNormal();
+        O.WidthCm = 100.0 * S.width;
+        O.SillZ = B->ModelToWorld(FVector(S.x, S.y, S.sill)).Z;
+        O.SoffitZ = B->ModelToWorld(FVector(S.x, S.y, S.soffit)).Z;
+        O.bWindow = S.kind == VentKind::Window;
+        O.bOutside = S.b == kOutside;
+        O.bOpen = St.open;
+        O.OutflowKgS = St.outflow;
+        O.InflowKgS = St.inflow;
+        O.NeutralZ = B->ModelToWorld(FVector(S.x, S.y, St.neutralPlane)).Z;
+        O.FlameW = St.flameHrr;
+        O.FlameLengthCm = 100.0 * St.flameLength;
+        O.FlameK = St.flameT;
+        Out.Add(O);
+    }
+}
+
+void UDestructFire::DrawDebug() const {
+    UWorld* W = GetWorld();
+    const ADestructBuilding* B = Building();
+    if (!W || !B || !Fire) return;
+    TArray<FFireRoomView> Rs;
+    Rooms(Rs);
+    for (const FFireRoomView& R : Rs) {
+        if (R.UpperK < kAmbient + 20 && R.Phase == FirePhase::None) continue;
+        const bool bOn = R.Phase == FirePhase::Growing || R.Phase == FirePhase::Developed || R.Phase == FirePhase::Decay;
+        DrawDebugBox(W, R.Box.GetCenter(), R.Box.GetExtent(), bOn ? FColor::Red : FColor(120, 120, 120), false, -1, 0, bOn ? 6 : 2);
+        const FBox Smoke(FVector(R.Box.Min.X, R.Box.Min.Y, FMath::Max(R.LayerZ, R.Box.Min.Z)), R.Box.Max);
+        FColor Col = HeatColour(R.UpperK);
+        Col.A = 60;
+        DrawDebugSolidBox(W, Smoke.GetCenter(), Smoke.GetExtent(), Col, false, -1, 0);
+        DrawDebugString(W, R.Box.GetCenter(), FString::Printf(TEXT("%s %.1f MW %.0f C"), PhaseName(R.Phase), R.HrrW / 1e6, C(R.UpperK)),
+                        nullptr, FColor::White, 0, false, 1.2f);
+        if (bOn) DrawDebugSphere(W, R.FireAt + FVector(0, 0, 30), 40, 8, FColor::Orange, false, -1, 0, 3);
+    }
+    TArray<FFireOpeningView> Os;
+    Openings(Os);
+    for (const FFireOpeningView& O : Os) {
+        if (!O.bOpen || !O.bWindow) continue;
+        const FVector Side = FVector::CrossProduct(O.Normal, FVector::UpVector) * 0.5 * O.WidthCm;
+        const FVector Lo(O.Centre.X, O.Centre.Y, O.SillZ), Hi(O.Centre.X, O.Centre.Y, O.SoffitZ);
+        DrawDebugLine(W, Lo - Side, Hi + Side, FColor::Cyan, false, -1, 0, 3);
+        DrawDebugLine(W, Lo + Side, Hi - Side, FColor::Cyan, false, -1, 0, 3);
+        if (O.FlameLengthCm > 0)
+            DrawDebugLine(W, Hi + O.Normal * 60, Hi + O.Normal * 60 + FVector(0, 0, O.FlameLengthCm), HeatColour(O.FlameK), false, -1, 0, 12);
+    }
+    for (uint32 I = 0; I < Fire->memberCount(); ++I) {
+        if (Fire->memberTemperature(I) < fromC(100) || B->IsMemberGone(I)) continue;
+        FVector A, E, Y;
+        if (B->MemberEnds(I, A, E, Y)) DrawDebugLine(W, A, E, HeatColour(Fire->memberTemperature(I)), false, -1, 0, 10);
+    }
+}
+
+bool UDestructFire::ParseOccupancy(const FString& Name, Occupancy& Out) {
+    for (int32 U = 0; U <= static_cast<int32>(Occupancy::Transport); ++U)
+        if (Name.Equals(OccupancyName(static_cast<Occupancy>(U)), ESearchCase::IgnoreCase)) {
+            Out = static_cast<Occupancy>(U);
+            return true;
+        }
+    return false;
+}
+
+bool UDestructFire::RunCommand(UWorld* World, const TArray<FString>& A, const TArray<ADestructBuilding*>& Buildings) {
+    if (A.Num() == 0) return false;
+    const FString& Cmd = A[0];
+    auto F = [&A](int32 I) { return A.IsValidIndex(I) ? FCString::Atod(*A[I]) : 0.0; };
+    auto Fire = [&](int32 I) -> UDestructFire* {
+        const int32 B = A.IsValidIndex(I) ? FCString::Atoi(*A[I]) : -1;
+        return Buildings.IsValidIndex(B) ? For(Buildings[B]) : nullptr;
+    };
+    if (Cmd == TEXT("fire") && (A.Num() == 5 || A.Num() == 6)) {
+        // fire B STOREY FX FY [window]: a fire in storey STOREY (0 the ground storey) at FX, FY across the footprint
+        // (the model's axes, 0 to 1); window: thrown in through the room's nearest window, which breaks.
+        UDestructFire* Fi = Fire(1);
+        return Fi && Fi->IgniteStorey(FCString::Atoi(*A[2]), F(3), F(4), A.Num() == 6 && A[5] == TEXT("window"));
+    }
+    if (Cmd == TEXT("firespeed") && A.Num() == 2) {
+        CVarFireSpeed->Set(static_cast<float>(F(1)));  // firespeed X: fire seconds per game second
+        return true;
+    }
+    if (Cmd == TEXT("firestep") && A.Num() == 3) {
+        // firestep B SECONDS: the fire that much further at once (the frame weakened as it goes, but not moved)
+        UDestructFire* Fi = Fire(1);
+        if (!Fi || !Fi->Fire) return false;
+        Fi->bQuiet = false;
+        Fi->Advance(F(2), 1e9);
+        return true;
+    }
+    if (Cmd == TEXT("fireuse") && A.Num() == 3) {
+        Occupancy U;  // fireuse B OCCUPANCY: what the rooms hold (before any fire there)
+        UDestructFire* Fi = Fire(1);
+        return Fi && ParseOccupancy(A[2], U) && Fi->SetOccupancy(U);
+    }
+    if (Cmd == TEXT("fireprotect") && A.Num() == 3) {
+        UDestructFire* Fi = Fire(1);  // fireprotect B 0|1: the steel's sprayed fire protection
+        if (!Fi) return false;
+        Fi->SetProtection(FCString::Atoi(*A[2]) != 0);
+        return true;
+    }
+    if (Cmd == TEXT("fireinfo")) {
+        for (int32 B = 0; B < Buildings.Num(); ++B) {
+            if (A.Num() == 2 && FCString::Atoi(*A[1]) != B) continue;
+            const UDestructFire* Fi = Find(Buildings[B]);
+            UE_LOG(LogDestructFire, Log, TEXT("DcFire: building %d: %s"), B, Fi ? *Fi->Describe() : TEXT("no fire"));
+        }
+        return true;
+    }
+    if (Cmd == TEXT("firedebug") && A.Num() == 2) {
+        CVarFireDebug->Set(FCString::Atoi(*A[1]));
+        return true;
+    }
+    return false;
+}
