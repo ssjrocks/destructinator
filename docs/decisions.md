@@ -16,6 +16,17 @@ Settled choices, newest first, with the reasons. Change one only with a new entr
   by it. Revisit when the engine's handling changes.
 - **Rubble as instanced particles**, not rigid bodies: thousands of fragments under 10 cm, ballistic, resting on
   the floor under them. The debris world keeps its bodies for pieces that matter to the structure and the player.
+## 2026-12-24: road tankers carry the fuel models on the vehicle's lattice
+
+- **The tank follows the lattice, not a rigid body.** Each compartment's centre and axes come from its payload
+  group's nodes every step, and its fuel's mass goes back to those nodes as payload. So a tanker that drains gets
+  lighter where it drains, and a crash that bends the tank moves its holes with it.
+- **Crash tears come from broken beams.** The lattice already says where the tank's structure failed, so a breach
+  is placed and sized from the beams that broke round a compartment (an estimate per beam, docs/fuel.md), not from
+  a separate impact criterion. Liquid surge isn't modelled, so a tear above the liquid spills nothing.
+- **The tank is round in the fuel model** (a circle of about the elliptical tank's area): the compartment model
+  has round and box shapes, and the level-volume curve of an ellipse of that area is close enough for drainage.
+
 ## 2026-12-24: every building gets the structure of its era and use, designed by analysis
 
 DESIGN.md section 3.3 asks for a structure under every map building, sized by load. `ArchetypeDesigner` makes one

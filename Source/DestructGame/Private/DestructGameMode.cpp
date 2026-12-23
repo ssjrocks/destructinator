@@ -581,6 +581,21 @@ bool ADestructGameMode::RunFuel(const TArray<FString>& A, ADestructCharacter* Pl
     } else if (Cmd == TEXT("lpgtank") && A.Num() == 8 && ADestructFuel::ParseProduct(A[1], P)) {
         // lpgtank PRODUCT X Y LENGTH DIAMETER FILL YAW: a pressure tank on saddles 0.6 m high.
         Fuel->AddPressureTank(P, Ground(F(2), F(3)) + FVector(0, 0, 100.0 * (0.5 * F(5) + 0.6)), F(4), F(5), F(6), F(7));
+    } else if (Cmd == TEXT("fueltanker") && A.Num() == 6 && ADestructFuel::ParseProduct(A[1], P)) {
+        // fueltanker PRODUCT X Y YAW FILL: a road tanker (an LPG truck with a liquefied gas) standing there, loaded;
+        // the car commands drive it.
+        FString Why;
+        ADestructVehicle* V = ADestructVehicle::Spawn(GetWorld(), TEXT("tanker"), Ground(F(2), F(3)), F(4), Why);
+        if (!V) {
+            UE_LOG(LogDestructScript, Log, TEXT("DcScript: no tanker: %s"), *Why);
+            return false;
+        }
+        LastCar = V;
+        if (Fuel->AddVehicleTank(V, P, F(5)) == INDEX_NONE) return false;
+    } else if (Cmd == TEXT("fuelload") && A.Num() == 3 && ADestructFuel::ParseProduct(A[1], P)) {
+        // fuelload PRODUCT FILL: the car the car commands drive, if it is a tanker, loaded.
+        ADestructVehicle* V = Player && Player->CurrentVehicle() ? Player->CurrentVehicle() : LastCar.Get();
+        if (!V || Fuel->AddVehicleTank(V, P, F(2)) == INDEX_NONE) return false;
     } else if (Cmd == TEXT("aimtank") && A.Num() == 3 && Player) {
         // aimtank TANK HEIGHT: look at the tank's shell HEIGHT m above its bottom, on the near side.
         const int32 T = FCString::Atoi(*A[1]);
