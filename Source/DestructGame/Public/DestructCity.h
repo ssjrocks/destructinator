@@ -13,6 +13,7 @@
 struct FDestructMapInfo {
     FString Id, Name, Area, Path;
     double AreaKm2 = 0;
+    int32 Buildings = 0;      // counts.buildings
     TArray<FString> Credits;  // lines to show in game, e.g. "© OpenStreetMap contributors (ODbL)"
 };
 

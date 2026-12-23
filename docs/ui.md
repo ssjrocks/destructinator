@@ -18,7 +18,7 @@ the engine's Roboto (THIRD_PARTY_NOTICES.md); the panels, buttons and wheel are 
 
 ```
 game starts ──► MAIN MENU (over a slow orbit of the test block; the world runs)
-                 ├─ Play ─────────────► plays the map behind the menu (or the city map picked last)
+                 ├─ Play ─────────────► the city map picked last, or else the map behind the menu
                  ├─ Choose a map ─────► MAP PICKER: Test block, then every city map installed
                  │                        a card ──► plays it (the one behind the menu without loading it again)
                  ├─ Settings ─────────► SETTINGS (tabs: Graphics, Display, Controls, Keys, Tools, Simulation)
@@ -111,8 +111,9 @@ does; the settings test runs that way with `-saveddirsuffix=UiTest`, which gives
 ## Map picker and credits
 
 The map picker lists the test block, then every city map `ADestructCity::ListMaps()` finds (`maps/<id>.dcmap`,
-docs/maps.md), with its name, area and size. A card plays it; the last one picked is what the main menu's Play
-starts next time (saved with the settings).
+docs/maps.md), with its name, area and size. A card plays it (a city map opens through `ADestructCity::OpenMap`, which brings its
+own ground, light and player start); the last city map picked is what the main menu's Play starts next time (saved
+with the settings), unless the game was started on a city map (`-DcMap=`), when Play plays that one.
 
 The credits name the game and its licence, then every component in THIRD_PARTY_NOTICES.md (tools/test_game.sh checks
 that each row of its table is on the screen), the engine content and font, and the art (made in code, docs/ASSETS.md).

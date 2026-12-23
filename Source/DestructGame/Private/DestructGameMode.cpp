@@ -87,6 +87,10 @@ void ADestructGameMode::BeginPlay() {
     }
     GDcScriptResumeAt = 0;
     LastRealTime = FPlatformTime::Seconds();
+    // The settings' ceilings reach buildings spawned later too (a city map's, as it loads).
+    SpawnedHandle = GetWorld()->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateWeakLambda(this, [](AActor* A) {
+        if (ADestructBuilding* B = Cast<ADestructBuilding>(A)) B->MaxSimPerFrame = UDestructUserSettings::Get()->StructureBudget;
+    }));
     // Scripted (test) runs don't ask GitHub for updates.
     if (!GDcUpdateAsked && (Script.Num() == 0 || FParse::Param(FCommandLine::Get(), TEXT("DcUpdateCheck"))) &&
         !FParse::Param(FCommandLine::Get(), TEXT("NoUpdateCheck"))) {
@@ -98,6 +102,7 @@ void ADestructGameMode::BeginPlay() {
 
 void ADestructGameMode::EndPlay(const EEndPlayReason::Type Reason) {
     CloseReportDialog();
+    if (GetWorld()) GetWorld()->RemoveOnActorSpawnedHandler(SpawnedHandle);
     if (Reason == EEndPlayReason::LevelTransition && Script.Num()) GDcScriptResumeAt = Next;
     if (UpdateCheck && !UpdateCheck->NewVersion.IsEmpty()) {
         GDcUpdateVersion = UpdateCheck->NewVersion;
@@ -617,7 +622,10 @@ TArray<FDestructMapEntry> ADestructGameMode::Maps() {
     Out.Add({kTestBlockId, TEXT("Test block"),
              TEXT("The proving ground: test buildings in steel, concrete and masonry on an open lot, made in code."), false});
     for (const FDestructMapInfo& M : ADestructCity::ListMaps())
-        Out.Add({M.Id, M.Name, FString::Printf(TEXT("%s: %.2f km\u00B2 made from open map data."), *M.Area, M.AreaKm2), true});
+        Out.Add({M.Id, M.Name,
+                 FString::Printf(TEXT("%s: %.2f km\u00B2, %d buildings, made from open map data."), *M.Area, M.AreaKm2,
+                                 M.Buildings),
+                 true});
     return Out;
 }
 
@@ -684,6 +692,10 @@ void ADestructGameMode::StartPlaying() {
 }
 
 void ADestructGameMode::Play() {
+    if (ADestructCity::Get(GetWorld())) {  // a city behind the menu (the game started with -DcMap=): that one
+        StartPlaying();
+        return;
+    }
     const FString Last = UDestructUserSettings::Get()->LastMap;
     for (const FDestructMapEntry& M : Maps())
         if (M.bCity && M.Id == Last) {
@@ -715,6 +727,7 @@ void ADestructGameMode::PlayMap(const FString& Id) {
             UGameplayStatics::SetGamePaused(this, false);
             UE_LOG(LogDestructScript, Log, TEXT("DcUI: opening city map %s"), *Id);
             ADestructCity::OpenMap(this, Id);
+            StartPlaying();  // if its loader builds it in this world rather than opening a level
             return;
         }
     if (ADestructHUD* H = Hud()) H->Notice(FString::Printf(TEXT("There's no map called %s"), *Id));

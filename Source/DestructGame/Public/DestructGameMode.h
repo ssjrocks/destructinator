@@ -131,4 +131,5 @@ private:
     FVector AttractCentre = FVector::ZeroVector;
     double AttractRadius = 0, AttractHeight = 0, AttractAngle = 0;
     FRotator LookFrom = FRotator::ZeroRotator;  // ui look / ui turned
+    FDelegateHandle SpawnedHandle;
 };

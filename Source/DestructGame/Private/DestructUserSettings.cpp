@@ -112,8 +112,9 @@ const TArray<FDestructSettingInfo>& UDestructUserSettings::Infos() {
                                     "a 4K screen). TAA and FXAA draw at the render scale and stretch it."),
             {{LOCTEXT("TSR", "TSR"), 4}, {LOCTEXT("TAA", "TAA"), 2}, {LOCTEXT("FXAA", "FXAA"), 1}, {LOCTEXT("NoAA", "Off"), 0}});
         Add(TEXT("RenderScale"), TEXT("Display"), LOCTEXT("Scale", "Render scale"),
-            LOCTEXT("ScaleHelp", "Share of the screen's resolution the 3D view is drawn at, along each side."),
-            {{LOCTEXT("S100", "100 % (native)"), 100}, {LOCTEXT("S75", "75 %"), 75}, {LOCTEXT("S67", "67 % (quality)"), 67},
+            LOCTEXT("ScaleHelp", "Share of the screen's resolution the 3D view is drawn at, along each side. Auto: the "
+                                 "engine's choice for the screen's resolution."),
+            {{LOCTEXT("SAuto", "Auto"), 0}, {LOCTEXT("S100", "100 % (native)"), 100}, {LOCTEXT("S75", "75 %"), 75}, {LOCTEXT("S67", "67 % (quality)"), 67},
              {LOCTEXT("S58", "58 % (balanced)"), 58}, {LOCTEXT("S50", "50 % (performance)"), 50}, {LOCTEXT("S33", "33 %"), 33}});
         Add(TEXT("VSync"), TEXT("Display"), LOCTEXT("VSync", "Vertical sync"), FText::GetEmpty(), OffOn());
         Add(TEXT("FrameLimit"), TEXT("Display"), LOCTEXT("Limit", "Frame rate limit"), FText::GetEmpty(),
@@ -257,15 +258,17 @@ void UDestructUserSettings::ResetAll(UWorld* World) {
 
 void UDestructUserSettings::SetToDefaults() {
     Super::SetToDefaults();
-    const UDestructUserSettings* D = GetDefault<UDestructUserSettings>();
-    MouseSensitivity = D->MouseSensitivity;
-    bInvertMouseY = D->bInvertMouseY;
-    ToolPower = D->ToolPower;
-    MaxDebrisPieces = D->MaxDebrisPieces;
-    DebrisThreads = D->DebrisThreads;
-    StructureBudget = D->StructureBudget;
-    AntiAliasing = D->AntiAliasing;
-    bShowFrameStats = D->bShowFrameStats;
+    // From the code, not the class default object: the engine loads the saved file's values into that (it is a config
+    // class), so copying it would bring the player's settings back, and into scripted runs. The ceilings' defaults
+    // are their owners'.
+    MouseSensitivity = 1.f;
+    bInvertMouseY = false;
+    ToolPower = 1.f;
+    MaxDebrisPieces = GetDefault<ADestructDebris>()->MaxPieces;
+    DebrisThreads = 0;
+    StructureBudget = GetDefault<ADestructBuilding>()->MaxSimPerFrame;
+    AntiAliasing = 4;
+    bShowFrameStats = true;
     LastMap.Reset();
 }
 
@@ -308,7 +311,8 @@ void UDestructUserSettings::ApplyToGame(UWorld* World) const {
 
 FString UDestructUserSettings::FilePath() const {
     // GGameUserSettingsIni is the config branch's name; the config system knows its file.
-    return FPaths::ConvertRelativePathToFull(GConfig ? GConfig->GetConfigFilename(*GGameUserSettingsIni) : GGameUserSettingsIni);
+    return FPaths::ConvertRelativePathToFull(
+        FConfigCacheIni::GetDestIniFilename(TEXT("GameUserSettings"), nullptr, *FPaths::GeneratedConfigDir()));
 }
 
 TArray<FString> UDestructUserSettings::Describe(UWorld* World) const {
