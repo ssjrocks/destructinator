@@ -1,0 +1,11 @@
+# Buildings from map records, built the way the map builder will build them (ADestructBuilding::SetBuildingRecord): a
+# 1925 riveted steel office of 12 storeys turned 20 degrees, a 1975 concrete flat-slab block of 14 storeys and an 1895
+# brick walk-up of 5, away from the test block (map metres, x east, y north: UE x, -y). Each is designed when it is
+# spawned. They stand as designed: no member gone, no node more than 0.1 m below its designed place, all at rest.
+archetype -200 -120 30 24 12 48 1925 O4 20
+archetype -200 -60 32.5 19.5 14 40 1975 D4
+archetype -150 -60 18.29 7.62 5 16 1895 C4
+wait 1
+waitrest 60
+archetypeinfo
+quit

@@ -625,6 +625,11 @@ at the corners of four slabs on each floor, and 6-12 floors lie within one conta
 within reach of about 32 slabs: 64 triangles near their planes and 12 under it, every step. In the game the
 slab search is 70 % of the solver's CPU time in the 30-storey drop (perf, 24 s from 2 s after the cut).
 
+## Buildings from map records
+
+`ArchetypeDesigner` builds the frames this solver runs for any building on the map: six structural systems by era and
+use, fitted to the footprint and designed by analysis in `FrameSolver` (docs/archetypes.md).
+
 ## Not realistic yet
 
 - **Floor slabs are only diaphragms.** Their strength in their own plane is there (struts, above), and the struts,

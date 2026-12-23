@@ -535,6 +535,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         return RunFuel(A, Player);
     } else if (Cmd == TEXT("ui") && A.Num() >= 2) {
         return RunUi(A);
+    } else if (Cmd.StartsWith(TEXT("archetype"))) {  // buildings from map records (DestructBuilding.h)
+        if (!ADestructBuilding::RunCommand(GetWorld(), A)) return false;
     } else if (Cmd == TEXT("quit")) {
         if (PC) PC->ConsoleCommand(TEXT("quit"));
     } else {
