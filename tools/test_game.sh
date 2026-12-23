@@ -581,6 +581,15 @@ else
     errors
 fi
 
+# What stands in the test block when it is played: all of it placed, nothing leaking, and the player can drive the sedan.
+run playset "$@" || { echo "test_game: the playset run failed" >&2; exit 1; }
+expect "playset script ran to the end"          'DcScript: quit'
+expect "5 vehicles and 4 fuel tanks are placed" 'DcPlaySet: 5 vehicles, 4 tanks'
+holes=$(grep -oE '[0-9]+ holes' "$log" | grep -vc '^0 ')
+check2 "none of the tanks leaks"                "$(grep -q 'DcScript: fuel at' "$log" && (( holes == 0 )) && echo 1 || echo 0)" "$holes tanks with holes"
+kmh=$(grep -oE 'car: sedan -?[0-9.]+ km/h' "$log" | tail -1 | grep -oE -- '-?[0-9.]+')
+check2 "the player gets in and drives off"      "$(awk -v k="${kmh:-0}" 'BEGIN{print (k > 15)}')" "sedan at ${kmh:-?} km/h"
+
 # Road tankers (docs/fuel.md): the lance holes a gasoline tanker's compartment 1 (1.91 m across, 4.64 m3) 0.5 m up its
 # side: by Torricelli about 27 L/s pours out until the level is down to the hole (1.04 m3 left), and the truck is
 # lighter by what left it. The fire under the LPG truck parked beside it opens its relief valve and BLEVEs it. A second

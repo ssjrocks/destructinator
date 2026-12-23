@@ -80,6 +80,14 @@ Jolt solid (`ADestructDebris::TraceStructure`; the nearer of that and Unreal's o
 Colours come from per-instance custom data in one material (`M_Structure`): mill-scale steel, cast
 concrete, and steel that turns to bare metal as a tool cuts into it.
 
+### What stands there to drive and burn
+
+Played, the test block also has a sedan, a truck and a bus by the start, and near the 10-storey tower a gasoline
+tanker, a propane tanker, a gasoline storage tank (6 m across, 6 m high) and an 11 m propane tank (`PlacePlaySet` in
+`DestructGameMode.cpp`). Scripted runs start without them, unless a script says `playset` or the game is started with
+`-DcPlaySet`. Parked, the five vehicles add about 0.15 ms to a headless frame's median (0.27 to 0.44 ms uncapped) and
+0.8 ms to its 99th percentile (0.65 to 1.45 ms), 2026-12-24.
+
 ### The test basin and the workboat
 
 An 80 x 24 m dock is cut into the ground 40 m from the player's start toward -y (built at play time, its water at
