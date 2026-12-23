@@ -1,12 +1,12 @@
 {
   "bryant-park": {
     "name": "Bryant Park",
-    "area": "Bryant Park and the Library, 40th to 44th Street, Midtown Manhattan, New York",
+    "area": "Bryant Park and the New York Public Library, Midtown Manhattan, New York",
     "bbox": [40.7505, -73.9880, 40.7567, -73.9784]
   },
   "midtown": {
     "name": "Midtown Manhattan",
-    "area": "34th to 57th Street, Eighth to Third Avenue, Manhattan, New York",
+    "area": "Penn Station to Central Park South, Times Square to Grand Central, Manhattan, New York",
     "bbox": [40.7470, -73.9935, 40.7650, -73.9685]
   }
 }

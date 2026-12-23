@@ -40,6 +40,8 @@ struct FDestructMapInfo {
     UPROPERTY(BlueprintReadOnly, Category = "Map")
     double AreaKm2 = 0;
     UPROPERTY(BlueprintReadOnly, Category = "Map")
+    int32 Buildings = 0;  // the header's counts.buildings
+    UPROPERTY(BlueprintReadOnly, Category = "Map")
     TArray<FString> Credits;  // to show in game: the data's sources and licences
 };
 
