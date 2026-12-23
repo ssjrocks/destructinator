@@ -1,0 +1,21 @@
+# Midtown map: screenshots from the player's start, from 380 m over Chelsea toward the middle of the map, along 42nd
+# Street toward the Chrysler Building, and up Fifth Avenue.
+#   tools/game.sh --map "/Engine/Maps/Entry?DcMap=midtown" -DcScriptFile=$PWD/tools/scripts/city_midtown_shots.txt
+# Positions from tools/map/camera.py (world metres: X east, Y south, Z up from the ground at the map's origin).
+waitshaders 900
+wait 4
+city
+shot midtown_spawn
+# camera.py midtown 40.7560 -73.9810 --from 40.7390 -73.9890 --up 380
+cam -675.7 1887.8 374.6 -11 -70
+wait 5
+shot midtown_skyline
+# East 42nd Street at Fifth Avenue, looking east (camera.py midtown 40.7535 -73.9800 --street 42nd)
+cam 66.3 310.2 4.5 0 29
+wait 3
+shot midtown_42nd_street
+# Fifth Avenue at 48th Street, looking north (camera.py midtown 40.7570 -73.9787 --street "5th Avenue")
+cam 219.4 -97.3 0.7 0 -61
+wait 3
+shot midtown_fifth_avenue
+quit
