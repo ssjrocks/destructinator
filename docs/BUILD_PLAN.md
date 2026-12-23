@@ -80,8 +80,13 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 
 - [ ] Compartment zone fire model, spread, heating of members, fire-induced collapse.
 - [ ] Smoke and fire volumes from the fire models.
-- [ ] Fuel tanks with compartments, orifice drainage, shallow-water spills, pool fires, radiant heating.
+- [x] Fuel tanks with compartments, orifice drainage, shallow-water spills, pool fires, radiant heating.
+  Core models checked in `core/tests/FuelTests.cpp`; in the game, a gasoline storage tank holed with the lance
+  pours, lights and burns as a pool fire that heats a steel column (`tools/scripts/fuel.txt`). Members are heated by
+  a stand-in that logs their temperature until the fire stream's member heating takes the exposure (docs/fuel.md).
 - [ ] Gasoline tanker, LPG truck (BLEVE), storage tanks; vapour-cloud explosions.
+  Done: storage tanks, pressurised LPG tanks that BLEVE in a fire (`tools/scripts/fuel_bleve.txt`), vapour clouds,
+  flash fires and vapour-cloud explosions (core). Waiting: the tankers and the LPG truck (vehicles stream).
 - [ ] Flamethrower, Molotov, thermite.
 
 ## M4: Road vehicles and trains

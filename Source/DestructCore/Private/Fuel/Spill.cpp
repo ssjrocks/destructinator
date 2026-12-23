@@ -304,8 +304,8 @@ void SpillGrid::spreadFlame() {
                 if ((a == ci && b == cj) || a < 0 || b < 0 || a >= nx_ || b >= ny_) continue;
                 const std::size_t o = index(a, b);
                 if (burning_[o] || h_[o] <= wet) continue;
-                const double tn = tc + (a != ci && b != cj ? diag : dx_) / v;
-                if (tn >= ignitionTime_[o]) continue;
+                // The flame reaches it at tn; a time set on an earlier step stands (it is lit once the clock passes it).
+                const double tn = std::min(ignitionTime_[o], tc + (a != ci && b != cj ? diag : dx_) / v);
                 ignitionTime_[o] = tn;
                 if (tn <= t_) {
                     burning_[o] = 1;
