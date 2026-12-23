@@ -5,6 +5,7 @@
 #include "DestructDebris.h"
 
 #include "CoreGlobals.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
@@ -305,7 +306,10 @@ void UDestructUserSettings::ApplyToGame(UWorld* World) const {
     if (TActorIterator<ADestructDebris> It(World); It) It->MaxPieces = MaxDebrisPieces;
 }
 
-FString UDestructUserSettings::FilePath() const { return FPaths::ConvertRelativePathToFull(GGameUserSettingsIni); }
+FString UDestructUserSettings::FilePath() const {
+    // GGameUserSettingsIni is the config branch's name; the config system knows its file.
+    return FPaths::ConvertRelativePathToFull(GConfig ? GConfig->GetConfigFilename(*GGameUserSettingsIni) : GGameUserSettingsIni);
+}
 
 TArray<FString> UDestructUserSettings::Describe(UWorld* World) const {
     TArray<FString> Out;

@@ -1,6 +1,6 @@
 # Settings apply at once and survive a restart. This run sets them; tools/scripts/ui_settings_load.txt reads them back in a
 # new game. tools/test_game.sh runs both with -DcUserSettings -saveddirsuffix=UiTest: they load and save as the game does,
-# in a Saved folder of their own (SavedUiTest/), never the player's.
+# in a Saved folder of their own (Saved_UiTest/), never the player's.
 ui reset
 ui settings
 cam -19.1 18 1.0 0 0

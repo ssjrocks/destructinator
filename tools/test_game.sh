@@ -23,6 +23,12 @@
 # out of the walk-up's brick wall, the wall above standing.
 # Then tools/scripts/boat.txt: that the workboat floats upright in the test basin, takes holes from C4 and the lance,
 # floods its hold and settles where the lost-buoyancy model puts it, and holed everywhere sinks to the bed.
+# Then the menus and settings (docs/ui.md): tools/scripts/ui_flow.txt, started at the main menu as the game starts (-DcMenu),
+# that the map picker plays the test block, Esc pauses and resumes, the tool wheel picks tools, the HUD shows the tool,
+# inspect readout and time scale, the spawn menu drops a prop, the credits name every component below, and Back to the
+# menu opens the test block at the main menu again; and ui_settings_save.txt and ui_settings_load.txt, which load and
+# save settings as the game does but in a Saved folder of their own (Saved_UiTest/), that settings take effect at once
+# and again after a restart.
 # Exit 0 if every check passes. Logs: build/logs/test_NAME.log, one a script. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,6 +49,7 @@ expect() {  # expect DESCRIPTION REGEX
     if grep -qE "$2" "$log"; then echo "ok   $1"; else echo "FAIL $1 (no line matching: $2)"; fail=1; fi
 }
 expect "script ran to the end"                 'DcScript: quit'
+expect "a scripted run starts in play"         'DcUI: TestBlock starts in play'
 expect "hammer makes no impression on steel"   'tool status: makes no impression on this material'
 expect "grinder: 0.8 % of the section in 3 s"  'tool status: 0\.8 % of the section gone'
 expect "lance: 13.8 % after 5 s more"          'tool status: 13\.[6-9] % of the section gone'
@@ -331,5 +338,72 @@ expect "the relief valve opens at its set"       'DcFuel: tank 0: relief valve o
 bl=$(grep -oE 'BLEVE of tank 0 after [0-9]+ s: [0-9]+ kg .*fireball [0-9]+ m' "$log" | sed -E 's/.*after ([0-9]+) s: ([0-9]+) kg.*fireball ([0-9]+) m/\1 \2 \3/')
 check2 "it BLEVEs, with a CCPS fireball"         "$(echo "$bl" | awk '{print ($1 >= 240 && $1 <= 600 && $2 >= 10000 && $3 >= 120 && $3 <= 150)}')" "s, kg, fireball m: ${bl:-?}"
 expect "the blast reaches the buildings"         'BLEVE blast of [0-9.]+ kg TNT at .*: [0-9]+ debris pieces pushed, [1-9][0-9]* N s on the buildings'
+errors
+
+# ---- The menus and settings (docs/ui.md)
+after() {  # after DESCRIPTION FIRST THEN: a line matching THEN comes after the first line matching FIRST
+    local n
+    n=$(grep -nE "$2" "$log" | head -1 | cut -d: -f1)
+    if [ -n "$n" ] && tail -n +"$((n + 1))" "$log" | grep -qE "$3"; then echo "ok   $1"; else echo "FAIL $1 (no line matching $3 after $2)"; fail=1; fi
+}
+count() {  # count DESCRIPTION REGEX N: exactly N lines match
+    local c
+    c=$(grep -cE "$2" "$log")
+    check2 "$1" "$([ "$c" -eq "$3" ] && echo 1 || echo 0)" "$c lines matching $2"
+}
+run ui_flow "$@" -DcMenu || { echo "test_game: the UI flow run failed" >&2; exit 1; }
+expect "UI flow script ran to the end"           'DcScript: quit'
+expect "the game starts at the main menu"        'DcUI: TestBlock starts at the main menu'
+expect "over a camera orbiting the map"          'DcUI: screen main, map TestBlock, .*cursor shown, view CameraActor'
+for b in Play 'Choose a map' Settings Credits Quit; do
+    expect "the main menu has $b"                "DcUI: line \[$b\]\$"
+done
+expect "a scripted run neither loads nor saves settings" 'DcUI: settings file .* \(defaults, not saved\)'
+expect "the map picker lists the test block"     'DcUI: line \[Test block\]'
+count "playing the test block on screen doesn't load it again" 'DcUI: opening ' 1
+expect "Esc pauses"                              'DcUI: screen pause \(paused\), map TestBlock, .*cursor shown, view player'
+after "Esc resumes"                              'DcUI: screen pause \(paused\), map' 'DcUI: screen none, map TestBlock, tool [0-9], wheel closed, cursor hidden, view player'
+expect "the wheel pointed up picks tool 1"       'DcUI: wheel closed: tool 1, Hammer'
+expect "pointed right, tool 3"                   'DcUI: wheel closed: tool 3, Jackhammer'
+expect "let go in its middle, the tool stays"    'DcUI: wheel closed: no change'
+expect "the HUD shows the tool"                  'DcUI: line tool \[4\] Angle grinder'
+expect "the inspect readout"                     'DcUI: line inspect .*, [0-9.]+ m away'
+expect "the time scale"                          'DcUI: line mode TIME x0\.25  SLOW MOTION'
+expect "settings from the pause menu stay paused" 'DcUI: screen settings \(paused\)'
+expect "the keys tab lists the player's keys"    'DcUI: line Pause menu: Escape'
+expect "and the tool wheel's"                    'DcUI: line Tool wheel: hold, point with the mouse, let go: T, Middle mouse'
+expect "Back goes back to the pause menu"        'DcUI: screen pause \(paused\), map TestBlock, tool 3'
+expect "the spawn menu lists props"              'DcUI: line \[Concrete block\] 1\.00 x 1\.00 x 1\.00 m, 2400 kg'
+expect "and the rest for later"                  'DcUI: line \[Vehicles\] \(greyed out\)'
+expect "a prop card drops the prop"              'DcUI: notice: Spawned: Concrete block, 2400 kg'
+expect "into the debris world"                   'DcScript: 1 debris pieces'
+expect "Back to the menu opens the test block, the script carrying on" 'DcScript: carrying on from command [0-9]+ on TestBlock'
+count "at the main menu"                         'DcUI: TestBlock starts at the main menu' 2
+while IFS= read -r c; do  # every component of THIRD_PARTY_NOTICES.md's table
+    expect "the credits name $c"                 "DcUI: line $(printf '%s' "$c" | sed 's/[][\.*^$()+?{}|]/\\&/g')\$"
+done < <(awk -F'|' '/^\| / && !/^\| Component/ {gsub(/^ +| +$/, "", $2); print $2}' "$root/THIRD_PARTY_NOTICES.md")
+count "Play plays the map behind the menu"       'DcUI: playing TestBlock' 2
+errors
+run ui_settings_save "$@" -DcUserSettings -saveddirsuffix=UiTest || { echo "test_game: the settings run failed" >&2; exit 1; }
+expect "settings script ran to the end"          'DcScript: quit'
+expect "in the test's own settings file"         'DcUI: settings file .*Saved_UiTest/.*GameUserSettings\.ini \(loaded and saved\)'
+turn=$(grep -oE 'DcUI: turned yaw -?[0-9.]+' "$log" | grep -oE '[-0-9.]+$' | tr '\n' ' ')
+check2 "mouse sensitivity 2.5 turns the view 2.5 times as far" "$(echo $turn | awk '{print ($1 > 0 && $2 / $1 > 2.45 && $2 / $1 < 2.55)}')" "yaw turned: $turn"
+effects() {  # effects WHEN: what the engine and the game hold for the settings the save script set
+    expect "$1: tool power 10"                   'DcUI: setting ToolPower = .*\(dc\.ToolPower 10\)'
+    expect "$1: debris ceiling 5000"             'DcUI: setting DebrisPieces = .*\(debris world keeps 5000\)'
+    expect "$1: building motion 1/60 s a frame"  'DcUI: setting StructureBudget = .*\(buildings step 16\.7 ms a frame\)'
+    expect "$1: low shadows"                     'DcUI: setting Shadows = .*\(sg\.ShadowQuality 1\)'
+    expect "$1: render scale 67 %"               'DcUI: setting RenderScale = .*\(r\.ScreenPercentage 67\)'
+    expect "$1: TAA"                             'DcUI: setting Upscaler = .*\(r\.AntiAliasingMethod 2\)'
+}
+effects "set"
+errors
+run ui_settings_load "$@" -DcUserSettings -saveddirsuffix=UiTest || { echo "test_game: the settings reload run failed" >&2; exit 1; }
+expect "settings reload script ran to the end"   'DcScript: quit'
+effects "after a restart"
+turn2=$(grep -oE 'DcUI: turned yaw -?[0-9.]+' "$log" | grep -oE '[-0-9.]+$' | head -1)
+check2 "after a restart: the mouse turns as far" "$(echo ${turn%% *} ${turn2:-0} | awk '{print ($1 > 0 && $2 / $1 > 2.45 && $2 / $1 < 2.55)}')" "yaw turned: ${turn2:-?}"
+expect "after a restart: the grinder cuts at ten times its rate" 'tool status: (7\.[5-9]|8\.[01]) % of the section gone'
 errors
 exit $fail
