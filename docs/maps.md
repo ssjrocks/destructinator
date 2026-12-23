@@ -201,8 +201,11 @@ simulation time (0.00 ms a frame for all 8).
 
 Not yet: the structure is the archetype's, a rectangular grid fitted to the footprint's main axis, so a building with
 setbacks or an odd footprint changes shape when it goes live, and live buildings look like the test block's frames
-until the era facades of the building look (PR #9) are on them. The spawn itself (frame set-up and drawing on the
-game thread) is a hitch of 0.1-0.4 s for the larger buildings. Designs are made on demand; storing them with the map
+until the era facades of the building look (PR #9) are on them. The spawn itself runs on the game thread and is a hitch of 10-40 ms for
+steel frames of up to 23 storeys, 90-150 ms for brick buildings and 390 ms for the 33-storey flat slab. Measured:
+`ADestructBuilding::BeginPlay`'s static solve is 40-50 % of a steel frame's spawn (15 of 37 ms for the hotel) and 4-5
+ms of a brick building's; the rest of a brick building's is probably its first 0.2 s of dynamics, which stiff walls
+take in small steps (not measured). Both could run on the design's worker. Designs are made on demand; storing them with the map
 (which needs a way to save archetype models) would make big towers ready at once.
 
 ## Licence
