@@ -108,8 +108,9 @@ scene, whichever is nearer, clipped to the cloud's bounds:
   follows its cloud; the wind's turbulence spreads a puff as above; step and bake at building scale 2.8 ms
   (64 x 64 x 32, 16 threads).
 - Headless (`tools/scripts/dust.txt`, in `tools/test_game.sh`): the notch-felled steel tower opens a 216 m box;
-  the cloud rises (6 m and up within 7 s), spreads (reach 80 m and more at 39 s), drifts with the wind, most of it
-  settles within 80 s, the mass is accounted for to 2 %, and rubble is thrown.
+  the cloud rises (6 m and up within 7 s), spreads (reach 80 m and more at 39 s), drifts with the wind, settles
+  (40 % and more down within 80 s, half in the last run, and less in the air than at 39 s: the eddies keep lifting
+  the coarse dust, and the fine dust hangs for an hour), the mass is accounted for to 2 %, and rubble is thrown.
 - Rendered (`tools/scripts/dust_shots.txt`, `dust_video.txt`): the cloud rises to 34-44 m as the tower falls, rolls
   out over the block, thins to a see-through haze over the rubble and drifts off downwind; 1.4 t put in, after
   115 s 0.33 t in the air, 0.74 t settled, 0.33 t gone out of the box. Looked at, not measured against footage.

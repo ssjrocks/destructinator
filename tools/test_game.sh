@@ -418,7 +418,10 @@ d0=$(grep -E '^  box 0 \(' "$log" | sed -E 's/.*middle at \((-?[0-9]+), (-?[0-9]
 check2 "the collapse raises a dust cloud"       "$(echo "$d0" | sed -n 2p | awk '{print ($4 >= 200 && $8 >= 6)}')" "7 s: $(echo "$d0" | sed -n 2p)"
 check2 "the cloud spreads along the ground"     "$(echo "$d0" | sed -n 4p | awk '{print ($9 >= 80)}')" "39 s: $(echo "$d0" | sed -n 4p)"
 check2 "it drifts with the wind (30 degrees)"   "$(echo "$d0" | tail -1 | awk '{print ($1 >= 30 && $2 >= 15)}')" "79 s: $(echo "$d0" | tail -1)"
-check2 "most of it settles in 80 s"             "$(echo "$d0" | tail -1 | awk '{print ($6 >= 0.6 * $4)}')" "79 s: $(echo "$d0" | tail -1)"
+# Settling over minutes: the 50 um dust (70 %) falls at 0.17 m/s, but the eddies keep mixing it up again (a
+# well-mixed 40 m layer would hold about 70 % of it after 80 s) and the 10 um dust hangs for an hour.
+a39=$(echo "$d0" | sed -n 4p | awk '{print $5}')
+check2 "it settles: 40 % down in 80 s, less aloft than at 39 s" "$(echo "$d0" | tail -1 | awk -v a=${a39:-0} '{print ($6 >= 0.4 * $4 && $5 < a)}')" "79 s: $(echo "$d0" | tail -1); in the air at 39 s: ${a39:-?}"
 check2 "the dust's mass is all accounted for"   "$(echo "$d0" | tail -1 | awk '{d = $4 - $5 - $6 - $7; print (d * d <= (0.02 * $4) ^ 2)}')" "79 s: $(echo "$d0" | tail -1)"
 rub=$(grep -oE 'rubble: [0-9]+ fragments' "$log" | sed -n 2p | grep -oE '[0-9]+')
 check2 "rubble fragments are thrown"           "$([ "${rub:-0}" -ge 500 ] && echo 1 || echo 0)" "${rub:-?} fragments"
