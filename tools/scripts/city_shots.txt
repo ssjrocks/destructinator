@@ -1,0 +1,22 @@
+# Bryant Park map: screenshots from the player's start, on Sixth Avenue, over the park and from above.
+#   tools/game.sh --map "/Engine/Maps/Entry?DcMap=bryant-park" -DcScriptFile=$PWD/tools/scripts/city_shots.txt
+# Positions from tools/map/camera.py: world metres (X east, Y south, Z up from the ground at the map's origin, the
+# middle of the park), pitch and yaw in degrees.
+waitshaders 900
+wait 4
+city
+shot city_spawn
+# Sixth Avenue at the park, looking north (camera.py bryant-park 40.7536 -73.9846 --street "6th Avenue")
+cam -144.9 -14.6 -0.4 0 -61
+wait 3
+shot city_sixth_avenue
+# 60 m over the park's south-east corner, toward the Bank of America Tower
+# (camera.py bryant-park 40.75566 -73.98415 --from 40.7527 -73.9822 --up 60)
+cam 84.4 99.9 62.0 -10 -117
+wait 3
+shot city_over_park
+# 250 m up in the south-west, toward the park (camera.py bryant-park 40.7536 -73.9832 --from 40.7490 -73.9905 --up 250)
+cam -616.5 510.8 242.6 -17 -40
+wait 4
+shot city_aerial
+quit
