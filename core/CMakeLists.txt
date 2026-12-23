@@ -26,7 +26,9 @@ target_link_libraries(DestructCore PUBLIC Eigen3::Eigen)
 target_compile_options(DestructCore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_compile_definitions(DestructCore PUBLIC EIGEN_MPL2_ONLY)
 
-add_executable(dc_tests tests/TestMain.cpp tests/StructureTests.cpp tests/DynamicTests.cpp tests/DebrisTests.cpp tests/CraneTests.cpp tests/BlastTests.cpp)
+# Every tests/*.cpp: a new test file needs no edit here.
+file(GLOB DC_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp)
+add_executable(dc_tests ${DC_TESTS})
 target_link_libraries(dc_tests PRIVATE DestructCore)
 
 add_executable(dc_bench bench/BenchMain.cpp)
