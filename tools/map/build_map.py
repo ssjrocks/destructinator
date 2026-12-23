@@ -21,6 +21,7 @@ import os
 import struct
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -96,8 +97,16 @@ def fetch(url, path, data=None, timeout=600):
         raise SystemExit("build_map: %s isn't downloaded and --offline was given" % path)
     t = time.time()
     req = urllib.request.Request(url, data=data, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        body = r.read()
+    for attempt in range(4):  # a busy server's 5xx (USGS answers big requests with 502 at times): wait and ask again
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                body = r.read()
+            break
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or attempt == 3:
+                raise
+            log("%s: HTTP %d, asking again in %d s" % (os.path.basename(path), e.code, 10 * 3 ** attempt))
+            time.sleep(10 * 3 ** attempt)
     with open(path + ".part", "wb") as f:
         f.write(body)
     os.replace(path + ".part", path)
@@ -322,17 +331,30 @@ out body geom;""".format(b="%f,%f,%f,%f" % (self.S, self.W, self.N, self.E))
         S, W, N, E = self.dem_box
         self.dem_w = int(math.ceil((E - W) * 111320 * math.cos(math.radians(self.lat0))))
         self.dem_h = int(math.ceil((N - S) * 110950))
-        if max(self.dem_w, self.dem_h) > 4000:
-            raise SystemExit("build_map: the area is too big for one elevation request (%dx%d)" % (self.dem_w, self.dem_h))
-        q = {"bbox": "%f,%f,%f,%f" % (W, S, E, N), "bboxSR": 4326, "imageSR": 4326,
-             "size": "%d,%d" % (self.dem_w, self.dem_h), "format": "tiff", "pixelType": "F32",
-             "interpolation": "RSP_BilinearInterpolation", "f": "image"}
-        path = fetch(DEM_URL + "?" + urllib.parse.urlencode(q), os.path.join(self.dir, "dem.tif"))
+        if max(self.dem_w, self.dem_h) > 20000:
+            raise SystemExit("build_map: the area is too big (%dx%d m of elevation)" % (self.dem_w, self.dem_h))
+        # In pieces of at most 1024 px, cut on the whole grid's pixel edges so the pieces' pixels line up with it.
         from PIL import Image
-        with Image.open(path) as im:
-            self.dem = np.array(im, dtype=np.float64)
-        if self.dem.shape != (self.dem_h, self.dem_w):
-            raise SystemExit("build_map: elevation image is %s, asked for %dx%d" % (self.dem.shape, self.dem_w, self.dem_h))
+        tile = 1024
+        rows, cols = -(-self.dem_h // tile), -(-self.dem_w // tile)
+        self.dem = np.zeros((self.dem_h, self.dem_w))
+        for r in range(rows):
+            for c in range(cols):
+                r0, r1 = r * tile, min(self.dem_h, (r + 1) * tile)
+                c0, c1 = c * tile, min(self.dem_w, (c + 1) * tile)
+                w, e = W + (E - W) * c0 / self.dem_w, W + (E - W) * c1 / self.dem_w
+                n, s = N - (N - S) * r0 / self.dem_h, N - (N - S) * r1 / self.dem_h
+                q = {"bbox": "%.9f,%.9f,%.9f,%.9f" % (w, s, e, n), "bboxSR": 4326, "imageSR": 4326,
+                     "size": "%d,%d" % (c1 - c0, r1 - r0), "format": "tiff", "pixelType": "F32",
+                     "interpolation": "RSP_BilinearInterpolation", "f": "image"}
+                name = "dem.tif" if rows == cols == 1 else "dem_%d_%d.tif" % (r, c)
+                path = fetch(DEM_URL + "?" + urllib.parse.urlencode(q), os.path.join(self.dir, name))
+                with Image.open(path) as im:
+                    piece = np.array(im, dtype=np.float64)
+                if piece.shape != (r1 - r0, c1 - c0):
+                    raise SystemExit("build_map: elevation piece %s is %s, asked for %dx%d" % (name, piece.shape,
+                                                                                               c1 - c0, r1 - r0))
+                self.dem[r0:r1, c0:c1] = piece
         bad = (self.dem < -100) | (self.dem > 2000) | ~np.isfinite(self.dem)
         if bad.any():
             self.dem[bad] = np.median(self.dem[~bad])
