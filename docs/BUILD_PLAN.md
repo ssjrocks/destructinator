@@ -75,7 +75,11 @@ The core loop: walk up to a building, damage its structure, watch it respond.
   over the cut tears off, or the whole tower sits down, as real frames do; a core would also need the solver to
   step stiff walls faster (5-7 times the steps now).*
 - [ ] The skyline scene (DESIGN.md section 1): several towers brought down at once, benchmarked.
-- [ ] Roads, sidewalks, street furniture, trees, parked cars as props.
+- [x] Roads, sidewalks, street furniture, trees, parked cars as props.
+  *From the map file (docs/maps.md, "In the game"): roads, paint, sidewalks on kerbs draped on street-level terrain,
+  parks; trees, lamps, signals, hydrants, benches, bins, bollards and parked cars as instanced props, the solid parts
+  with collision. Midtown (Penn Station to Central Park South, 3574 buildings, 81 000 prop instances) loads in
+  1.5 s and draws in 11-12 ms at street level on the RTX 5080. The buildings are massing only, without structure.*
 - [ ] Map streaming and simulation sleep at city scale; benchmark the whole map.
 - [ ] Map picker, credits screen.
 
