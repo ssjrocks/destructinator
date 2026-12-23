@@ -358,8 +358,8 @@ bool ADestructCity::Load(const FString& Id) {
     Meshes->bFlip = CVarFlipWinding.GetValueOnGameThread() != 0;
     Meshes->TilesX = FMath::Max(1, FMath::CeilToInt(Rect.GetSize().X / kTile));
     Meshes->TilesY = FMath::Max(1, FMath::CeilToInt(Rect.GetSize().Y / kTile));
-    Meshes->Solid.SetNum(Meshes->TilesX * Meshes->TilesY);
-    Meshes->Markings.SetNum(Meshes->TilesX * Meshes->TilesY);
+    Meshes->Solid.SetNum(Meshes->TilesX * Meshes->TilesY + 1);  // the last: the ground beyond the map
+    Meshes->Markings.SetNum(Meshes->TilesX * Meshes->TilesY + 1);
     BuildGround();
     BuildBuildings();
     BuildMarkings();
@@ -609,6 +609,54 @@ void ADestructCity::BuildGround() {
                     FCityMeshes::Tri(B, Meshes->bFlip, W[0], W[2], W[3], N[0], N[2], N[3]);
                 }
         }
+    // Beyond the map the ground goes on, easing from the map's edge to one height over the first kilometre, then flat
+    // to the horizon, so that streets don't end at a drop into the sky. Rows of points round the rectangle, one every
+    // 4 m along it like the terrain's, each moved outward (corners along the diagonal); walkable like the rest.
+    {
+        FCityMeshes::FBuf& B = Meshes->Solid.Last().FindOrAdd(LGround);
+        const double X0 = Rect.Min.X, Y0 = Rect.Min.Y, X1 = Rect.Max.X, Y1 = Rect.Max.Y;
+        TArray<FVector2D> Ring, Out;  // counter-clockwise from the south-west corner
+        auto Side = [&](FVector2D A, FVector2D Bv, FVector2D O) {
+            const int32 N = FMath::Max(1, FMath::CeilToInt((Bv - A).Size() / Step));
+            for (int32 K = 0; K < N; ++K) {
+                Ring.Add(A + (Bv - A) * (double(K) / N));
+                Out.Add(K == 0 ? O + FVector2D(O.Y, -O.X) : O);  // a corner goes out along both sides' normals
+            }
+        };
+        Side({X0, Y0}, {X1, Y0}, {0, -1});
+        Side({X1, Y0}, {X1, Y1}, {1, 0});
+        Side({X1, Y1}, {X0, Y1}, {0, 1});
+        Side({X0, Y1}, {X0, Y0}, {-1, 0});
+        double Far = 0;
+        for (const FVector2D& P : Ring) Far += Ter.height(P.X, P.Y) - 0.05;
+        Far /= Ring.Num();
+        const double Rows[] = {0, 10, 25, 50, 100, 200, 350, 550, 800, 1000};
+        auto At = [&](int32 I, int32 R) {
+            const FVector2D P = Ring[I] + Out[I] * Rows[R];
+            const double T = FMath::Clamp(Rows[R] / 1000.0, 0.0, 1.0);
+            const double Z = FMath::Lerp(Ter.height(Ring[I].X, Ring[I].Y) - 0.05, Far, T * T * (3 - 2 * T));
+            return FVector(P.X, P.Y, Z);
+        };
+        const FVector Up(0, 0, 1);
+        for (int32 I = 0; I < Ring.Num(); ++I)
+            for (int32 R = 0; R + 1 < UE_ARRAY_COUNT(Rows); ++R) {
+                const int32 J = (I + 1) % Ring.Num();
+                const FVector A = At(I, R), Bq = At(J, R), C = At(J, R + 1), D = At(I, R + 1);
+                // The ring runs counter-clockwise and the rows go outward, to its right: (A, C, B) is counter-clockwise.
+                FCityMeshes::Tri(B, Meshes->bFlip, ToWorld(A.X, A.Y, A.Z), ToWorld(C.X, C.Y, C.Z), ToWorld(Bq.X, Bq.Y, Bq.Z), Up, Up, Up);
+                FCityMeshes::Tri(B, Meshes->bFlip, ToWorld(A.X, A.Y, A.Z), ToWorld(D.X, D.Y, D.Z), ToWorld(C.X, C.Y, C.Z), Up, Up, Up);
+            }
+        // From 1 km out, all at one height: four quads to 20 km.
+        const double In = 1000, Fr = 20000;
+        const FVector2D Q[2][4] = {{{X0 - In, Y0 - In}, {X1 + In, Y0 - In}, {X1 + In, Y1 + In}, {X0 - In, Y1 + In}},
+                                   {{X0 - Fr, Y0 - Fr}, {X1 + Fr, Y0 - Fr}, {X1 + Fr, Y1 + Fr}, {X0 - Fr, Y1 + Fr}}};
+        for (int32 K = 0; K < 4; ++K) {
+            const FVector A = ToWorld(Q[0][K].X, Q[0][K].Y, Far), Bq = ToWorld(Q[0][(K + 1) % 4].X, Q[0][(K + 1) % 4].Y, Far);
+            const FVector C = ToWorld(Q[1][(K + 1) % 4].X, Q[1][(K + 1) % 4].Y, Far), D = ToWorld(Q[1][K].X, Q[1][K].Y, Far);
+            FCityMeshes::Tri(B, Meshes->bFlip, A, C, Bq, Up, Up, Up);
+            FCityMeshes::Tri(B, Meshes->bFlip, A, D, C, Up, Up, Up);
+        }
+    }
     // Street surfaces and parks, draped on the terrain; sidewalks stand on kerbs.
     int32 Failed = 0;
     TArray<FVector2D> Verts;
@@ -817,7 +865,9 @@ void ADestructCity::BuildMarkings() {
 // --- Props: instanced shapes ---------------------------------------------------------------------------------------
 
 void ADestructCity::BuildProps() {
-    // One instanced mesh per shape, every prop built from them; colours as M_Structure's per-instance data.
+    // Instanced meshes, one per shape, every prop built from them; colours as M_Structure's per-instance data. The
+    // parts one bumps into (trunks, poles, hydrants, bins, bollards, bench seats, car bodies) are in solid ones, with
+    // collision; crowns, wheels, cabins and lamp and signal heads aren't.
     struct FShape {
         UInstancedStaticMeshComponent* C = nullptr;
         FBox Bounds;
@@ -837,6 +887,7 @@ void ADestructCity::BuildProps() {
         return S;
     };
     FShape Box = MakeShape(Cube), Cyl = MakeShape(Cylinder), Ball = MakeShape(Sphere);
+    FShape SolidBox = MakeShape(Cube), SolidCyl = MakeShape(Cylinder);
     // A shape filling a box: centre (map-local m, z NAVD88), size along its own x, y, z (m), turned Yaw about z.
     auto Put = [this](FShape& S, const FVector& Centre, const FVector& Size, double Yaw, const FCityLook& Look,
                       const FRotator& Extra = FRotator::ZeroRotator) {
@@ -871,7 +922,7 @@ void ADestructCity::BuildProps() {
             case Tree: {
                 const double H = FMath::Max(P.size, 3.0);
                 const double Trunk = FMath::Clamp(0.022 * H, 0.12, 0.7);
-                Put(Cyl, FVector(P.x, P.y, Z + 0.25 * H), FVector(Trunk, Trunk, 0.5 * H), 0, Bark);
+                Put(SolidCyl, FVector(P.x, P.y, Z + 0.25 * H), FVector(Trunk, Trunk, 0.5 * H), 0, Bark);
                 const float G = 0.85f + 0.3f * float(Hash % 100) / 100.f;
                 const FCityLook Leaf{0.05f * G, 0.11f * G, 0.035f * G, 0.f, 0.85f};
                 const double Crown = 0.55 * H;
@@ -881,11 +932,11 @@ void ADestructCity::BuildProps() {
                 break;
             }
             case Lamp:
-                Put(Cyl, FVector(P.x, P.y, Z + P.size / 2), FVector(0.16, 0.16, P.size), 0, PoleGrey);
+                Put(SolidCyl, FVector(P.x, P.y, Z + P.size / 2), FVector(0.16, 0.16, P.size), 0, PoleGrey);
                 Put(Box, FVector(P.x, P.y, Z + P.size + 0.08), FVector(0.7, 0.32, 0.16), P.yaw, LampHead);
                 break;
             case Hydrant:
-                Put(Cyl, FVector(P.x, P.y, Z + 0.3), FVector(0.26, 0.26, 0.6), 0, Steel);
+                Put(SolidCyl, FVector(P.x, P.y, Z + 0.3), FVector(0.26, 0.26, 0.6), 0, Steel);
                 Put(Cyl, FVector(P.x, P.y, Z + 0.66), FVector(0.2, 0.2, 0.12), 0, HydrantRed);
                 Put(Cyl, FVector(P.x, P.y, Z + 0.42), FVector(0.14, 0.14, 0.5), 0, HydrantRed, FRotator(0, 0, 90));
                 break;
@@ -893,10 +944,10 @@ void ADestructCity::BuildProps() {
                 Put(Box, FVector(P.x, P.y, Z + 0.45), FVector(1.8, 0.45, 0.06), P.yaw, Wood);
                 Put(Box, FVector(Offset(P.x, P.y, P.yaw, 0, -0.22).X, Offset(P.x, P.y, P.yaw, 0, -0.22).Y, Z + 0.72),
                     FVector(1.8, 0.05, 0.4), P.yaw, Wood);
-                Put(Box, FVector(P.x, P.y, Z + 0.22), FVector(1.6, 0.4, 0.44), P.yaw, Dark);
+                Put(SolidBox, FVector(P.x, P.y, Z + 0.22), FVector(1.6, 0.4, 0.44), P.yaw, Dark);
                 break;
             case Signal: {
-                Put(Cyl, FVector(P.x, P.y, Z + P.size / 2), FVector(0.2, 0.2, P.size), 0, PoleGrey);
+                Put(SolidCyl, FVector(P.x, P.y, Z + P.size / 2), FVector(0.2, 0.2, P.size), 0, PoleGrey);
                 const FVector2D H = Offset(P.x, P.y, P.yaw, 0.3, 0.0);
                 Put(Box, FVector(H.X, H.Y, Z + P.size - 0.6), FVector(0.3, 0.35, 1.0), P.yaw, Dark);
                 Put(Box, FVector(P.x, P.y, Z + 2.6), FVector(0.25, 0.3, 0.3), P.yaw, Dark);  // pedestrian signal
@@ -905,7 +956,7 @@ void ADestructCity::BuildProps() {
             case ParkedCar: {
                 const double L = P.size;
                 const FCityLook& Paint = Paints[Hash % 10 < 1 ? 6 : (Hash >> 4) % 8 == 6 ? 0 : (Hash >> 4) % 8];
-                Put(Box, FVector(P.x, P.y, Z + 0.72), FVector(L, 1.82, 0.72), P.yaw, Paint);
+                Put(SolidBox, FVector(P.x, P.y, Z + 0.72), FVector(L, 1.82, 0.72), P.yaw, Paint);
                 const FVector2D Cab = Offset(P.x, P.y, P.yaw, -0.05 * L, 0);
                 Put(Box, FVector(Cab.X, Cab.Y, Z + 1.3), FVector(0.52 * L, 1.62, 0.5), P.yaw, CarGlass);
                 for (int32 W = 0; W < 4; ++W) {
@@ -915,10 +966,10 @@ void ADestructCity::BuildProps() {
                 break;
             }
             case Bin:
-                Put(Cyl, FVector(P.x, P.y, Z + 0.45), FVector(0.6, 0.6, 0.9), 0, BinGreen);
+                Put(SolidCyl, FVector(P.x, P.y, Z + 0.45), FVector(0.6, 0.6, 0.9), 0, BinGreen);
                 break;
             case Bollard:
-                Put(Cyl, FVector(P.x, P.y, Z + 0.45), FVector(0.25, 0.25, 0.9), 0, PoleGrey);
+                Put(SolidCyl, FVector(P.x, P.y, Z + 0.45), FVector(0.25, 0.25, 0.9), 0, PoleGrey);
                 break;
             default:
                 continue;
@@ -926,8 +977,14 @@ void ADestructCity::BuildProps() {
         ++N;
     }
     for (UInstancedStaticMeshComponent* C : Props) C->MarkRenderStateDirty();
-    UE_LOG(LogDestructCity, Log, TEXT("props: %d placed, %d instances"), N,
-           Box.C->GetInstanceCount() + Cyl.C->GetInstanceCount() + Ball.C->GetInstanceCount());
+    // The solid parts' bodies, all made at once now that the instances are in (one each).
+    for (FShape* S : {&SolidBox, &SolidCyl}) {
+        S->C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+        S->C->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+    }
+    const int32 Solid = SolidBox.C->GetInstanceCount() + SolidCyl.C->GetInstanceCount();
+    UE_LOG(LogDestructCity, Log, TEXT("props: %d placed, %d instances, %d of them solid"), N,
+           Box.C->GetInstanceCount() + Cyl.C->GetInstanceCount() + Ball.C->GetInstanceCount() + Solid, Solid);
 }
 
 // --- Sky and the player's start ----------------------------------------------------------------------------------
