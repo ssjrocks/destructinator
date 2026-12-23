@@ -61,6 +61,11 @@ enum ELook : int32 {
     LGlassBlue, LGlassGreen, LConcrete, LWhiteBrick, LLimestone, LBuffBrick, LRedBrick, LBrownstone,
     LMarkWhite, LMarkYellow, LNumLooks
 };
+const TCHAR* const kLookNames[LNumLooks] = {
+    TEXT("Ground"), TEXT("Roadbed"), TEXT("Sidewalk"), TEXT("Kerb"), TEXT("Plaza"), TEXT("Grass"), TEXT("Water"),
+    TEXT("Rail"), TEXT("Parking"), TEXT("Roof"), TEXT("GlassBlue"), TEXT("GlassGreen"), TEXT("Concrete"),
+    TEXT("WhiteBrick"), TEXT("Limestone"), TEXT("BuffBrick"), TEXT("RedBrick"), TEXT("Brownstone"), TEXT("MarkWhite"),
+    TEXT("MarkYellow")};
 // Aged asphalt reflects about 8 % of daylight, concrete paving 35-40 %, grass 10 %; brick and stone as measured
 // albedos of the materials (sRGB of photographs converted to linear). Curtain walls: dark, part metallic, smooth.
 const FCityLook kLooks[LNumLooks] = {
@@ -307,7 +312,8 @@ double ADestructCity::GroundZ(double X, double Y) const { return Map ? Map->terr
 UMaterialInstanceDynamic* ADestructCity::Look(int32 Index) {
     if (Looks.Num() == 0) {
         for (int32 I = 0; I < LNumLooks; ++I) {
-            UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(BaseMaterial, this);
+            UMaterialInstanceDynamic* M =
+                UMaterialInstanceDynamic::Create(BaseMaterial, this, FName(FString(TEXT("Look")) + kLookNames[I]));
             const FCityLook& L = kLooks[I];
             M->SetVectorParameterValue(TEXT("BaseColor"), FLinearColor(L.R, L.G, L.B));
             M->SetScalarParameterValue(TEXT("Metallic"), L.Metallic);
@@ -440,6 +446,24 @@ FString ADestructCity::Describe(const ACharacter* Player) const {
     return S;
 }
 
+FString ADestructCity::FloorAt(double X, double Y) const {
+    const double Terrain = GroundZ(X, Y);
+    FHitResult Hit;
+    FCollisionQueryParams Q(SCENE_QUERY_STAT(DcCityFloor), true);
+    Q.bReturnFaceIndex = true;
+    if (!GetWorld()->LineTraceSingleByChannel(Hit, ToWorld(X, Y, Terrain + 500), ToWorld(X, Y, Terrain - 100),
+                                              ECC_Visibility, Q))
+        return FString::Printf(TEXT("floor at %.1f %.1f: none"), X, Y);
+    // Which look the hit triangle has: its section's material is the look (ground, sidewalk, roof...).
+    FString What = Hit.GetComponent() ? Hit.GetComponent()->GetName() : TEXT("?");
+    int32 Section = -1;
+    if (UPrimitiveComponent* C = Hit.GetComponent())
+        if (const UMaterialInterface* M = C->GetMaterialFromCollisionFaceIndex(Hit.FaceIndex, Section))
+            What += TEXT(" ") + M->GetName();
+    return FString::Printf(TEXT("floor at %.1f %.1f: %.2f m above the terrain, %s"), X, Y,
+                           Hit.ImpactPoint.Z / 100.0 + OriginZ - Terrain, *What);
+}
+
 void UDestructCityMesh::GetMeshId(FString& OutMeshId) {
     uint64 H = 0x9e3779b97f4a7c15ull;
     for (int32 S = 0; S < GetNumSections(); ++S) {
@@ -534,6 +558,24 @@ bool Triangulate(const Polygon& P, double Step, TArray<FVector2D>& Verts, TArray
     return true;
 }
 
+// The polygon with points added along its edges, none longer than MaxEdge, so that a surface draped on the terrain
+// follows it along its edges too (a block face is one straight edge, up to 280 m long).
+Polygon Densified(const Polygon& P, double MaxEdge) {
+    auto Ring = [MaxEdge](const std::vector<Eigen::Vector2d>& R) {
+        std::vector<Eigen::Vector2d> Out;
+        for (size_t I = 0; I < R.size(); ++I) {
+            const Eigen::Vector2d A = R[I], B = R[(I + 1) % R.size()];
+            const int N = std::max(1, int(std::ceil((B - A).norm() / MaxEdge)));
+            for (int K = 0; K < N; ++K) Out.push_back(A + (B - A) * (double(K) / N));
+        }
+        return Out;
+    };
+    Polygon D;
+    D.outer = Ring(P.outer);
+    for (const auto& H : P.holes) D.holes.push_back(Ring(H));
+    return D;
+}
+
 }  // namespace
 
 void ADestructCity::BuildGround() {
@@ -572,7 +614,8 @@ void ADestructCity::BuildGround() {
     TArray<FVector2D> Verts;
     TArray<UE::Geometry::FIndex3i> Tris;
     for (const Area& A : Map->areas) {
-        if (!Triangulate(A.shape, 8.0, Verts, Tris)) {
+        const Polygon Shape = Densified(A.shape, 4.0);
+        if (!Triangulate(Shape, 8.0, Verts, Tris)) {
             ++Failed;
             continue;
         }
@@ -607,8 +650,8 @@ void ADestructCity::BuildGround() {
                 FCityMeshes::Tri(B, Meshes->bFlip, A0, B1, A1, Out, Out, Out);
             }
         };
-        Faces(A.shape.outer);
-        for (const auto& H : A.shape.holes) Faces(H);
+        Faces(Shape.outer);
+        for (const auto& H : Shape.holes) Faces(H);
     }
     if (Failed) UE_LOG(LogDestructCity, Warning, TEXT("%d ground polygons couldn't be triangulated"), Failed);
 }
