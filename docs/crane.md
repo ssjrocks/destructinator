@@ -15,7 +15,7 @@ and lets the ball fall free. It can be hit by debris and pushes the player, and 
 | Outriggers | four beams out to 3.4 m each side and four jacks that push their pads 0.25 m below the wheels: part of the carrier's own shape (a mutable compound), so the crane stands on them as rigidly as on its chassis. They go out (0.6 m/s) and down (0.15 m/s) only when the crane is standing still |
 | Upper works | a body on a slewing ring: 10 t of deck and cab and a 12 t counterweight 3 m behind the ring; slews at 0.2 rad/s (400 kN m) |
 | Boom | 30 m, 4.5 t, a body hinged at its foot: luffs at 0.12 rad/s (5 MN m) between 10 and 82 degrees |
-| Hoist | the ball's cable (DestructCore's `Striker`: docs/structure-solver.md, "Wrecking ball"), from the boom's tip: 1 m/s, lifts up to twice the ball's weight, its brake holds three times it |
+| Hoist | the ball's cable (DestructCore's `Striker`: docs/structure-solver.md, "Wrecking ball"), from the boom's tip: 1 m/s, lifts up to 53 kN, its brake holds 79 kN (twice and three times the 2.7 t ball's weight) whatever ball is on it: 0.9 to 3.6 t (docs/tools.md) |
 | Drag line | from a fairlead on the upper works to the ball, hauling at up to 100 kN |
 
 The slew and luff drives are motors on the hinges: while their lever is held, they run at the rate asked

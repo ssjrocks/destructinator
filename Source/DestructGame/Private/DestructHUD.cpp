@@ -217,7 +217,8 @@ ADestructHUD::FHudText ADestructHUD::MakeHudText() const {
         const FDestructToolSpec& Spec = DestructToolSpec(P->Tool);
         T.ToolNumber = static_cast<int32>(P->Tool) + 1;
         T.ToolName = Spec.Name;
-        T.ToolNote = Spec.Note;
+        T.ToolSetting = P->ToolSettingText(P->Tool);
+        T.ToolNote = P->ToolChoice(P->Tool).Note;
         T.ToolStatus = P->ToolStatus;
         const float TS = P->TimeScale();
         if (FMath::Abs(TS - 1.f) > 1e-3f)
@@ -238,7 +239,8 @@ ADestructHUD::FHudText ADestructHUD::MakeHudText() const {
         T.Hint = P->bInVehicle ? TEXT("WS drive   AD steer   Space hand brake   G get out   Esc menu")
                  : P->bInCrane ? TEXT("WS drive   AD steer   Space hand brake   O outriggers   Q/E slew   R/F boom   "
                                     "Shift/Ctrl hoist   LMB drag line   RMB drop   G get out   Esc menu")
-                             : TEXT("Esc menu   T or middle mouse: tool wheel   1-8 tools   LMB use   RMB detonate / crane away   "
+                             : TEXT("Esc menu   T or middle mouse: tool wheel   1-8, wheel: tools   Shift+wheel: setting   "
+                                    "LMB use   RMB detonate / crane away   "
                                     "I inspect   B spawn   F fly   G car or crane   , . / time   P freeze");
     }
     if (UDestructUserSettings::Get()->bShowFrameStats) {
@@ -311,6 +313,10 @@ TArray<TPair<FString, FString>> ADestructHUD::KeyRows() const {
         if (const TArray<FString>* Found = Keys.Find(FName(*K.Key))) {
             Rows.Add({K.Value, FString::Join(*Found, TEXT(", "))});
             Keys.Remove(FName(*K.Key));
+            if (K.Key == TEXT("PrevTool")) {  // the same keys, with Shift or Ctrl held
+                Rows.Add({TEXT("The tool's setting: disc, head, tip, rod, charge or ball size"), TEXT("Shift + Wheel up / down")});
+                Rows.Add({TEXT("C4: its detonator's delay"), TEXT("Ctrl + Wheel up / down")});
+            }
         }
     for (const TPair<FName, TArray<FString>>& Left : Keys) Rows.Add({Left.Key.ToString(), FString::Join(Left.Value, TEXT(", "))});
     return Rows;
@@ -360,7 +366,7 @@ void ADestructHUD::SendKey(const FKey& Key, EInputEvent Event) {
                                     Event == IE_Pressed ? 1.f : 0.f, false, FPlatformTime::Cycles64()));
 }
 
-bool ADestructHUD::Key(const FKey& InKey, FString& Why) {
+bool ADestructHUD::Key(const FKey& InKey, FString& Why, const FKey& With) {
     if (!InKey.IsValid()) {
         Why = TEXT("no such key");
         return false;
@@ -373,6 +379,10 @@ bool ADestructHUD::Key(const FKey& InKey, FString& Why) {
         Why = TEXT("no player");
         return false;
     }
+    if (With.IsValid()) {
+        SendKey(With, IE_Pressed);
+        KeysToRelease.Add({With, GFrameCounter});
+    }
     SendKey(InKey, IE_Pressed);
     KeysToRelease.Add({InKey, GFrameCounter});
     return true;
@@ -383,7 +393,7 @@ TArray<FString> ADestructHUD::ScreenLines() const {
     TArray<FString> L;
     const FHudText& T = HudText();
     if (T.ToolNumber) {
-        L.Add(FString::Printf(TEXT("tool [%d] %s"), T.ToolNumber, *T.ToolName));
+        L.Add(FString::Printf(TEXT("tool [%d] %s, %s"), T.ToolNumber, *T.ToolName, *T.ToolSetting));
         L.Add(T.ToolNote);
         if (!T.ToolStatus.IsEmpty()) L.Add(T.ToolStatus);
     }
@@ -396,7 +406,8 @@ TArray<FString> ADestructHUD::ScreenLines() const {
     if (bWheel) {
         const int32 H = WheelHover();
         L.Add(H == INDEX_NONE ? FString(TEXT("wheel: none"))
-                              : FString::Printf(TEXT("wheel: %s"), DestructToolSpec(static_cast<EDestructTool>(H)).Name));
+                              : FString::Printf(TEXT("wheel: %s, %s"), DestructToolSpec(static_cast<EDestructTool>(H)).Name,
+                                                Player() ? *Player()->ToolSettingText(static_cast<EDestructTool>(H)) : TEXT("")));
     }
     for (const FString& N : LiveNotices()) L.Add(TEXT("notice ") + N);
     if (!T.Update.IsEmpty()) L.Add(T.Update);

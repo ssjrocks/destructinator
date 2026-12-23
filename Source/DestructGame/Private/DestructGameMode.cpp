@@ -4,6 +4,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 
 #include "DestructBoat.h"
+#include "TimerManager.h"
 #include "DestructBuilding.h"
 #include "DestructCity.h"
 #include "DestructCrane.h"
@@ -64,6 +65,39 @@ void ADestructGameMode::InitGame(const FString& MapName, const FString& Options,
     ADestructCity::SpawnFromOptions(GetWorld(), Options);
 }
 
+// What stands in the test block for the player to drive, cut open and blow up (docs/game.md, "What stands there"):
+// vehicles by the start, and by the 10-storey tower a gasoline tank, a road tanker with an LPG truck beside it, and an
+// LPG tank. The scripts of the test suite start without them; the command `playset` puts them there.
+static void PlacePlaySet(UWorld* World) {
+    using dc::fuel::ProductId;
+    ADestructFuel* Fuel = ADestructFuel::Get(World, true);
+    auto Ground = [&](double X, double Y) {
+        const FVector At(X * 100.0, Y * 100.0, 0.0);
+        return FVector(At.X, At.Y, Fuel ? Fuel->GroundZ(At) : 0.0);
+    };
+    int32 Placed = 0, Tanks = 0;
+    auto Park = [&](const TCHAR* Kind, double X, double Y, double Yaw) {
+        FString Why;
+        ADestructVehicle* V = ADestructVehicle::Spawn(World, Kind, Ground(X, Y), Yaw, Why);
+        if (V) ++Placed;
+        else UE_LOG(LogDestructScript, Warning, TEXT("DcPlaySet: no %s: %s"), Kind, *Why);
+        return V;
+    };
+    Park(TEXT("sedan"), -44, -36, 0);
+    Park(TEXT("truck"), -62, -30, 0);
+    Park(TEXT("bus"), -62, -22, 0);
+    ADestructVehicle* Gasoline = Park(TEXT("tanker"), -60, 45, 0);
+    ADestructVehicle* Lpg = Park(TEXT("tanker"), -60, 51, 0);
+    if (Fuel) {
+        if (Gasoline) Tanks += Fuel->AddVehicleTank(Gasoline, ProductId::Gasoline, 0.9) != INDEX_NONE;
+        if (Lpg) Tanks += Fuel->AddVehicleTank(Lpg, ProductId::Propane, 0.5) != INDEX_NONE;
+        Fuel->AddStorageTank(ProductId::Gasoline, Ground(-28, 18), 6.0, 6.0, 0.8);
+        Fuel->AddPressureTank(ProductId::Propane, Ground(-60, 70) + FVector(0, 0, 185.0), 11.0, 2.5, 0.5, 0.0);
+        Tanks += 2;
+    }
+    UE_LOG(LogDestructScript, Log, TEXT("DcPlaySet: %d vehicles, %d tanks"), Placed, Tanks);
+}
+
 void ADestructGameMode::BeginPlay() {
     Super::BeginPlay();
     FString Text;
@@ -87,6 +121,12 @@ void ADestructGameMode::BeginPlay() {
         }
     }
     if (Script.Num()) UE_LOG(LogDestructScript, Log, TEXT("DcScript: %d commands"), Script.Num());
+    if ((Script.Num() == 0 || FParse::Param(FCommandLine::Get(), TEXT("DcPlaySet"))) &&
+        GetWorld()->GetMapName().Contains(TEXT("TestBlock")) && !ADestructCity::Get(GetWorld())) {
+        // (Once every actor has begun: the vehicles stand in the debris world.)
+        FTimerHandle Timer;
+        GetWorldTimerManager().SetTimer(Timer, FTimerDelegate::CreateWeakLambda(this, [this] { PlacePlaySet(GetWorld()); }), 0.2f, false);
+    }
     if (GDcScriptResumeAt > 0 && Script.Num()) {
         Next = FMath::Min(GDcScriptResumeAt, Script.Num());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: carrying on from command %d on %s"), Next + 1,
@@ -336,11 +376,12 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         ADestructCrane* Crane = ADestructCrane::Get(GetWorld(), true);
         if (!Crane) return false;
         const FString& Sub = A[1];
+        const double BallKg = Player ? Player->ToolChoice(EDestructTool::WreckingBall).MassKg : Crane->BallMass();
         FString Why;
         if (Sub == TEXT("deliver") && A.Num() == 5) {
-            Why = Crane->Deliver(FVector(F(2), F(3), 0.0) * 100.0, F(4));
+            Why = Crane->Deliver(FVector(F(2), F(3), 0.0) * 100.0, F(4), BallKg);
         } else if (Sub == TEXT("place") && A.Num() == 7) {
-            Why = Crane->PlaceRigged(FVector(F(2), F(3), 0.0) * 100.0, F(4), F(5), F(6));
+            Why = Crane->PlaceRigged(FVector(F(2), F(3), 0.0) * 100.0, F(4), F(5), F(6), BallKg);
         } else if (Sub == TEXT("rig") && A.Num() == 6) {
             const TArray<ADestructBuilding*> Bs = Buildings();
             const int32 BI = FCString::Atoi(*A[2]);
@@ -352,7 +393,7 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
             FVector Out = At - Bs[BI]->GetComponentsBoundingBox().GetCenter();
             Out.Z = 0;
             Out = FMath::Abs(Out.X) >= FMath::Abs(Out.Y) ? FVector(FMath::Sign(Out.X), 0, 0) : FVector(0, FMath::Sign(Out.Y), 0);
-            Why = Crane->Rig(At + Out * 20.0, Out);
+            Why = Crane->Rig(At + Out * 20.0, Out, BallKg);
         } else if (Sub == TEXT("enter") && Player) {
             if (!Player->EnterCrane()) Why = TEXT("no crane within 8 m");
         } else if (Sub == TEXT("exit") && Player) {
@@ -413,14 +454,16 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
                 LastCar = Car;
                 Car->SetTarget(Bs[BI], M);
             }
+        } else if (Sub == TEXT("enter") && Player) {
+            // The car the commands drive, or, with none yet, the nearest within 5 m as G takes it.
+            if (!Player->EnterVehicle(Car)) Why = Car ? TEXT("couldn't get in") : TEXT("no car within 5 m");
+            else LastCar = Player->CurrentVehicle();
         } else if (!Car) {
             Why = TEXT("no car");
         } else if (Sub == TEXT("launch") && A.Num() == 3) {
             Car->Launch(F(2));
         } else if (Sub == TEXT("payload") && A.Num() == 4) {
             Car->SetPayload(FCString::Atoi(*A[2]), F(3));
-        } else if (Sub == TEXT("enter") && Player) {
-            if (!Player->EnterVehicle(Car)) Why = TEXT("couldn't get in");
         } else if (Sub == TEXT("exit") && Player) {
             Player->ExitVehicle();
         } else if (Sub == TEXT("remove")) {
@@ -444,6 +487,14 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         if (Cars.IsEmpty()) UE_LOG(LogDestructScript, Log, TEXT("DcScript: car: none"));
     } else if (Cmd == TEXT("tool") && A.Num() == 2 && Player) {
         Player->SelectTool(FCString::Atoi(*A[1]) - 1);
+    } else if (Cmd == TEXT("c4delay") && A.Num() == 2 && Player) {
+        const int32 Step = DetonatorDelaysMs().Find(FCString::Atoi(*A[1]));
+        if (Step == INDEX_NONE) return false;
+        Player->SetC4Delay(Step);
+    } else if (Cmd == TEXT("toolset") && A.Num() == 2 && Player) {
+        const int32 N = FCString::Atoi(*A[1]);
+        if (!DestructToolOptions(Player->Tool).IsValidIndex(N - 1)) return false;
+        Player->SetToolOption(N - 1);
     } else if (Cmd == TEXT("inspect") && A.Num() == 2 && Player) {
         Player->SetInspect(FCString::Atoi(*A[1]) != 0);
     } else if (Cmd == TEXT("slomo") && A.Num() == 2) {
@@ -541,7 +592,7 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         if (!ADestructBoat::RunCommand(GetWorld(), A)) return false;
     } else if (Cmd.StartsWith(TEXT("fire"))) {  // a building on fire (DestructFire.h)
         if (!UDestructFire::RunCommand(GetWorld(), A, Buildings())) return false;
-    } else if (Cmd.StartsWith(TEXT("fuel")) || Cmd == TEXT("lpgtank") || Cmd == TEXT("aimtank")) {
+    } else if (Cmd == TEXT("playset") || Cmd.StartsWith(TEXT("fuel")) || Cmd == TEXT("lpgtank") || Cmd == TEXT("aimtank")) {
         return RunFuel(A, Player);
     } else if (Cmd == TEXT("ui") && A.Num() >= 2) {
         return RunUi(A);
@@ -572,7 +623,9 @@ bool ADestructGameMode::RunFuel(const TArray<FString>& A, ADestructCharacter* Pl
         const FVector At(X * 100.0, Y * 100.0, 0.0);
         return FVector(At.X, At.Y, Fuel->GroundZ(At));
     };
-    if (Cmd == TEXT("fueltank") && A.Num() == 7 && ADestructFuel::ParseProduct(A[1], P)) {
+    if (Cmd == TEXT("playset")) {
+        PlacePlaySet(GetWorld());
+    } else if (Cmd == TEXT("fueltank") && A.Num() == 7 && ADestructFuel::ParseProduct(A[1], P)) {
         // fueltank PRODUCT X Y DIAMETER HEIGHT FILL: a storage tank standing on the ground.
         Fuel->AddStorageTank(P, Ground(F(2), F(3)), F(4), F(5), F(6));
     } else if (Cmd == TEXT("lpgtank") && A.Num() == 8 && ADestructFuel::ParseProduct(A[1], P)) {
@@ -862,7 +915,10 @@ bool ADestructGameMode::RunUi(const TArray<FString>& A) {
             return Fail(FString::Printf(TEXT("can't %s '%s': %s"), *Sub, *Rest, *Why));
         UE_LOG(LogDestructScript, Log, TEXT("DcUI: %s '%s'"), bPress ? TEXT("pressed") : TEXT("clicked"), *Rest);
     } else if (Sub == TEXT("key") && A.Num() == 3) {
-        if (!H->Key(FKey(*A[2]), Why)) return Fail(FString::Printf(TEXT("can't send key %s: %s"), *A[2], *Why));
+        FString With, Name;
+        if (!A[2].Split(TEXT("+"), &With, &Name)) Name = A[2];
+        const FKey Held = With == TEXT("Shift") ? EKeys::LeftShift : With == TEXT("Ctrl") ? EKeys::LeftControl : EKeys::Invalid;
+        if (!H->Key(FKey(*Name), Why, Held)) return Fail(FString::Printf(TEXT("can't send key %s: %s"), *A[2], *Why));
     } else if (Sub == TEXT("lines")) {
         for (const FString& L : H->ScreenLines()) UE_LOG(LogDestructScript, Log, TEXT("DcUI: line %s"), *L);
     } else if (Sub == TEXT("wheel") && A.Num() >= 3) {

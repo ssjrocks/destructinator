@@ -1,0 +1,75 @@
+# The tools' settings on screen (docs/tools.md): the smallest and biggest of what changes size in the hands, the tool card
+# with its setting, the wheel with each tool's, and a charge of five blocks on the column. Screenshots settings_*.
+waitshaders 600
+wait 2
+cam -19.1 18 1.0 0 0
+aim 0 0 0 0
+tool 1
+toolset 4
+hold 1
+wait 0.6
+shot settings_club
+hold 0
+tool 2
+toolset 1
+hold 1
+wait 1.0
+shot settings_sledge_8lb
+hold 0
+tool 2
+toolset 6
+hold 1
+wait 1.0
+shot settings_sledge_20lb
+hold 0
+tool 3
+toolset 1
+hold 1
+wait 0.6
+shot settings_sdsplus
+hold 0
+tool 3
+toolset 3
+hold 1
+wait 0.6
+shot settings_breaker_11kg
+hold 0
+tool 4
+toolset 1
+hold 1
+wait 0.6
+shot settings_grinder_115
+hold 0
+tool 4
+toolset 4
+hold 1
+wait 0.6
+shot settings_grinder_230
+hold 0
+tool 6
+toolset 1
+hold 1
+wait 0.6
+shot settings_rod_quarter
+hold 0
+tool 6
+toolset 3
+hold 1
+wait 0.6
+shot settings_bar_58
+hold 0
+tool 7
+toolset 16
+wait 0.4
+shot settings_c4_16
+toolset 5
+c4delay 100
+use 0.1
+wait 0.3
+shot settings_c4_5_placed
+ui wheel open
+ui wheel aim 0 4
+wait 0.4
+shot settings_wheel
+ui wheel close
+quit
