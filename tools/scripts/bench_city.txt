@@ -1,0 +1,20 @@
+# Frame time on the Midtown map, uncapped:
+#   tools/game.sh --fps 0 --no-present --map "/Engine/Maps/Entry?DcMap=midtown" -DcScriptFile=$PWD/tools/scripts/bench_city.txt
+# 8 s each: on 42nd Street at Fifth Avenue looking east, on Fifth Avenue looking north, and from 380 m over Chelsea
+# with the whole map in view (positions as in city_midtown_shots.txt).
+waitshaders 900
+city
+cam 66.3 310.2 4.5 0 29
+wait 4
+exec csvprofile start
+wait 0.5
+bench 8 city_42nd_street
+cam 219.4 -97.3 0.7 0 -61
+wait 2
+bench 8 city_fifth_avenue
+cam -675.7 1887.8 374.6 -11 -70
+wait 2
+bench 8 city_skyline
+exec csvprofile stop
+wait 2
+quit

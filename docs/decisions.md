@@ -31,6 +31,26 @@ from the map's building record (docs/archetypes.md).
   takes from milliseconds to tens of seconds (432 Park), so maps should design when they are built, not at play
   time. A core building still can't be felled as one piece (BUILD_PLAN M2, 0.6.0 note).
 
+## 2026-12-23: city maps are our own files built from open data, loaded at run time
+
+Midtown (M2) and later any place a player picks (M8) need maps made from real data by a tool, not by hand.
+
+- **Our own file, not Unreal assets.** `tools/map/build_map.py` writes `maps/<id>.dcmap` (docs/maps.md): a JSON
+  header the map picker reads alone, then binary chunks (terrain, buildings, building parts, street surfaces,
+  centrelines, props). The game reads it with plain file reads in both the editor and the packaged game, so a map
+  needs no editor, no cook and no engine version, and M8's in-game builder can write the same file.
+- **Sources.** OpenStreetMap for streets, tags and furniture; NYC Open Data for what the city surveys better
+  (building footprints with roof heights, tax lots with floors and building class, sidewalk and roadbed polygons,
+  curbs, every street tree); USGS 3DEP for the ground. Values are kept raw, 0 meaning unknown: the archetype
+  designer (docs/maps.md, `dc::map::BuildingRecord`) decides what fills a gap.
+- **Frame.** Local transverse Mercator metres round the map's middle, NAVD88 heights: exact enough over a few km
+  and the same axes as the solver's (x east, y north, z up), so a building record goes straight to the designer.
+- **Played on the empty Entry level.** The game mode spawns `ADestructCity`, which builds the scene from the file
+  in 250 m tiles (procedural meshes for the ground and building massing, instanced meshes for props): one code
+  path for every map, and tiles are the unit for streaming later.
+- **Licence.** A map is a Derivative Database of OpenStreetMap, so `maps/*.dcmap` are offered under the ODbL 1.0,
+  with each map's credits in its header and in THIRD_PARTY_NOTICES.md.
+
 ## 2026-12-24: fire is a zone model per bay, its members heated by the Eurocodes
 
 - **A zone model, not CFD.** Each room is a smoke layer over air, as in CFAST and OZone, and becomes one zone by

@@ -1,0 +1,12 @@
+{
+  "bryant-park": {
+    "name": "Bryant Park",
+    "area": "Bryant Park and the New York Public Library, Midtown Manhattan, New York",
+    "bbox": [40.7505, -73.9880, 40.7567, -73.9784]
+  },
+  "midtown": {
+    "name": "Midtown Manhattan",
+    "area": "Penn Station to Central Park South, with Times Square, Grand Central and the Empire State Building, Manhattan, New York",
+    "bbox": [40.7470, -73.9935, 40.7650, -73.9685]
+  }
+}
