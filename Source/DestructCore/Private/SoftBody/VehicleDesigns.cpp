@@ -348,9 +348,15 @@ LatticePlan busPlan() {
     LatticePlan p;
     p.name = "bus";
     const double B = 0.35, M = 1.25, T = 3.0, hw = 1.275;
-    p.stations = {{0.00, 0.40, 1.10, 2.90, hw}, {0.15, B, M, T, hw}};
-    for (double d = 0.75; d < 11.6; d += 0.6) p.stations.push_back({d, B, M, T, hw});
+    // Stations about 0.85 m apart: a bus is one long box whose bending the lattice must carry (its rear engine hangs
+    // 3.45 m behind the rear axle), and longer cells carry more bending for the stiffness a 2 kHz step allows. The front
+    // axle at 2.55 m, the rear at 8.55.
+    p.stations = {{0.00, 0.40, 1.10, 2.90, hw}, {0.25, B, M, T, hw}};
+    for (const double d : {0.9, 1.7, 2.55, 3.4, 4.25, 5.1, 5.95, 6.8, 7.65, 8.55, 9.4, 10.25, 11.1})
+        p.stations.push_back({d, B, M, T, hw});
+    p.stations.push_back({11.6, B, M, T, hw});
     p.stations.push_back({12.0, 0.40, M, 2.95, hw});
+    p.rowWeight = {1.2, 1.0, 0.9};  // the floor, the window line and the roof alike: a box body
     const std::size_t S = p.stations.size();
     auto cell = [](double k, double f, double rail, std::uint8_t tag) {
         CellZone z;
@@ -360,8 +366,8 @@ LatticePlan busPlan() {
         z.tag = tag;
         return z;
     };
-    p.cells = {cell(5e6, 250e3, 2, 1), cell(5e6, 250e3, 2, 1)};
-    while (p.cells.size() < S - 1) p.cells.push_back(cell(1.2e7, 600e3, 2, 2));
+    p.cells = {cell(8e6, 250e3, 2, 1), cell(1.2e7, 400e3, 2, 1)};
+    while (p.cells.size() < S - 1) p.cells.push_back(cell(1.1e8, 900e3, 2, 2));  // stiff as the 2 kHz step allows
     p.sideStiffness.assign(S, 2e6);
     p.sideStrength.assign(S, 80e3);
     p.bodyMass = 8600;

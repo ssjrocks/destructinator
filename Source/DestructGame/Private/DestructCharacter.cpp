@@ -4,6 +4,7 @@
 #include "DestructBoat.h"
 #include "DestructBuilding.h"
 #include "DestructCrane.h"
+#include "DestructVehicle.h"
 #include "DestructDebris.h"
 #include "DestructEffects.h"
 #include "DestructHeldTool.h"
@@ -185,7 +186,7 @@ void ADestructCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
 
 void ADestructCharacter::Move(const FInputActionValue& Value) {
     const FVector2D V = Value.Get<FVector2D>();
-    if (bInCrane) {
+    if (bInCrane || bInVehicle) {
         CraneThrottle.Set(static_cast<float>(V.Y));
         CraneSteer.Set(static_cast<float>(V.X));
         return;
@@ -224,7 +225,7 @@ void ADestructCharacter::HoistInput(const FInputActionValue& Value) {
 }
 
 void ADestructCharacter::JumpStarted() {
-    if (bInCrane) bCraneHandBrake = true;
+    if (bInCrane || bInVehicle) bCraneHandBrake = true;
     else Jump();
 }
 
@@ -240,7 +241,65 @@ void ADestructCharacter::ToggleOutriggers() {
 
 void ADestructCharacter::ToggleCrane() {
     if (bInCrane) ExitCrane();
-    else if (!EnterCrane()) ToolStatus = TEXT("no crane within 8 m to get into");
+    else if (bInVehicle) ExitVehicle();
+    else if (!EnterVehicle() && !EnterCrane()) ToolStatus = TEXT("no car within 5 m or crane within 8 m to get into");
+}
+
+ADestructVehicle* ADestructCharacter::CurrentVehicle() const { return bInVehicle ? InVehicle.Get() : nullptr; }
+
+bool ADestructCharacter::EnterVehicle(ADestructVehicle* Which) {
+    if (bInCrane || bInVehicle) return false;
+    ADestructVehicle* V = Which ? Which : ADestructVehicle::Nearest(GetWorld(), GetActorLocation(), 500.0);
+    if (!V || !V->Physics()) return false;
+    if (bFlying) SetFlying(false);
+    bInVehicle = true;
+    InVehicle = V;
+    bUsing = false;
+    CraneThrottle.Set(0);
+    CraneSteer.Set(0);
+    bCraneHandBrake = false;
+    SetActorEnableCollision(false);
+    GetCharacterMovement()->DisableMovement();
+    return true;
+}
+
+void ADestructCharacter::ExitVehicle() {
+    if (!bInVehicle) return;
+    bInVehicle = false;
+    bCraneHandBrake = false;
+    CraneThrottle.Set(0);
+    CraneSteer.Set(0);
+    if (ADestructVehicle* V = InVehicle.Get()) {
+        V->SetDrive(0, 0, true);  // left with the hand brake on
+        // Out on the ground on the driver's side (its left), clear of the body.
+        const FVector Left = FVector::CrossProduct(V->Forward(), FVector::UpVector).GetSafeNormal();
+        const FVector Seat = V->Seat();
+        SetActorLocation(FVector(Seat.X, Seat.Y, V->GetActorLocation().Z) + Left * 180.0 + FVector(0, 0, 100.0));
+    }
+    InVehicle.Reset();
+    Camera->SetRelativeLocation(FVector(0, 0, 70.f));
+    SetActorEnableCollision(true);
+    GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+}
+
+void ADestructCharacter::WorkVehicle() {
+    ADestructVehicle* V = InVehicle.Get();
+    if (!V || !V->Physics()) {
+        ExitVehicle();
+        return;
+    }
+    V->SetDrive(CraneThrottle.Get(), CraneSteer.Get(), bCraneHandBrake);
+    // In the driver's seat; the view turns about the vehicle from twice its length off, above the ground.
+    SetActorLocation(V->Seat());
+    const FVector Pivot = V->Centre() + FVector(0, 0, 100.0);
+    FVector Eye = Pivot - GetViewRotation().Vector() * FMath::Max(800.0, 1.6 * V->Length());
+    FHitResult Hit;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructVehicleCamera), false, this);
+    Params.AddIgnoredActor(V);
+    if (TraceView(Hit, Pivot, Eye, Params)) Eye = Hit.Location + Hit.ImpactNormal * 50.0;
+    Eye.Z = FMath::Max(Eye.Z, 120.0);
+    Camera->SetWorldLocation(Eye);
+    ToolStatus = V->Describe();
 }
 
 bool ADestructCharacter::EnterCrane() {
@@ -801,7 +860,7 @@ void ADestructCharacter::TakeBlast(const FVector& At, double KgTnt) {
     if (R > dc::physics::blastReach(KgTnt)) return;
     const double J = dc::physics::blastFaceImpulse(R, KgTnt) * 0.7;
     const FVector V = Off.GetSafeNormal(1e-6, FVector::UpVector) * FMath::Min(J / 80.0, 30.0) * 100.0;
-    if (V.Size() > 50.0 && !bInCrane) LaunchCharacter(V + FVector(0, 0, 0.3 * V.Size()), false, false);
+    if (V.Size() > 50.0 && !bInCrane && !bInVehicle) LaunchCharacter(V + FVector(0, 0, 0.3 * V.Size()), false, false);
     // The view shakes with the overpressure that reaches you: a few cm at 10 kPa.
     const float Kpa = float(dc::physics::blastOverpressure(R, KgTnt) / 1e3);
     const float Amp = FMath::Clamp(0.4f * Kpa, 0.0f, 12.0f);
@@ -821,6 +880,11 @@ void ADestructCharacter::Tick(float DeltaSeconds) {
     if (bInCrane) {
         Held->Show(EDestructTool::Count);  // both hands on the crane's controls
         WorkCrane();
+        return;
+    }
+    if (bInVehicle) {
+        Held->Show(EDestructTool::Count);  // both hands on the wheel
+        WorkVehicle();
         return;
     }
     // The tool in the hands, posed for this frame (the blow's phase for the striking tools).
