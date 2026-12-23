@@ -36,5 +36,6 @@ systemctl --user reset-failed destructinator-package 2>/dev/null || true
 heavy -m "$mem" -n destructinator-package -o "$log" -- env DESTRUCT_APPREPORTS_URL="$url" \
     "$UE_ROOT/Engine/Build/BatchFiles/RunUAT.sh" BuildCookRun -project="$root/Destructinator.uproject" \
     -platform=Linux -clientconfig=Development -build -cook -stage -pak -iostore -compressed -prereqs \
-    -archive -archivedirectory="$out" -nocompileeditor -skipbuildeditor -unattended -utf8output -NoP4
+    -archive -archivedirectory="$out" -nocompileeditor -skipbuildeditor -unattended -utf8output -NoP4 \
+    -ubtargs=-NoUBA  # see build.sh
 echo "package.sh: started (unit destructinator-package, log $log)"

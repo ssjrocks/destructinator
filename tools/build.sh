@@ -31,5 +31,8 @@ for p in "$UE_ROOT/Engine/Binaries/DotNET" "$root/Source"; do
     done
 done
 # Up to 16 compiler processes at about 1.5 GB each fit the 32 GB cap.
+# -NoUBA: the build accelerator runs a #!/bin/sh script found on PATH as "sh NAME", without the script's path, so a
+# script standing in for a tool fails ("/bin/sh: 0: cannot open rm" at the link step's rm: Claude Code's shell has
+# such a stand-in for rm first on PATH). UBT's plain local executor runs it normally.
 exec heavy -m 32G -- "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh" "$target" Linux "$config" \
-    -Project="$root/Destructinator.uproject" -WaitMutex -NoHotReload -MaxParallelActions=16
+    -Project="$root/Destructinator.uproject" -WaitMutex -NoHotReload -MaxParallelActions=16 -NoUBA
