@@ -464,10 +464,11 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
             OpenReportDialog();
         else
             CloseReportDialog();
-    } else if (Cmd == TEXT("debris") && A.Num() == 4) {
+    } else if (Cmd == TEXT("debris") && (A.Num() == 4 || A.Num() == 5)) {
+        // debris N X Y [KG]: the test pile at (X, Y) m, its pieces KG each (100).
         const TArray<ADestructBuilding*> Bs = Buildings();
         if (Bs.Num() == 0) return false;
-        Bs[0]->DropTestDebris(FCString::Atoi(*A[1]), FVector(F(2), F(3), 0) * 100.0);
+        Bs[0]->DropTestDebris(FCString::Atoi(*A[1]), FVector(F(2), F(3), 0) * 100.0, A.Num() == 5 ? F(4) : 100.0);
         const ADestructDebris* D = ADestructDebris::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: %d debris pieces"), D ? D->NumPieces() : 0);
     } else if (Cmd == TEXT("debrisat") && A.Num() == 5) {

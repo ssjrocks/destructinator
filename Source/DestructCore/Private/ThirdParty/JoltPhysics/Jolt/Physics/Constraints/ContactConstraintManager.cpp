@@ -1829,27 +1829,40 @@ bool ContactConstraintManager::SolveVelocityConstraints(const uint32 *inConstrai
 }
 
 template <EMotionType Type1, EMotionType Type2>
-void ContactConstraintManager::sStoreAppliedImpulses(ContactConstraintBase &ioConstraint, ManifoldCache &inManifoldCache)
+void ContactConstraintManager::sStoreAppliedImpulses(ContactConstraintBase &ioConstraint, ManifoldCache &inManifoldCache, float inMaxWarmStartVelocity)
 {
 	ContactConstraint<Type1, Type2> &constraint = static_cast<ContactConstraint<Type1, Type2> &>(ioConstraint);
 	CachedManifold &cached_manifold = inManifoldCache.FromHandle(constraint.mCachedManifoldHandle)->GetValue();
+
+	// (Destructinator) Keep no more than PhysicsSettings::mMaxWarmStartVelocity allows, and the same share of the friction
+	float inv_mass = 0.0f;
+	if constexpr (Type1 == EMotionType::Dynamic)
+		inv_mass = max(inv_mass, constraint.mInvMass1);
+	if constexpr (Type2 == EMotionType::Dynamic)
+		inv_mass = max(inv_mass, constraint.mInvMass2);
+	float max_lambda = inv_mass > 0.0f && inMaxWarmStartVelocity < FLT_MAX? inMaxWarmStartVelocity / inv_mass : FLT_MAX;
+	float applied = 0.0f, kept = 0.0f;
 
 	for (uint32 i = 0; i < constraint.mNumContactPoints; ++i)
 	{
 		const WorldContactPoint<Type1, Type2> &wcp = constraint.mContactPoints[i];
 		CachedContactPoint &ccp = cached_manifold.mContactPoints[i];
-		ccp.mNonPenetrationLambda = wcp.mNonPenetrationConstraint.GetTotalLambda();
+		float lambda = wcp.mNonPenetrationConstraint.GetTotalLambda();
+		ccp.mNonPenetrationLambda = min(lambda, max_lambda);
+		applied += lambda;
+		kept += ccp.mNonPenetrationLambda;
 	}
 
-	cached_manifold.mFrictionLambda[0] = constraint.mFrictionConstraint1.GetTotalLambda();
-	cached_manifold.mFrictionLambda[1] = constraint.mFrictionConstraint2.GetTotalLambda();
-	cached_manifold.mAngularFrictionLambda = constraint.mAngularFrictionConstraint.GetTotalLambda();
+	float friction_share = kept < applied? kept / applied : 1.0f;
+	cached_manifold.mFrictionLambda[0] = friction_share * constraint.mFrictionConstraint1.GetTotalLambda();
+	cached_manifold.mFrictionLambda[1] = friction_share * constraint.mFrictionConstraint2.GetTotalLambda();
+	cached_manifold.mAngularFrictionLambda = friction_share * constraint.mAngularFrictionConstraint.GetTotalLambda();
 }
 
 void ContactConstraintManager::StoreAppliedImpulses(const uint32 *inConstraintOffsetBegin, const uint32 *inConstraintOffsetEnd) const
 {
 	// Build dispatch table
-	using DispatchFunc = void (*)(ContactConstraintBase &, ManifoldCache &);
+	using DispatchFunc = void (*)(ContactConstraintBase &, ManifoldCache &, float);
 	static const DispatchFunc table[3][3] = {
 		{
 			nullptr, // Static vs static doesn't exist
@@ -1885,7 +1898,7 @@ void ContactConstraintManager::StoreAppliedImpulses(const uint32 *inConstraintOf
 			next_constraint = nullptr;
 
 		// Dispatch to the correct templated form
-		table[(int)constraint.mBody1->GetMotionType()][(int)constraint.mBody2->GetMotionType()](constraint, *mWriteCache);
+		table[(int)constraint.mBody1->GetMotionType()][(int)constraint.mBody2->GetMotionType()](constraint, *mWriteCache, mPhysicsSettings.mMaxWarmStartVelocity);
 	}
 }
 

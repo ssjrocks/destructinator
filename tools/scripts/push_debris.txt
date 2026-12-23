@@ -1,10 +1,17 @@
-# The player pushes debris: a pile dropped on open ground settles, then the player walks into it. Run headless:
+# The player and debris, on open ground. Run headless:
 #   tools/game.sh --nullrhi -DcScriptFile=$PWD/tools/scripts/push_debris.txt
-# The debrisinfo lines show the pile asleep, then pieces moving while the player walks through.
+# 1. A pile of light pieces (10 kg): the player walks into it and shoves them aside (its capsule in the debris world).
+#    The debrisinfo lines show the pile asleep, then pieces moving while the player walks through, then asleep.
+# 2. One heavy piece (100 kg, 30 cm high) lying in the way: the player steps up onto it ("the player stands on
+#    debris") instead of walking through it.
+# 3. A pile of heavy pieces: it stops the player, or the player climbs it; either way not through it at ground level,
+#    and the player doesn't shove its pieces about at walking speed.
+# 4. Heavy pieces dropped onto the player push it ("debris pushes the player").
+# Heavy debris has collision boxes near the player (UDestructPlayerDebris); see docs/game.md.
 waitshaders 600
 cam 36 -60 1.5 0 0
 walk 0 0 1
-debris 40 50 -60
+debris 40 50 -60 10
 wait 8
 debrisinfo
 walk 1 0 2
@@ -17,5 +24,25 @@ walk 1 0 1
 debrisinfo
 # Pieces the player scattered far take 3-5 s to sleep again.
 wait 5
+debrisinfo
+debris 1 50 -60
+cam 40 -60 1.5 0 0
+walk 0 0 1
+wait 3
+walk 1 0 3
+target
+debris 40 50 -60
+cam 40 -60 1.5 0 0
+walk 0 0 1
+wait 8
+debrisinfo
+walk 1 0 4
+target
+debrisinfo
+cam 30 -70 1.5 0 0
+walk 0 0 1
+debris 10 30 -70
+wait 6
+target
 debrisinfo
 quit

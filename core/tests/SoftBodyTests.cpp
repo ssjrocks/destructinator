@@ -544,5 +544,7 @@ TEST(SoftBodyFrameTime) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / n;
     std::printf("  sedan: %.3f ms a frame (%d substeps)\n", ms, car.lastSubsteps());
     CHECK(car.lastSubsteps() == 17);
+#if !defined(__SANITIZE_ADDRESS__)  // (that build is ten times slower)
     CHECK(ms < 1.0);
+#endif
 }

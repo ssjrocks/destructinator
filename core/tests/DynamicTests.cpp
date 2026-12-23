@@ -467,6 +467,36 @@ TEST(rubble_that_freezes_against_a_node_holds_it_and_does_not_lift_it) {
                 1e3 * (f.position(lb.b) - b0).z(), f.rubbleStats().pushed);
 }
 
+TEST(debris_landing_on_a_loose_beam_takes_it_along_no_faster_than_it_came) {
+    // A 6.8 t slab piece stopping at 12 m/s on a loose beam in the air: they go on together, as in a plastic impact.
+    // (The debris' mass averaged in after the blow, the beam took all its momentum alone: 200 m/s.) On a beam tip that
+    // is held up the blow is as any other: the frame behind it takes it.
+    LooseBeam lb = looseBeam(20);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    DynamicFrame f(lb.m, ds);
+    f.advance(0.1);
+    const double kg = 3400, came = 12;
+    const double v0 = f.velocity(lb.a).z(), m = f.nodeMass(lb.a);
+    for (const auto n : {lb.a, lb.b}) f.setNodeAddedMass(n, kg);
+    for (const auto n : {lb.a, lb.b}) f.applyLandingBlow(n, {0, 0, -kg * came});
+    const double v = f.velocity(lb.a).z();
+    CHECK_REL(v, v0 - came * kg / (m + kg), 1e-9);
+    f.advance(0.05);
+    CHECK_NEAR(f.velocity(lb.a).z(), v - 0.05 * 9.81, 0.05);
+    std::printf("    a %.0f kg beam end hit by %.0f kg at %.0f m/s goes on at %.1f m/s (alone it would at %.0f)\n", m, kg, came,
+                v0 - v, kg * came / m);
+
+    Rod r = cantilever();
+    DynamicFrame held(r.m), same(r.m);
+    const auto tip = r.ids.back();
+    held.setNodeAddedMass(tip, 50);
+    same.setNodeAddedMass(tip, 50);
+    held.applyLandingBlow(tip, {0, 0, -100});
+    same.applyImpulse(tip, {0, 0, -100});
+    CHECK(held.velocity(tip) == same.velocity(tip));
+}
+
 TEST(debris_on_a_node_that_is_not_stepped_never_wakes_the_frame) {
     // A node held fixed and one with no members left (gone from the frame): debris coming onto them or leaving
     // them moves nothing, and a frame at rest stays at rest, however much it is.
