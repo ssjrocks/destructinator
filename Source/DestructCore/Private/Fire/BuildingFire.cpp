@@ -3,6 +3,7 @@
 
 #include "Fire/FireCurves.h"
 #include "Fire/FireMaterials.h"
+#include "Physics/Blast.h"
 #include "Structure/DynamicFrame.h"
 
 #include <algorithm>
@@ -357,6 +358,42 @@ int BuildingFire::compartmentAt(const Eigen::Vector3d& p) const {
         }
     }
     return -1;
+}
+
+// Window glass under a blast's side-on overpressure (Clancey 1972, as tabulated in CCPS's guidelines for vapour
+// cloud explosions): about 1 kPa (0.15 psi) breaks the weakest panes, and by 6.9 kPa (1 psi) large and small windows
+// are nearly all shattered. Each window takes a strength in that range, fixed by its index, so a blast breaks a
+// spread of them rather than all at one distance.
+constexpr double kGlassBlastLo = 1.0e3, kGlassBlastHi = 6.9e3;
+
+int BuildingFire::blast(const Eigen::Vector3d& p, double kgTnt) {
+    if (kgTnt <= 0) return 0;
+    int broken = 0;
+    for (int v = 0; v < zones_.ventCount(); ++v) {
+        const VentSpec& s = zones_.ventSpec(v);
+        if (zones_.isLeak(v) || s.kind != VentKind::Window || zones_.vent(v).open) continue;
+        const Eigen::Vector3d c(s.x, s.y, 0.5 * (s.sill + s.soffit));
+        const std::uint32_t hash = static_cast<std::uint32_t>(v) * 2654435761u;
+        const double strength = kGlassBlastLo + (kGlassBlastHi - kGlassBlastLo) * ((hash >> 8) & 0xffff) / 65535.0;
+        if (physics::blastOverpressure(std::max((c - p).norm(), 0.1), kgTnt) < strength) continue;
+        zones_.setVentOpen(v, true);
+        ++broken;
+    }
+    return broken;
+}
+
+int BuildingFire::roomNear(std::uint32_t member, const Eigen::Vector3d& p) const {
+    if (member >= members_.size()) return -1;
+    int best = -1;
+    double bestD = std::numeric_limits<double>::infinity();
+    for (int k = 0; k < 4; ++k) {
+        const int c = members_[member].face[k];
+        if (c < 0) continue;
+        const CompartmentSpec& s = zones_.spec(c);
+        const Eigen::Vector3d q(std::clamp(p.x(), s.x0, s.x1), std::clamp(p.y(), s.y0, s.y1), std::clamp(p.z(), s.z0, s.z1));
+        if (const double d = (q - p).norm(); d < bestD) bestD = d, best = c;
+    }
+    return best;
 }
 
 bool BuildingFire::ignite(const Eigen::Vector3d& p, bool throughWindow) {

@@ -64,6 +64,14 @@ public:
     // members' heating takes its time-weighted mean (incident radiation above the surroundings', the gas temperature
     // weighted by h_c) on top of the rooms' own.
     void addExposure(std::uint32_t member, const Exposure& e, double seconds);
+    // A fire outside the building on the outer face of window or door v (ZoneFire::setOutsideFire).
+    void setOutsideFire(int v, const Exposure& e) { zones_.setOutsideFire(v, e); }
+    // An explosion of kgTnt of TNT at p (model coordinates): the windows whose glass its side-on overpressure breaks
+    // are opened. Returns how many.
+    int blast(const Eigen::Vector3d& p, double kgTnt);
+    bool isTimber(std::uint32_t member) const { return members_[member].kind == Heat::Timber; }
+    // The compartment one of the member's faces looks into, the one nearest p (model coordinates), or -1.
+    int roomNear(std::uint32_t member, const Eigen::Vector3d& p) const;
     void setProtection(bool on);  // strip the steel's fire protection (blast, impact) or put it back
     bool protection() const { return protect_; }
 
