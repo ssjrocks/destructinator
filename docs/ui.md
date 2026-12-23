@@ -3,6 +3,9 @@
 Everything on screen is Slate built in C++: no widget assets, so the repository builds from code alone. The text is
 the engine's Roboto (THIRD_PARTY_NOTICES.md); the panels, buttons and wheel are rounded boxes drawn by Slate.
 
+![The screens, from tools/scripts/ui.txt: main menu, map picker, graphics settings; the key list, credits, pause
+menu; the HUD in inspect mode with slow motion, the tool wheel, the spawn menu](images/ui-screens.jpg)
+
 | File | What it holds |
 |---|---|
 | `Source/DestructGame/Public/DestructHUD.h`, `Private/DestructHUD.cpp` | the screen manager: which menu is open, pausing, input mode, notices, the tool wheel's state, what the HUD shows (`HudText`), and the hooks tests drive the UI with |
