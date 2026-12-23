@@ -80,23 +80,14 @@ void lap(double& to, StepClock::time_point& since) {
 
 double sectionRadius(const Section& s) { return std::max(0.05, 0.5 * std::max(s.depth, s.width)); }
 
-// What a flat-sided contact does to a node's spin: members aren't the spheres their nodes stand for, so
-// turning one on a face means tipping it over an edge, which takes up to the contact force times the
-// half-width. Below that the face holds it (taking at most a share of the spin each step, so it stays stable).
-Eigen::Vector3d rollingResistance(const Eigen::Vector3d& w, double fn, double radius, double J, double dt,
-                                  double stop) {
-    const double wl = w.norm();
-    if (wl < 1e-12) return Eigen::Vector3d::Zero();
-    return -w / wl * std::min(fn * radius, stop * J * wl / dt);
-}
-
-// Static friction and a resting face, on the ground: what stops the slide (or the turn) the step would make
-// without them, from everything else on the node: its speed after the step, ws, back to nothing, up to the most
-// the contact holds. A stop, not a damper, it can't overshoot, so it needs none of the step's damping budget.
-// (Taking a share of the speed it already had, as for slabs, it never stops what pushes it in the step itself:
-// a node pushed sideways creeps at dt a / share however far inside friction the push is. Column bases at the
-// edge of the 30-storey heap crept 20-75 mm in 30 s under pushes of 0.05-2 m/s2, waking, and moving the
-// frame and debris around them, about every second.)
+// Static friction on the ground, and a resting face on the ground or a slab: what stops the slide (or the turn) the
+// step would make without them, from everything else on the node: its speed after the step, ws, back to nothing,
+// up to the most the contact holds. (Members aren't the spheres their nodes stand for: turning one on a face means
+// tipping it over an edge, which takes up to the contact force times the half-width.) A stop, not a damper, it
+// can't overshoot, so it needs none of the step's damping budget. (Taking a share of the speed it already had, it
+// never stops what pushes it in the step itself: a node pushed sideways creeps at dt a / share however far inside
+// friction the push is. Column bases at the edge of the 30-storey heap crept 20-75 mm in 30 s under pushes of
+// 0.05-2 m/s2, waking, and moving the frame and debris around them, about every second.)
 template <int D>
 Eigen::Matrix<double, D, 1> stopUpTo(const Eigen::Matrix<double, D, 1>& ws, double inertia, double dt, double most) {
     const double l = ws.norm();
@@ -121,9 +112,13 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     addedTarget_.assign(nN, 0.0);
     addedAverage_.assign(nN, 0.0);
     massWake_.assign(nN, 0.0);
+    shareLo_.assign(nN, 0.0);
+    shareHi_.assign(nN, std::numeric_limits<double>::infinity());
+    shareSideAt_.assign(nN, 0.0);
+    rawTarget_.assign(nN, 0.0);
+    shareSide_.assign(nN, 0);
     restPendingMark_.assign(nN, 0);
     fcontact_.assign(nN, Eigen::Vector3d::Zero());
-    mcontact_.assign(nN, Eigen::Vector3d::Zero());
     q_.assign(nN, Eigen::Quaterniond::Identity());
     m_.assign(nN, 0.0);
     J_.assign(nN, 0.0);
@@ -138,6 +133,8 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     through_.assign(nN, {kNone, kNone, kNone, kNone});
     on_.assign(nN, {kNone, kNone, kNone, kNone});
     contactTriangle_.assign(nN, kNone);
+    stickTriangle_.assign(nN, kNone);
+    stickW_.assign(nN, {0.0, 0.0, 0.0});
     for (std::uint32_t n = 0; n < nN; ++n) origin_[n] = n;
     hasContact_.assign(nN, 0);
     crush_.assign(nN, 0.0);
@@ -189,6 +186,7 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     for (ElementOut& o : out_) o.f[0] = o.f[1] = o.m[0] = o.m[1] = Eigen::Vector3d::Zero();
     pending_.assign(nM, Pending{});
 
+    radiusFull_ = radius_;
     rebuildTopology();
 
     // Panels: their edge members, and a hash cell about the size of the largest panel.
@@ -342,6 +340,7 @@ void DynamicFrame::rebuildTopology() {
         for (std::uint32_t k = nodeAdjStart_[n]; k < nodeAdjStart_[n + 1]; ++k)
             r = std::max(r, sectionRadius(model_.sections[model_.members[nodeAdj_[k] >> 1].section]));
         radius_[n] = std::min(radius_[n], r);
+        radiusFull_[n] = std::min(radiusFull_[n], r);
         // A pinned end alone on a free node (let go of its wall, or the wall gone) has nothing to turn against.
         // (On a support, the pin is the support's.)
         if (fixed_[n] == 0 && nodeAdjStart_[n + 1] - nodeAdjStart_[n] == 1) {
@@ -489,20 +488,17 @@ void DynamicFrame::updateStability() {
     const double dt = stableDt_, zc = settings_.contactDamping;
     contactW_.resize(nN);
     slideStop_.resize(nN);
-    spinStop_.resize(nN);
     for (std::size_t n = 0; n < nN; ++n) {
         if (m_[n] <= 0) {
-            contactW_[n] = slideStop_[n] = spinStop_[n] = 0;
+            contactW_[n] = slideStop_[n] = 0;
             continue;
         }
-        const double wt = kt[n] / (m_[n] + scaleMass_[n]), wr = kr[n] / J_[n];  // squared frequencies
+        const double wt = kt[n] / (m_[n] + scaleMass_[n]);  // squared frequency
         const double cm = settings_.massDamping + settings_.debrisDamping;  // (at most, debris and all)
         const double margin = std::max(0.05, 0.9 * (4.0 - dt * dt * wt - 2.0 * dt * (beta_ * wt + cm)));
-        const double marginR = std::max(0.05, 0.9 * (4.0 - dt * dt * wr - 2.0 * dt * (beta_ * wr + settings_.massDamping)));
         const double y = -2.0 * zc + std::sqrt(4.0 * zc * zc + margin);  // y^2 + 4 zeta y = margin
         contactW_[n] = std::min(y / dt, 0.5 * wMax_);
         slideStop_[n] = std::clamp(0.5 * margin, 0.02, 0.5);
-        spinStop_[n] = std::clamp(0.5 * marginR, 0.02, 0.5);
     }
 }
 
@@ -672,9 +668,13 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     addedTarget_.push_back(0.0);
     addedAverage_.push_back(0.0);
     massWake_.push_back(0.0);
+    shareLo_.push_back(0.0);
+    shareHi_.push_back(std::numeric_limits<double>::infinity());
+    shareSideAt_.push_back(0.0);
+    rawTarget_.push_back(0.0);
+    shareSide_.push_back(0);
     restPendingMark_.push_back(0);
     fcontact_.push_back(Eigen::Vector3d::Zero());
-    mcontact_.push_back(Eigen::Vector3d::Zero());
     m_.push_back(0.0);
     scaleMass_.push_back(0.0);
     J_.push_back(0.0);
@@ -689,6 +689,9 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     through_.push_back(through_[from]);
     on_.push_back(on_[from]);
     contactTriangle_.push_back(kNone);
+    radiusFull_.push_back(0.05);
+    stickTriangle_.push_back(kNone);
+    stickW_.push_back({0.0, 0.0, 0.0});
     hasContact_.push_back(0);
     crush_.push_back(crush_[from]);
     approach_.push_back(approach_[from]);
@@ -732,6 +735,7 @@ void DynamicFrame::releaseEnd(std::uint32_t i, int end, FailureMode why) {
         const double r = sectionRadius(model_.sections[model_.members[i].section]);
         // An end let go at ground level lies on the ground; don't push it out of the ground.
         radius_[nn] = std::clamp(x_[nn].z() - settings_.groundZ, 0.0, r);
+        radiusFull_[nn] = r;
         (end == 0 ? e.n0 : e.n1) = nn;
         topologyDirty_ = true;
     }
@@ -876,28 +880,68 @@ void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
     // moves nothing. (Gone, the walk-up's beam ends kept the 1.7 t that had lain on them, averaged towards none
     // only while the frame was at rest; each 2 % of it woke the frame for a second, for minutes.)
     if (!stepped(node)) {
-        addedTarget_[node] = addedAverage_[node] = addedMass_[node] = massWake_[node] = kg;
+        addedTarget_[node] = addedAverage_[node] = addedMass_[node] = massWake_[node] = rawTarget_[node] = kg;
+        unbalance(node);
+        shareSide_[node] = 0;
         return;
     }
     // (2 % of what it carries, debris and all: a light beam end under a pile carries ten times its own mass, and
     // the pile's share on it shifts by more than 2 % of the beam end alone every step.)
-    if (asleep_[node] && debrisChange(node, addedMass_[node], kg) <= std::max(1.0, 0.02 * (m_[node] + addedMass_[node]))) {
-        addedTarget_[node] = addedAverage_[node] = addedMass_[node];  // as for forces: held as it fell asleep with
-        return;
-    }
+    const double limit = std::max(1.0, 0.02 * (m_[node] + addedMass_[node]));
     if (asleep_[node]) {
+        // Held in balance (balanceShare), it keeps that share while the debris world's share stays as it was.
+        const bool same = std::abs(kg - rawTarget_[node]) <= limit;
+        if (debrisChange(node, addedMass_[node], same ? std::clamp(kg, shareLo_[node], shareHi_[node]) : kg) <= limit) {
+            addedTarget_[node] = addedAverage_[node] = addedMass_[node];  // as for forces: held as it fell asleep with
+            return;
+        }
+        if (!same) unbalance(node);
         const double rel = std::abs(kg - addedMass_[node]) / (m_[node] + addedMass_[node]);
         ++nodeWakes_.massBins[rel < 0.05 ? 0 : rel < 0.2 ? 1 : rel < 1 ? 2 : 3];
         if (massWatch_.size() < 4096) massWatch_.push_back({node, addedMass_[node], time_ + 0.5});
+    } else {
+        balanceShare(node, kg, limit);
     }
-    addedTarget_[node] = kg;  // the node takes it up as it steps (moveNodes)
-    if (settings_.addedMassAverage <= 0) addedAverage_[node] = kg;
+    rawTarget_[node] = kg;
+    addedTarget_[node] = std::clamp(kg, shareLo_[node], shareHi_[node]);  // the node takes it up as it steps (moveNodes)
+    if (settings_.addedMassAverage <= 0) addedAverage_[node] = addedTarget_[node];
     if (settings_.addedMassTime <= 0) addedMass_[node] = addedAverage_[node];
     // A frame at rest isn't stepped: idle() averages it as a step would, and wakes the frame once the average has
     // moved 2 % of what the node carries (and 1 kg) from what it came to rest with. (Woken by the share itself, the
     // walk-up's frame never rested after its long cut: its pile's share on 90 nodes swung 2-5 % about 50 times a
     // second, nearly all of it back within 0.5 s, for minutes after the pieces had stopped.)
     if (atRest() && !restPendingMark_[node]) restPendingMark_[node] = 1, restPending_.push_back(node);
+}
+
+void DynamicFrame::balanceShare(std::uint32_t n, double kg, double limit) {
+    // A piece lying on a node and on something else, across a gap the node moves through as its load changes (a long
+    // beam's free end just under the edge of a slab piece lying on rubble), bears on the node as it comes up into
+    // the piece and lets go of it as it sags away. Given all of the piece's share or none, and taking it up over
+    // addedMassTime, the node was heavier on its way down than up, and swung for minutes: in the notch's pile a 9 m
+    // beam's free end went 2 cm either way under a share that flipped between 0 and 977 kg. Touching, it holds up
+    // as much as it balances. So a slow node whose share turns from more than it carries to less and back within
+    // kBalanceTime keeps between what it carried at the last two turns; each turn narrows that, and it settles.
+    constexpr double kBalanceSpeed = 0.2;  // m/s: faster, it is falling, and what lands on it is real
+    constexpr double kBalanceTime = 5.0;   // s
+    if (v_[n].squaredNorm() > kBalanceSpeed * kBalanceSpeed) {
+        unbalance(n);
+        shareSide_[n] = 0;
+        return;
+    }
+    const double s = addedMass_[n];
+    const std::int8_t side = kg > s + limit ? 1 : kg < s - limit ? -1 : 0;
+    if (side == 0) return;
+    if (side == shareSide_[n]) {
+        // On one side this long, it isn't in balance any more: the piece came to rest on it, or went.
+        if (time_ - shareSideAt_[n] > kBalanceTime) unbalance(n);
+        return;
+    }
+    if (shareSide_[n] != 0 && time_ - shareSideAt_[n] <= kBalanceTime) {
+        if (side > 0) shareLo_[n] = std::min(std::max(shareLo_[n], s), shareHi_[n]);
+        else shareHi_[n] = std::max(std::min(shareHi_[n], s), shareLo_[n]);
+    }
+    shareSide_[n] = side;
+    shareSideAt_[n] = time_;
 }
 
 void DynamicFrame::idle(double seconds) {
@@ -1673,6 +1717,7 @@ void DynamicFrame::findPanelContacts(double dt) {
             if (bestPen <= 0) {
                 crush_[n] = 0;  // clear of every slab: the next it lands on is whole
                 approach_[n] = 0;
+                stickTriangle_[n] = kNone;
                 continue;
             }
             Eigen::Vector3d vSurface = Eigen::Vector3d::Zero();
@@ -1718,13 +1763,57 @@ void DynamicFrame::findPanelContacts(double dt) {
             const double vnNext = vn + dt * loadsOn(std::uint32_t(n)).dot(bestNormal) / mn;
             const double vOut = settings_.contactRestitution * approach_[n] + settings_.contactPushOut;
             fn = std::min(fn, springShare(std::uint32_t(n)) * mn * (vOut - vnNext) / dt);
-            if (fn <= 0) continue;
+            if (fn <= 0) {
+                stickTriangle_[n] = kNone;
+                continue;
+            }
             const Eigen::Vector3d vt = vrel - vn * bestNormal;
             const double vtl = vt.norm();
-            Eigen::Vector3d f = fn * bestNormal;
-            if (vtl > 1e-9) f -= vt / vtl * std::min(mu * fn, share * slideStop_[n] * me * vtl / dt);
+            // Static friction: a spring in the slab's plane, as stiff as the normal one, from the point of the slab
+            // the node stuck to (it moves with the slab) to the node, damped by the stop below; past mu fn the node
+            // slides and the point comes along. (At right angles to the normal spring and no stiffer, it leaves the
+            // node's stiffest direction, and its stable step, as they were. The stop alone is only a damper: held
+            // well under mu fn, a node on a sloping slab crept down it at whatever speed the damper let it, for
+            // minutes, and the frame of a tower cut along one side never came to rest.)
+            if (stickTriangle_[n] != bestTriangle) {
+                // Onto another triangle (the slab's other half, the next slab): the same point, in its weights.
+                std::array<double, 3> at = {best.w[0], best.w[1], best.w[2]};
+                const std::uint32_t stuck = stickTriangle_[n];
+                const std::size_t wp = stuck / 2u, nowP = bestTriangle / 2u;
+                if (stuck != kNone && wp < panelActive_.size() && panelActive_[wp] && panelTriangles_[wp][stuck % 2u].ok) {
+                    const int* ot = kPanelTriangles[stuck % 2u];
+                    Eigen::Vector3d a = Eigen::Vector3d::Zero();
+                    for (int j = 0; j < 3; ++j) a += stickW_[n][std::size_t(j)] * x_[model_.panels[wp][std::size_t(ot[j])]];
+                    const PanelTriangle& tr = panelTriangles_[nowP][bestTriangle % 2u];
+                    Eigen::Vector3d v2 = a - tr.p0;
+                    v2 -= v2.dot(tr.nrm) * tr.nrm;
+                    const double d20 = v2.dot(tr.v0), d21 = v2.dot(tr.v1);
+                    if (tr.den > 0) {
+                        at[1] = (tr.d11 * d20 - tr.d01 * d21) / tr.den;
+                        at[2] = (tr.d00 * d21 - tr.d01 * d20) / tr.den;
+                        at[0] = 1.0 - at[1] - at[2];
+                    }
+                }
+                stickTriangle_[n] = bestTriangle;
+                stickW_[n] = at;
+            }
+            Eigen::Vector3d stick = Eigen::Vector3d::Zero();  // from the point it is stuck to, to where it is
+            for (int j = 0; j < 3; ++j) stick += (best.w[j] - stickW_[n][std::size_t(j)]) * x_[best.corner[j]];
+            stick -= stick.dot(bestNormal) * bestNormal;
+            Eigen::Vector3d ft = -k * stick;
+            if (vtl > 1e-9) ft -= vt / vtl * std::min(mu * fn, share * slideStop_[n] * me * vtl / dt);
+            const double most = mu * fn, ftl = ft.norm();
+            if (ftl > most) {
+                ft *= most / ftl;
+                // Sliding: the point comes along to where the spring alone would hold it at mu fn.
+                const double held = k * stick.norm();
+                if (held > most) {
+                    const double s = most / held;
+                    for (std::size_t j = 0; j < 3; ++j) stickW_[n][j] = best.w[j] - s * (best.w[j] - stickW_[n][j]);
+                }
+            }
+            const Eigen::Vector3d f = fn * bestNormal + ft;
             best.force = f;
-            best.moment = rollingResistance(w_[n], fn, radius_[n], J_[n], dt, spinStop_[n]);
             best.normal = bestNormal;
             best.fn = fn;
             best.fnStatic = fnStatic;
@@ -1741,7 +1830,6 @@ void DynamicFrame::findPanelContacts(double dt) {
     // The panels' corners carry the reactions (serial: corners are shared).
     for (std::size_t n = 0; n < nN; ++n) {
         fcontact_[n].setZero();
-        mcontact_[n].setZero();
     }
     springCount_.resize(nN);
     groundTouch_.resize(nN);
@@ -1750,7 +1838,6 @@ void DynamicFrame::findPanelContacts(double dt) {
         if (!hasContact_[n]) continue;
         const PanelContact& pc = contact_[n];
         fcontact_[n] += pc.force;
-        mcontact_[n] = pc.moment;
         ++springCount_[n];
         for (int k = 0; k < 3; ++k) {
             fcontact_[pc.corner[k]] -= pc.w[k] * pc.force;
@@ -1784,6 +1871,10 @@ DynamicFrame::AwakeSummary DynamicFrame::awakeSummary() const {
     for (std::uint32_t n = 0; n < x_.size(); ++n) {
         if (asleep_[n] || m_[n] <= 0 || fixed_[n] == kFixAll) continue;
         const double v = std::max(v_[n].norm(), w_[n].norm() * std::max(radius_[n], 0.1));
+        if (v > s.fastestSpeed) {
+            s.fastestSpeed = v, s.fastestNode = n;
+            s.fastestOn = std::uint8_t((groundTouch_[n] ? 1 : 0) | (rubbleTouch_[n] ? 2 : 0) | (hasContact_[n] ? 4 : 0));
+        }
         if (v > 0.1) ++s.fast;
         else if (v > 0.01) ++s.medium;
         else if (v > settings_.restSpeed) ++s.slow;
@@ -1860,7 +1951,7 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
         }
         const double me = m_[n] + addedMass_[n] + scaleMass_[n];
         Eigen::Vector3d f = fext_[n] + fuser_[n] + fcontact_[n] + fstrike_[n] + (addedMass_[n] + scaleWeight(n)) * model_.gravity;
-        Eigen::Vector3d mom = mcontact_[n] + mstrike_[n];
+        Eigen::Vector3d mom = mstrike_[n];
         Eigen::Vector3d fMemberDamp = Eigen::Vector3d::Zero(), mMemberDamp = Eigen::Vector3d::Zero();
         for (std::uint32_t k = nodeAdjStart_[n]; k < nodeAdjStart_[n + 1]; ++k) {
             const std::uint32_t a = nodeAdj_[k], i = a >> 1;
@@ -1949,6 +2040,22 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
                 approachRubble_[n] = 0;
             }
         }
+        // On a slab, a flat face resting on it as on the ground: a stop of the turn the step would make, up to the
+        // normal force times the half-width (the slab doesn't feel it). (Worked out with the contact, before the
+        // node's other moments are known, it could only take a share of the turn the node already had, as a damper:
+        // 110 s after the notch cut, a column's top joint lying on a fallen slab turned back and forth at up to
+        // 0.13 rad/s, swinging the free end of the 4 m column piece 19 cm up and down, and the frame never rested.)
+        Eigen::Vector3d mSlab = Eigen::Vector3d::Zero();
+        if (hasContact_[n] && contact_[n].fn > 0) {
+            mSlab = stopUpTo<3>(w_[n] + dt / J_[n] * mom, J_[n], dt, contact_[n].fn * std::max(radius_[n], 0.05));
+            mom += mSlab;
+        }
+        // An end let go at ground level, clear of everything now (off any slab and rubble, and further off the ground
+        // than its full radius): its whole contact sphere back, 5 mm a step. (A step's growth stays inside what a slab
+        // takes as come from above, 1 cm: grown at once just over a slab, it would be found through it.)
+        if (radius_[n] < radiusFull_[n] && !hasContact_[n] && !rubbleTouch_[n] && !groundTouch_[n] &&
+            x_[n].z() - settings_.groundZ > radiusFull_[n])
+            radius_[n] = std::min(radiusFull_[n], radius_[n] + 0.005);
         const double r = std::max(radius_[n], 0.1);
         // In balance: what the forces on it would accelerate it at standing still, with what static friction and a
         // flat face lying on its support would hold. Nothing that comes from moving counts: not its own damping,
@@ -1957,12 +2064,16 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
         // balances without this, and never sleeps. Counted, those forces balanced a node creeping at the rest
         // speed, gone the step it fell asleep: in the 30-storey drop two thirds of the nodes woken by forces were
         // woken within 5 ms of falling asleep.)
+        // The ground, and rubble frozen on it, are rigid: they push back with whatever presses the node into them,
+        // and their friction holds with that. (Held to its spring's push at the depth it fell asleep at, a beam end
+        // lying on the ground under 17 t woke 118 times in two minutes, each time its load had changed by the wake
+        // threshold, half a percent of it, as the frame round it settled by micrometres; and the frame of the tower
+        // cut along one side never came to rest.) A slab keeps its spring: what it pushes with goes to its corners.
         const double wa = settings_.wakeAcceleration;
-        Eigen::Vector3d fRes = f - fDamp - fMemberDamp - fGround + groundStatic * Eigen::Vector3d::UnitZ() - fRubble +
-                               rubbleStatic * rubbleNormal,
+        Eigen::Vector3d fRes = f - fDamp - fMemberDamp - fGround - fRubble,
                         mRes = mom - mDamp - mMemberDamp - mGround - mRubble;
         const bool slab = hasContact_[n] && contact_[n].fn > 0;
-        if (slab) fRes += contact_[n].fnStatic * contact_[n].normal - contact_[n].force, mRes -= contact_[n].moment;
+        if (slab) fRes += contact_[n].fnStatic * contact_[n].normal - contact_[n].force, mRes -= mSlab;
         double hold = 0;
         auto holdOn = [&](const Eigen::Vector3d& normal, double fn) {
             const Eigen::Vector3d t = fRes - fRes.dot(normal) * normal;
@@ -1970,8 +2081,13 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
             fRes -= tl > cap ? t * (cap / tl) : t;
             hold += fn * std::max(radius_[n], 0.05);
         };
-        if (groundStatic > 0) holdOn(Eigen::Vector3d::UnitZ(), groundStatic);
-        if (rubbleStatic > 0) holdOn(rubbleNormal, rubbleStatic);
+        auto restOn = [&](const Eigen::Vector3d& normal) {
+            const double fn = std::max(0.0, -fRes.dot(normal));
+            fRes += fn * normal;
+            holdOn(normal, fn);
+        };
+        if (groundStatic > 0) restOn(Eigen::Vector3d::UnitZ());
+        if (rubbleStatic > 0) restOn(rubbleNormal);
         if (slab) holdOn(contact_[n].normal, contact_[n].fnStatic);
         const double ml = mRes.norm();
         mRes *= ml > hold ? (ml - hold) / ml : 0.0;
@@ -1991,6 +2107,11 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
             const double acc = std::max(f.norm() / me, mom.norm() * r / J_[n]);
             ++bins[acc < 0.1 ? 0 : acc < 0.3 ? 1 : acc < 1 ? 2 : acc < 3 ? 3 : acc < 10 ? 4 : 5];
             tallyWake(n, 2, float(acc));
+            if (n < wakeTally_.size()) {
+                wakeTally_[n].residual = fRes.cast<float>();
+                wakeTally_[n].turning = float(mRes.norm() * r / J_[n]);
+                wakeTally_[n].held = std::uint8_t((groundStatic > 0 ? 1 : 0) | (rubbleStatic > 0 ? 2 : 0) | (slab ? 4 : 0));
+            }
             quiet_[n] = 0;
         }
         v_[n] += dt / me * f;
@@ -2708,10 +2829,20 @@ Eigen::Vector3d DynamicFrame::strike(Striker& s, double dt) {
             } else if (std::max(us, um) > 1.0) {
                 // It breaks out, and the ball carries the broken piece on: they share their momentum.
                 const double mm = std::max(0.0, sec.massPerLength * e.L0 * st.remaining);
-                const Eigen::Vector3d vc = (s.mass * s.v + mm * vm) / (s.mass + mm);
                 // The force grew past the member's strength within this step: it broke at its strength (and this
-                // step's force never acts).
-                s.peakForce = std::max(s.peakForce, fn / std::max(us, um));
+                // step's force never acts), at the share phi of the way from the last step's force to this one's.
+                // The ball takes each step's force from where it is at the step's start: over the blow that gave it
+                // half the last step's force too little, and the last step's force whole where it went on for only
+                // phi of the step. (Not made up, the ball came out of a column at 1.55-1.66 m/s by where in a step
+                // the break fell, 1.60 by its momentum.)
+                const double strength = fn / std::max(us, um);
+                Eigen::Vector3d vb = s.v;
+                if (k.force < strength && strength < fn) {
+                    const double phi = (strength - k.force) / (fn - k.force);
+                    vb -= 0.5 * dt * (k.force - (k.force + strength) * phi) / s.mass * h.n;
+                }
+                const Eigen::Vector3d vc = (s.mass * vb + mm * vm) / (s.mass + mm);
+                s.peakForce = std::max(s.peakForce, strength);
                 for (std::size_t ki = 0; ki < strikes_.size(); ++ki)
                     if (strikes_[ki].member == i) {
                         strikes_.erase(strikes_.begin() + static_cast<std::ptrdiff_t>(ki));
@@ -2726,6 +2857,7 @@ Eigen::Vector3d DynamicFrame::strike(Striker& s, double dt) {
             }
         }
         s.peakForce = std::max(s.peakForce, fn);
+        k.force = fn;
         // The frame takes it at the member's ends: the equivalent nodal forces and moments of a point load.
         fstrike_[n0] += w0 * Pt + (pb / L) * Pa;
         fstrike_[n1] += w1 * Pt + (pa / L) * Pa;
@@ -2762,13 +2894,22 @@ void DynamicFrame::endBlow(const StrikeContact& c, double radius) {
 int DynamicFrame::advance(double seconds) {
     idle(seconds);
     if (atRest()) return 0;
+    // Equal steps, none longer than the stable one; if that shrinks (the frame changed), what is left is split again.
+    // (Whole stable steps and a short one for the rest, the contacts, sized to most of what the stable step leaves,
+    // were stable at each step size but not at the two in turn: a column piece standing on a slab, advanced 0.5 ms
+    // at a time in steps of 0.36 and 0.14 ms, bounced on it at up to 170 times its weight and fell over, and the game
+    // ended every frame on such a step.)
     int steps = 0;
     double left = seconds;
     while (left > 1e-12) {
-        const double dt = std::min(stableDt_, left);
-        step(dt);
-        left -= dt;
-        ++steps;
+        const int n = std::max(1, static_cast<int>(std::ceil(left / stableDt_ - 1e-9)));
+        const double dt = left / n;
+        for (int k = 0; k < n; ++k) {
+            step(dt);
+            ++steps;
+            left = k + 1 < n ? left - dt : 0.0;
+            if (stableDt_ < dt) break;
+        }
     }
     return steps;
 }

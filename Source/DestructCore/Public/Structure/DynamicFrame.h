@@ -127,7 +127,10 @@ struct DynamicSettings {
     double addedMassTime = 2.0;
     double addedMassAverage = 0.5;
     double nodeRestTime = 0.5;
-    double wakeAcceleration = 0.05;  // m/s^2: half a percent of its weight left unbalanced, at most
+    // m/s^2: half a percent of its weight left unbalanced, at most. (One threshold to fall asleep and to wake:
+    // waking at 0.2 instead, a node held through a neighbour's vibration and let go at the larger jolt pumped it,
+    // and a hanging column piece's end shook at 4.5 Hz, 0.35 mm, for minutes.)
+    double wakeAcceleration = 0.05;
     // At rest: every node slower than restSpeed for restTime. A frame at rest isn't stepped until something
     // changes (a force, damage, a release).
     double restSpeed = 5e-3;
@@ -359,6 +362,11 @@ public:
         std::uint32_t count = 0;
         std::uint8_t cause = 0;
         float acceleration = 0;
+        // Woken by the forces on it (cause 2): what the balance test found left over (N), the turn it found left
+        // over as an acceleration at its radius (m/s^2), and what held it (1 the ground, 2 rubble, 4 a slab).
+        Eigen::Vector3f residual = Eigen::Vector3f::Zero();
+        float turning = 0;
+        std::uint8_t held = 0;
     };
     const std::vector<NodeWakeTally>& wakeTally() const { return wakeTally_; }
     // Awake nodes now, by speed: over 0.1 m/s, 0.01-0.1, the rest speed-0.01, and slower: those in balance (waiting
@@ -372,6 +380,11 @@ public:
         // Of those in balance, what keeps them awake: not quiet for long enough yet, the debris coming to them
         // (now, and on average) more than 2 % off what they carry.
         std::uint32_t balancedNotQuiet = 0, balancedTarget = 0, balancedAverage = 0;
+        // The fastest of the awake nodes (its speed or its turn at its radius, m/s), and what it lies on then:
+        // 1 the ground, 2 rubble, 4 a slab.
+        std::uint32_t fastestNode = 0;
+        double fastestSpeed = 0;
+        std::uint8_t fastestOn = 0;
     };
     AwakeSummary awakeSummary() const;
     // Diagnostics: the nodes resting on a slab panel with this node as one of its corners.
@@ -501,7 +514,6 @@ private:
         std::uint32_t corner[3];
         double w[3];
         Eigen::Vector3d force;  // on the node; the corners get -force * w
-        Eigen::Vector3d moment; // rolling resistance on the node
         Eigen::Vector3d normal = Eigen::Vector3d::UnitZ();
         double fn = 0;          // its normal force
         double fnStatic = 0;    // what the spring alone pushes with (no damping): what holds the node at rest
@@ -532,6 +544,7 @@ private:
         // A panel struck on its face bends under the ball: its deflection there (m, away from the ball), the speed
         // of that, and the part of it that is plastic.
         double w = 0, wv = 0, wp = 0;
+        double force = 0;  // a member's: its push on the ball at the last step (N, along the contact normal)
     };
     // The striker's contact forces this step: onto the struck members' end nodes (fstrike_, mstrike_), returned
     // for the ball.
@@ -566,11 +579,16 @@ private:
     // Members at each node, as (member << 1 | end), nodeAdj_[nodeAdjStart_[n] .. nodeAdjStart_[n + 1]).
     std::vector<std::uint32_t> nodeAdjStart_, nodeAdj_;
     // Nodes.
-    std::vector<Eigen::Vector3d> x0_, x_, v_, w_, fext_, fuser_, fcontact_, mcontact_;
+    std::vector<Eigen::Vector3d> x0_, x_, v_, w_, fext_, fuser_, fcontact_;
     std::vector<Eigen::Vector3d> fwake_;  // per node: the user force the frame last moved under
-    // Per node: mass resting on it, what the debris world last said, that averaged (addedMassAverage), and what it
-    // carried as the frame came to rest.
+    // Per node: mass resting on it, what it heads for (what the debris world last said, kept within a balance: see
+    // balanceShare), that averaged (addedMassAverage), and what it carried as the frame came to rest.
     std::vector<double> addedMass_, addedTarget_, addedAverage_, massWake_;
+    // Per node, a share held in balance (balanceShare): what it carried when a piece it bears on in turn last let go
+    // of it (shareHi_) and bore on it again (shareLo_), 0 and infinity for none; which side of what it carried the
+    // debris world's share was (+1 more, -1 less, 0 not yet) and since when; and that share (rawTarget_).
+    std::vector<double> shareLo_, shareHi_, shareSideAt_, rawTarget_;
+    std::vector<std::int8_t> shareSide_;
     // At rest, the nodes whose debris is still heading somewhere (idle() averages them), marked per node.
     std::vector<std::uint32_t> restPending_;
     std::vector<std::uint8_t> restPendingMark_;
@@ -584,8 +602,9 @@ private:
     std::vector<double> bedStress_;
     bool bands_ = false;
     // Per node, what contact may add without leaving the explicit step's stability region: contact
-    // frequency (rad/s) and the largest share of the sliding / spinning speed friction may take per step.
-    std::vector<double> contactW_, slideStop_, spinStop_;
+    // frequency (rad/s) and the largest share of the sliding speed friction may take per step (static friction's
+    // damper on a slab).
+    std::vector<double> contactW_, slideStop_;
     std::vector<std::uint8_t> fixed_;
     std::vector<std::uint8_t> supported_;  // node still connected to a support
     std::vector<std::uint32_t> piece_;     // per node: its connected piece (a node index naming it)
@@ -601,6 +620,15 @@ private:
     // step jolted the corners of both with its whole weight.
     std::vector<std::uint32_t> contactTriangle_;
     static constexpr double kContactSwitch = 1e-3;
+    // Per node: the point of its slab it is stuck to, as weights of that triangle's corners (so it moves with the
+    // slab), and the triangle (kNone: not stuck). Static friction pulls the node back to it (see the slab contact).
+    std::vector<std::uint32_t> stickTriangle_;
+    std::vector<std::array<double, 3>> stickW_;
+    // Per node: the contact radius of what it holds. An end let go at ground level is given less (radius_: its
+    // height then, so as not to be pushed out of the ground), and grows back to this once in the air and clear of
+    // everything. (Kept small for good, a ground column's base let go at the ground and thrown onto a fallen slab lay on
+    // it at its centre, half its section in the slab.)
+    std::vector<double> radiusFull_;
     // Panels: the members along each edge (between consecutive corners: one beam, or a run of them in line, as a
     // wall's bands through its strips' nodes), whether active, and contacts this step.
     std::vector<std::array<std::vector<std::uint32_t>, 4>> panelEdges_;  // empty: nothing there
@@ -697,6 +725,8 @@ private:
     // rubble, more of it only presses it down harder on what holds it, and less of it doesn't matter while it keeps
     // it: neither does. (The walk-up's rubble creeps for minutes after its collapse, shifting the weight on the
     // beam ends lying under it by 2-5 % thousands of times a minute; each change woke the end and its neighbours.)
+    void balanceShare(std::uint32_t n, double kg, double limit);
+    void unbalance(std::uint32_t n) { shareLo_[n] = 0, shareHi_[n] = std::numeric_limits<double>::infinity(); }
     double debrisChange(std::uint32_t n, double from, double to) const {
         const bool lying = n < groundTouch_.size() && n < rubbleTouch_.size() && (groundTouch_[n] || rubbleTouch_[n]);
         if (lying && (to >= from || keepsDebris(n, to))) return 0.0;

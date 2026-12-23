@@ -222,6 +222,8 @@ int main(int argc, char** argv) {
     if (const char* pf = std::getenv("DC_PARALLEL_FROM")) ds.parallelFrom = std::size_t(std::atol(pf));  // threads
     // DC_ROTCAP=R: steel connections' plastic rotation at fracture (rad; DynamicSettings::rotationCapacity).
     if (const char* rc = std::getenv("DC_ROTCAP")) ds.rotationCapacity = std::atof(rc);
+    // Diagnostics: the node sleep threshold (m/s^2).
+    if (const char* wa = std::getenv("DC_WAKE_ACC")) ds.wakeAcceleration = std::atof(wa);
     DynamicFrame f(model, ds);
     if (st.ok) f.startFromStatic(st);
     std::printf("  %zu nodes, %zu members; stable step %.3f ms\n", f.nodeCount(), f.memberCount(), 1e3 * f.stableStep());

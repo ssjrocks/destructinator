@@ -6,8 +6,8 @@
 # tools/scripts/push_debris.txt, that the player's capsule pushes a debris pile; then tools/scripts/concrete.txt,
 # that the steel tower's floors hang on round a cut interior column, and that the concrete tower loses only the bays
 # round a cut edge column, and both come to rest; then tools/scripts/side_cut.txt and notch.txt, that the steel tower cut
-# along one side comes down whole, in its footprint, and felled with a notch comes down whole toward the cut; then
-# tools/scripts/walkup.txt,
+# along one side comes down whole, in its footprint, and felled with a notch comes down whole toward the cut, and
+# each pile comes to rest; then tools/scripts/walkup.txt,
 # that the brick walk-up arches over a cut pier, and after a long cut in a party wall loses the floors on that
 # side, keeps the rest of its walls, throws nothing far and comes to rest; then tools/scripts/block.txt, that the
 # concrete block of flats stands with its front cut back and with C4 through one of its walls, and that a felling
@@ -103,6 +103,7 @@ side
 check2 "cut on one side, the whole tower comes down" "$(echo "${top:-99}" | awk '{print ($1 <= 10)}')" "highest ${top:-?} m"
 check2 "in its own footprint"                   "$(echo "${sp:-9 9}" | awk '{print ($1 >= -1.5 && $1 <= 1.5 && $2 >= -1.5 && $2 <= 1.5)}')" "mass off centre (x y): ${sp:-?}"
 check2 "no debris rests on the other buildings" "$(echo "$others" | awk '$1 > 0.5 {f=1} END {print 1 - f}')" "t of debris on buildings 1-4: $(echo $others)"
+expect "and the pile comes to rest"             'DcScript: all buildings at rest'
 errors
 
 run notch "$@" || { echo "test_game: the notch run failed" >&2; exit 1; }
@@ -111,6 +112,7 @@ side
 check2 "a felling notch brings the whole tower down" "$(echo "${top:-99}" | awk '{print ($1 <= 10)}')" "highest ${top:-?} m"
 check2 "it falls toward the cut"                "$(echo "${sp:--9 9}" | awk '{print ($1 >= 1.2 && $2 >= -1.0 && $2 <= 1.0)}')" "mass off centre (x y): ${sp:-?}"
 check2 "no debris rests on the other buildings" "$(echo "$others" | awk '$1 > 0.5 {f=1} END {print 1 - f}')" "t of debris on buildings 1-4: $(echo $others)"
+expect "and the pile comes to rest"             'DcScript: all buildings at rest'
 errors
 
 run walkup "$@" || { echo "test_game: the walk-up run failed" >&2; exit 1; }

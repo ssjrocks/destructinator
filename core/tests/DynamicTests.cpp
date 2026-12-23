@@ -502,16 +502,19 @@ TEST(a_beam_end_lying_under_a_pile_keeps_its_debris_till_the_pile_goes) {
     const double z0 = f.position(lb.b).z();
     f.setNodeForce(lb.b, Eigen::Vector3d(0, 0, 8600));
     f.advance(1.0);
+    // (Asleep under it before it had taken up the last kilograms, it keeps what it had: more only presses it down.)
+    const double had = f.nodeAddedMass(lb.b);
+    CHECK_NEAR(had, 2000, 10.0);
     f.setNodeAddedMass(lb.b, 64);
     double hi = -1e9;
     for (double t = 0; t < 10; t += 0.1) {
         f.advance(0.1);
         hi = std::max(hi, f.position(lb.b).z());
     }
-    std::printf("    with 64 kg of the pile left on it: rose %.2f mm in 10 s, keeps %.0f kg; at rest: %s\n", 1e3 * (hi - z0),
-                f.nodeAddedMass(lb.b), f.atRest() ? "yes" : "no");
+    std::printf("    with 64 kg of the pile left on it: rose %.2f mm in 10 s, keeps %.0f kg of %.0f; at rest: %s\n",
+                1e3 * (hi - z0), f.nodeAddedMass(lb.b), had, f.atRest() ? "yes" : "no");
     CHECK(hi - z0 < 0.002);
-    CHECK_NEAR(f.nodeAddedMass(lb.b), 2000, 1.0);
+    CHECK_NEAR(f.nodeAddedMass(lb.b), had, 1.0);
     CHECK(f.atRest());
     // More of the pile shifting on to it only presses it into the ground: asleep, it doesn't wake for that either.
     for (int k = 0; k < 20; ++k) {
@@ -703,6 +706,128 @@ TEST(a_floor_panel_catches_what_falls_on_it_and_carries_its_weight) {
     CHECK_REL(extra, pieceMass * g, 0.02);
     std::printf("    offcut %.0f kg rests at z = %.3f m; columns carry %.2f kN more (its weight %.2f kN)\n",
                 pieceMass, f1.position(loaded.piece[1]).z(), extra / 1e3, pieceMass * g / 1e3);
+}
+
+TEST(a_piece_on_a_sloping_slab_holds_below_the_friction_angle_and_slides_above_it) {
+    // Static friction (0.5) holds it where it lies while the slope pulls it with less than mu N; past that it slides
+    // at g (sin a - mu cos a). (Held back only by a damper, it crept down any slope, never came to rest, and kept
+    // the tower cut along one side stepping for minutes.) Nodes don't sleep here, so nothing holds it but friction.
+    struct Run {
+        double creep = 0, accel = 0;
+    };
+    auto run = [](double degrees) {
+        Model m;
+        const Material st = makeSteel();
+        const auto mat = m.addMaterial(st);
+        const auto beam = m.addSection(makeSteelI(st, 0.40, 0.18, 0.0086, 0.0135));
+        const double a = degrees * kPi / 180.0, t = std::tan(a);
+        const double xy[4][2] = {{0, 0}, {8, 0}, {8, 6}, {0, 6}};
+        std::uint32_t corner[4];
+        for (int k = 0; k < 4; ++k) corner[k] = m.addNode({xy[k][0], xy[k][1], 3.0 + xy[k][0] * t}, kFixAll);
+        for (int k = 0; k < 4; ++k) m.addMember(corner[k], corner[(k + 1) % 4], beam, mat, MemberRole::Beam);
+        m.panels.push_back({corner[0], corner[1], corner[2], corner[3]});
+        // A 2 m steel box offcut, across the slope, set down 0.3 m above it.
+        const auto box = m.addSection(makeSteelBox(st, 0.20, 0.010));
+        std::uint32_t piece[3];
+        for (int k = 0; k < 3; ++k) piece[k] = m.addNode({5.5, 2.0 + k, 3.0 + 5.5 * t + 0.3 / std::cos(a) + 0.2});
+        m.addMember(piece[0], piece[1], box, mat, MemberRole::Beam);
+        m.addMember(piece[1], piece[2], box, mat, MemberRole::Beam);
+        DynamicSettings ds;
+        ds.nodeSleep = false;
+        ds.restTime = 1e9;
+        ds.massDamping = 0;  // (air would slow the slide)
+        DynamicFrame f(m, ds);
+        f.advance(1.2);  // down on it
+        const Eigen::Vector3d down(-std::cos(a), 0, -std::sin(a));
+        const Eigen::Vector3d p0 = f.position(piece[1]);
+        const double v0 = f.velocity(piece[1]).dot(down);
+        f.advance(1.0);
+        Run r;
+        r.creep = (f.position(piece[1]) - p0).dot(down);
+        r.accel = f.velocity(piece[1]).dot(down) - v0;
+        return r;
+    };
+    const double g = 9.81, mu = 0.5;
+    for (const double deg : {10.0, 20.0, 25.0}) {
+        const Run r = run(deg);
+        std::printf("    %.0f degrees: moved %.3f mm down the slope in 1 s\n", deg, 1e3 * r.creep);
+        CHECK(std::abs(r.creep) < 1e-4);
+    }
+    for (const double deg : {32.0, 40.0}) {
+        const Run r = run(deg);
+        const double a = deg * kPi / 180.0, want = g * (std::sin(a) - mu * std::cos(a));
+        std::printf("    %.0f degrees: slides at %.2f m/s2 (g (sin a - mu cos a) = %.2f)\n", deg, r.accel, want);
+        CHECK_REL(r.accel, want, 0.1);
+    }
+}
+
+TEST(a_column_piece_on_a_slab_stands_while_its_weight_is_over_its_base_and_tips_past_it) {
+    // A flat face resting on a slab holds the turn up to the normal force times its half-width, as on the ground:
+    // a 2 m piece of 0.3 m box standing on its end stays as it is while it leans less than asin(2 r / L) = 8.6
+    // degrees (its weight's moment about the base inside N r), and tips over past that. (A damper in its place
+    // let a joint on a fallen slab turn under any moment, and the pile it was in never came to rest.) Advanced
+    // 0.5 ms at a time it stands as well: before the steps of an advance were made equal, that was steps of
+    // 0.36 and 0.14 ms in turn, and it bounced on the slab at up to 170 times its weight and fell over.
+    struct Run {
+        double creep = 0, topZ = 0, force = 0, weight = 0;
+    };
+    auto run = [](double degrees, double piece) {
+        Model m;
+        const Material st = makeSteel();
+        const auto mat = m.addMaterial(st);
+        const auto beam = m.addSection(makeSteelI(st, 0.40, 0.18, 0.0086, 0.0135));
+        const double xy[4][2] = {{0, 0}, {8, 0}, {8, 6}, {0, 6}};
+        std::uint32_t corner[4];
+        for (int k = 0; k < 4; ++k) corner[k] = m.addNode({xy[k][0], xy[k][1], 3.0}, kFixAll);
+        for (int k = 0; k < 4; ++k) m.addMember(corner[k], corner[(k + 1) % 4], beam, mat, MemberRole::Beam);
+        m.panels.push_back({corner[0], corner[1], corner[2], corner[3]});
+        // Its base just on the slab's top (half the slab's thickness over its plane, and the node's radius).
+        const Section boxS = makeSteelBox(st, 0.30, 0.012);
+        const auto box = m.addSection(boxS);
+        const double a = degrees * kPi / 180.0, L = 2.0, z = 3.0 + 0.5 * m.panelThickness + 0.15 + 0.001;
+        const auto base = m.addNode({4.0, 3.0, z});
+        const auto top = m.addNode({4.0 + L * std::sin(a), 3.0, z + L * std::cos(a)});
+        m.addMember(base, top, box, mat, MemberRole::Column);
+        DynamicSettings ds;
+        ds.nodeSleep = false;
+        ds.restTime = 1e9;
+        ds.massDamping = 0;
+        DynamicFrame f(m, ds);
+        auto go = [&](double seconds) {
+            if (piece <= 0) return void(f.advance(seconds));
+            for (double t = 0; t < seconds - 1e-9; t += piece) f.advance(piece);
+        };
+        go(1.3);  // on the slab, and settled
+        const Eigen::Vector3d p0 = f.position(top);
+        Run r;
+        r.weight = boxS.A * L * st.density * 9.81;
+        for (int k = 0; k < 10; ++k) {
+            go(0.1);
+            r.force = std::max(r.force, std::abs(f.panelContactForce(base).z() - r.weight));
+        }
+        r.creep = (f.position(top) - p0).head<2>().norm();
+        go(2.0);
+        r.topZ = f.position(top).z() - f.position(base).z();
+        return r;
+    };
+    for (const double deg : {3.0, 6.0, 8.0}) {
+        const Run r = run(deg, 0);
+        std::printf("    leaning %.1f degrees: its top moved %.4f mm in 1 s, %.2f m over its base after 3 s more\n", deg,
+                    1e3 * r.creep, r.topZ);
+        CHECK(r.creep < 1e-4);
+        CHECK(r.topZ > 1.9);
+    }
+    for (const double deg : {9.5, 12.0, 20.0}) {
+        const Run r = run(deg, 0);
+        std::printf("    leaning %.1f degrees: its top %.2f m over its base after 3 s more\n", deg, r.topZ);
+        CHECK(r.topZ < 0.5);
+    }
+    const Run r = run(6.0, 0.0005);
+    std::printf("    leaning 6 degrees, advanced 0.5 ms at a time: its top moved %.4f mm in 1 s, the slab under it "
+                "%.1f N off its weight (%.0f N) at most\n", 1e3 * r.creep, r.force, r.weight);
+    CHECK(r.creep < 1e-4);
+    CHECK(r.force < 0.01 * r.weight);
+    CHECK(r.topZ > 1.9);
 }
 
 TEST(a_panel_goes_when_its_supporting_edges_go) {
@@ -1730,4 +1855,43 @@ TEST(a_heated_member_pushes_on_what_holds_its_ends_and_softens) {
     f.setMemberFire(0, 0.98, 1, 0.5, eps + 2e-5);
     CHECK_NEAR(f.member(0).fireStrength, 0.98, 1e-12);
     CHECK_NEAR(f.member(0).thermalStrain, eps + 2e-5, 1e-12);
+}
+
+TEST(a_beam_end_a_piece_bears_on_in_turn_settles_in_balance) {
+    // A 9 m steel cantilever's free end just under the edge of a piece lying on something else: the piece bears on
+    // the end (977 kg of it) while the end is up within 2 mm of its underside, and lets go once the end has sagged
+    // further. Its underside is where the end hangs under 330 kg, and the end comes to rest there carrying that.
+    // (Given 977 kg or none, the end swung for good, heavier on its way down than up: as in the notch's pile.)
+    auto beam = [](Model& m) {
+        const Material st = makeSteel();
+        const auto mat = m.addMaterial(st);
+        const auto sec = m.addSection(makeSteelI(st, 0.30, 0.135, 0.0075, 0.012));
+        std::vector<std::uint32_t> ids;
+        for (int k = 0; k <= 6; ++k) ids.push_back(m.addNode({1.5 * k, 0, 3}, k == 0 ? kFixAll : 0));
+        for (int k = 0; k < 6; ++k) m.addMember(ids[k], ids[k + 1], sec, mat, MemberRole::Beam);
+        return ids.back();
+    };
+    DynamicSettings ds;
+    ds.fracture = false;
+    Model ma, mb;
+    const std::uint32_t tip = beam(ma);
+    beam(mb);
+    DynamicFrame a(ma, ds), b(mb, ds);
+    a.setNodeAddedMass(tip, 330);
+    a.advance(30.0);
+    const double under = a.displacement(tip).z();
+    std::size_t turns = 0;
+    double share = 0;
+    for (int k = 0; k < 120 * 60 && !(k > 60 && b.atRest()); ++k) {
+        const double kg = b.displacement(tip).z() > under - 0.002 ? 977 : 0;
+        turns += kg != share;
+        share = kg;
+        b.setNodeAddedMass(tip, kg);
+        b.advance(1.0 / 60);
+    }
+    std::printf("  hangs %.1f mm down under 330 kg; with the piece: %.1f mm, %.0f kg, %zu turns, at rest %d\n",
+                -1000 * under, -1000 * b.displacement(tip).z(), b.nodeAddedMass(tip), turns, int(b.atRest()));
+    CHECK(b.atRest());
+    CHECK_NEAR(b.displacement(tip).z(), under, 0.005);
+    CHECK_NEAR(b.nodeAddedMass(tip), 330.0, 50.0);
 }

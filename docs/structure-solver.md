@@ -58,7 +58,11 @@ screen. The dynamic solver below is the one that decides what happens in the gam
 ## Dynamic solver (`DynamicFrame`)
 
 Corotational 3D beam elements stepped explicitly (symplectic Euler) at the stable step from a Gershgorin
-bound, mass lumped at the nodes (members plus the floor load they carry), fixed-end moments for distributed
+bound, each `advance` in equal steps no longer than that (split again if the stable step shrinks as members go).
+Whole stable steps and a short one for the rest, as before 2026-12-23, were stable at each length but not at the
+two in turn, for contacts sized to most of what the stable step leaves: a column piece standing on a slab,
+advanced 0.5 ms at a time (steps of 0.36 and 0.14 ms), bounced on it at up to 170 times its weight and fell over,
+and the game ended every frame on such a step. Mass lumped at the nodes (members plus the floor load they carry), fixed-end moments for distributed
 loads, rotary-inertia scaling, mass and stiffness-proportional damping (no mass damping on pieces cut loose
 while they fall freely; once one lies on the ground or a slab it is damped like the frame, or a beam resting
 across a slab edge rings for ever). Plastic hinges at member ends (perfectly plastic, moment capacity reduced by axial
@@ -121,14 +125,28 @@ the step, and flipped up and down every step for minutes. So each contact gets i
 (of the node and of each corner), the count held at its highest for a second so that a contact coming and going
 doesn't change the others' stiffness each step; what a support holds up is not shared. A node keeps to the slab
 triangle it touched while no other is 1 mm deeper (two slabs lying level, it switched between them every step
-with its whole weight). On the ground, friction and a resting face are a stop, not a damper: they stop the slide
-or turn the step would make, from everything on the node, up to what the contact holds (0.5 of the normal force;
-the normal force times the half-width). A stop can't overshoot, so it needs none of the step's damping budget.
+with its whole weight). On the ground, friction and a resting face are a stop, not a damper, and so is a
+resting face on a slab: they stop the slide or turn the step would make, from everything on the node, up to what
+the contact holds (0.5 of the normal force; the normal force times the half-width). A stop can't overshoot, so it needs none of the step's damping budget.
 Taking a share of the speed the node already had instead, it never stopped the push of the step itself, and a
 node pushed sideways crept at dt a / share however far inside friction the push was: column bases at the edge of
 the 30-storey heap crept 20-75 mm a half minute, and a beam pushed at a third of its friction 16 mm in 10 s
-(now 0). Against a slab, friction is still the share of the sliding speed: a stop there pushes the slab's
-corners with the node's whole weight's worth of friction, and that is not tried yet.
+(now 0). On a slab the resting face was a damper till 2026-12-23, so a node on one turned under any moment, only
+slowed: 110 s after the notch cut a column's top joint lying on a fallen slab turned back and forth at up to
+0.13 rad/s, swinging the free end of the 4 m column piece on it 19 cm up and down. A core test stands a 2 m piece of
+0.3 m box on a slab: it stands at 3-8 degrees from upright (its top moving 0.0001-0.0002 mm in a second) and tips
+over at 9.5 degrees and more, its weight past the edge of its base at asin(2 r / L) = 8.6. Against a slab, static
+friction is a spring in the slab's plane, from the point of the slab the node
+stuck to (kept as weights of that triangle's corners, so it moves with the slab, and carried over when the node
+moves onto the slab's other half or the next slab) to the node, as stiff as the normal spring, damped by a stop of
+a share of the sliding speed, and the whole capped at 0.5 of the normal force; past that the node slides and the
+point follows it (2026-12-23). At right angles to the normal spring and no stiffer, it leaves the node's stiffest
+direction, and the stable step, as they were. (A stop as on the ground would push the slab's light corners with
+the node's whole weight's worth of friction.) With the damper alone, a node held well inside friction crept down
+a sloping slab at whatever speed the damper let it: a column lying on a fallen floor at 26 degrees slid at 2 cm/s
+for half a minute and more, and the tower cut along one side never came to rest. A core test sets a 2 m offcut on
+a slab: at 10-25 degrees it holds (0.000 mm in 1 s; with the damper alone 1.0-1.4 mm/s at 20-25), and at 32 and
+40 degrees it slides at g (sin a - mu cos a), 1.04 and 2.55 m/s^2.
 
 **Contacts don't bounce harder than things do.** A penalty spring hands back what it stored, and more when the
 overlap grows within one step: in the 30-storey drop a 192 kg beam end landed on a slab at 0.33 m/s and left at
@@ -138,12 +156,16 @@ the other loads on it that step; slabs and the ground alike. With it, nothing in
 0.1 m/s from 28 s after the cut. A push-out of 0.03 m/s was quieter on average but let one 2 m/s kick through at
 40 s; 0.004 m/s let kicks of up to 4 m/s through.
 
-**Sleeping nodes.** A pile never comes to rest as a whole: some beam end is always creeping over a warped slab.
-So nodes sleep on their own (`nodeSleep`): one that has been slower than 5 mm/s for 0.5 s and whose forces
+**Sleeping nodes.** A pile doesn't come to rest all at once: beam ends go on settling over warped slabs after
+the rest of it has stopped. So nodes sleep on their own (`nodeSleep`): one that has been slower than 5 mm/s for 0.5 s and whose forces
 balance is held where it lies, its slab contact (and the reaction on the slab) kept as it was, and a member with
 both ends asleep isn't worked out again. Balanced means the forces on it, not counting the damping of its own
 motion, would accelerate it at under 0.05 m/s^2 (half a percent of g), allowing what static friction (0.5 of the
-normal force) and a flat face lying on its support hold. Nothing that comes from moving counts: its own damping,
+normal force) and a flat face lying on its support hold. The ground, and rubble frozen on it, count as rigid: they
+push back with whatever presses the node into them, and friction holds with that. (Held to the ground spring's
+push at the depth it fell asleep at, a beam end lying on the ground under 17 t woke whenever its load changed by
+the threshold, half a percent of it, as the frame round it settled by micrometres: 118 times in two minutes, and
+the frame never rested.) A slab keeps its spring: what it pushes with goes to its corners. Nothing that comes from moving counts: its own damping,
 its members' stiffness damping, its contacts' damping and sliding friction; their springs alone hold it (counted,
 those forces balanced a node creeping at the rest speed, gone the step it fell asleep, and two thirds of the
 nodes woken by forces in the 30-storey drop were woken within 5 ms of falling asleep). Without the balance rule a
@@ -164,6 +186,14 @@ costs 4.0 ms a 1/60 s of simulation there instead of 8 ms.
 
 **Debris on the frame, in a pile.** Each piece passes its weight, and what lies on it, to what holds it up: the
 structure and pieces below it that it touches, each by how much that contact points up (highest pieces first).
+Only the points of a contact within 2 mm, or closing fast enough to meet within the step, hold a piece up, and its
+load sits at those points: Jolt reports contacts up to 2 cm apart (its speculative distance), and counted whole, a
+slab piece lying on others 15-17 mm above a beam end gave the end 1.5 t, and a beam 12 mm under a slab piece lying
+across two floors took a third of it. A piece that rested on something less than 0.25 s ago and is still within
+contact range of it, in a low bounce, still rests on it. A slow node that a piece bears on and lets go of in turn as
+it moves (a long beam's free end just under the edge of a piece lying on rubble) keeps its share between what it
+carried at the last two turns, and settles at the share it balances: given the piece's whole share or none, it swung
+for good (`balanceShare`).
 A piece with nothing below it (wedged between others) leaves its weight to its pile, shared over the pile's
 structure supports. Shared over a whole pile by contact count instead, a beam in a heap carried as much of the
 heap as the floor under it. Once it was shared among everything a pile rests on by contact, so a beam end moving
@@ -261,7 +291,8 @@ The designed 10-storey concrete tower (4x4 bays of 9 m), each ground column on o
 | (2, 1) interior | 120 | 25.5 s |
 | (2, 2) centre | 120 | 19 s |
 
-At most 27 m/s, nothing above the roof. For the centre cut: 80 beam ends let go in bending, 5 columns buckle,
+With the floors diaphragms, static friction on slabs and equal steps (2026-12-23), the (1, 1) cut leaves all 160
+slabs and comes to rest by 14 s. At most 27 m/s, nothing above the roof. For the centre cut: 80 beam ends let go in bending, 5 columns buckle,
 no shear failures. That the bays round the column fall is expected for a frame designed for gravity only: to
 hang the floors above by catenary action over the doubled span, the beams would have to sag about 1.4 m, 0.16
 rad, more than the 0.1 rad their bars take. Steel results didn't change with any of the concrete work
@@ -305,9 +336,9 @@ Results, `dc_collapse 8 i j [options]`, at the towers' own loads (D + 0.5 L):
 |---|---|---|
 | 10-storey steel | interior (2, 2) | stands: the floors over it sag 0.76 m and stop by 9 s; nothing else gives way |
 | | edge (2, 0), corner (0, 0) | stand the same way (at most 0.6 m/s anywhere) |
-| | the front line (5 columns, `rows=1`) | its frame drops and hangs from the floors behind it, swinging in under them (its roof 7 m in at 8 s, down 32 m at rest); the rest stands |
-| | two lines (10 of 25, `rows=2`) | the part over them hangs on the next line, pulled 4.6 m in, and leans the back 3 m toward the cut; that line's columns buckle under it, and the whole tower comes down in its own footprint. Without the slabs' struts the two lines dropped and the rest stood untouched |
-| | a felling notch (`wedge=3`: the front line cut on 3 storeys, the next on 2, the next on 1) | the whole tower comes down toward the cut, the back rows' roof landing 9-10 m out (`wedge=4`, 18 m). Without the struts the back two lines stood untouched |
+| | the front line (5 columns, `rows=1`) | its frame hangs from the floors behind, swinging up to 7.5 m in under them, then drops all the way (its roof 39.8 m down), at rest by 25.5 s; the rest stands. Before static friction on slabs it stayed hanging, its roof 32 m down |
+| | two lines (10 of 25, `rows=2`) | the part over them hangs on the next line, pulled 4 m in, and leans the back 2.7 m toward the cut; that line's columns buckle under it, and the whole tower comes down in its own footprint: the pile 7.9 m high, 96 of its 160 slabs whole, at rest by 31 s (before static friction on slabs, when what landed on a floor slid off it, 69 slabs; with it, 136 and 4.8 m before the steps of an advance were made equal: which floors break turns on the smallest change). Without the slabs' struts the two lines dropped and the rest stood untouched |
+| | a felling notch (`wedge=3`: the front line cut on 3 storeys, the next on 2, the next on 1) | the whole tower comes down toward the cut, the back rows' roof landing 9.7-9.9 m out (`wedge=4`, 19 m), at rest by 29-30 s. Without the struts the back two lines stood untouched |
 | the same, designed for 0.6 of its loads (`under=0.6`) | interior, corner | stand |
 | | edge | the columns beside it buckle and the bays round it fall |
 | 30-storey steel | interior (3, 3), (1, 1); edge (3, 0), (1, 0); corner (0, 0) | stands (at most 0.8 m/s anywhere) |
@@ -370,7 +401,10 @@ together are the whole wall.
   crushed, not stored, so a piece is not pushed back out of the slab as it leaves. A 1356 kg band piece was
   thrown at 21 m/s that way.
 - **A node's contact size follows its live members.** It shrinks to the largest section still on it: a node
-  that kept a failed wall strip's 0.76 m radius held a joist end deep in a floor and threw it at 30 m/s.
+  that kept a failed wall strip's 0.76 m radius held a joist end deep in a floor and threw it at 30 m/s. An end
+  let go at ground level gets its height then (so as not to be pushed out of the ground), and grows back to its
+  whole size, 5 mm a step (inside what a slab takes as come from above), once in the air and clear of everything: kept small, a ground column's base thrown onto a fallen slab lay on it
+  at its centre, half its section in the slab (2026-12-23).
 
 Cuts in the ground storey, 60 s each (`dc_collapse 60 WALL FIRST walkup width=N`: N members of the wall from
 the FIRST, loose pieces detached as in the game), worst speed after the first 0.5 s:
@@ -442,8 +476,12 @@ near it, and wakes on the first touch.
 - **The member is checked as a beam under the ball.** Fixed at both ends (simply supported if an end is pinned or
   has let go), loaded where it is struck: over its shear capacity at an end, or over the load that makes it a
   mechanism (hinges at the ends and under the ball, 2 Mp L / (a b); Mp with the member's axial force, so a brick
-  pier rocks on its thickness), it breaks out, and the ball and the broken piece share their momentum. The check
-  is quasi-static: the contact lasts 10-20 ms, a few times a storey-high member's first period.
+  pier rocks on its thickness), it breaks out, and the ball and the broken piece share their momentum. It breaks
+  where in the step its strength was passed, the way from the last step's force to this one's: the ball takes each
+  step's force from where it is at the step's start, which over the blow is half the last step's force too little,
+  and the last step's force whole, past the break. (Not made up, the ball came out of a column at 1.55-1.66 m/s by
+  where in a step the break fell, against 1.60 by momentum; now 1.59-1.60, advanced 1/30 to 1/144 s at a time.)
+  The check is quasi-static: the contact lasts 10-20 ms, a few times a storey-high member's first period.
 - **The frame takes the force at the member's ends**, as the equivalent nodal forces and moments of a point
   load. Members meeting at a joint show the ball one surface: hits on the same side within the ball's radius
   share one force.
@@ -476,7 +514,7 @@ Checked (`core/tests/DynamicTests.cpp`):
 |---|---|---|
 | 12 m pendulum let go at 10 degrees | period 6.962 s | 6.963 s, 99.3 % of the energy kept a swing |
 | 0.75 m concrete column (fc 40 MPa), ball at 2 m/s | peak v sqrt(m k) = 1.11 MN, crater 0.22 % of the section | 1.10 MN, 0.22 %, back at 0.53 m/s |
-| the same at 5.6 m/s (twice its breaking load) | breaks at 1.54 MN, ball on at 1.60 m/s | 1.54 MN, 1.61 m/s |
+| the same at 5.6 m/s (twice its breaking load) | breaks at 1.54 MN, ball on at 1.60 m/s | 1.54 MN, 1.60 m/s (1.59-1.60 advanced 1/30-1/144 s at a time) |
 | brick pier (1.5 x 0.3 x 3 m, 300 kN) at 6 m/s | rocks over at 105 kN, ball on at 3.06 m/s | 105 kN, 3.05 m/s |
 | a loose steel beam struck off centre | momentum kept | 2700.0 of 2700.0 N s |
 | the game's walk-up, hauled back 40 degrees on 15 m | hangs clear; knocks the pier out | 0 blows hanging; 8.2 m/s, 73 kN, pier out |

@@ -2,6 +2,83 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-23: friction and resting faces on slabs; equal steps; rigid ground when asleep; debris rests where it touches
+
+The steel tower cut along one side, or felled with a notch, didn't come to rest: in the game `waitrest` timed out
+after 3 minutes in two runs of three of the side cut and in every run of the notch, and in the core's probe, with
+no debris, the frame never rested either.
+
+- **Friction on a slab was only a damper.** It stopped at most a share of the sliding speed each step (0.02-0.5,
+  from the node's stability margin), so a node held well inside friction on a sloping slab crept down it at
+  whatever speed the damper let it: a 4 m column lying on a fallen floor at 26 degrees slid at 2 cm/s for half a
+  minute and more, pushing 1 kN against 4 kN of friction, and the frame stepped on. Now static friction is a spring
+  in the slab's plane, from the point of the slab the node stuck to (kept as weights of the triangle's corners, so
+  it moves with the slab, and carried over onto the slab's other half or the next slab) to the node: as stiff as
+  the normal spring, the old stop its damper, the whole capped at mu N, past which the node slides and the point
+  follows. At right angles to the normal spring and no stiffer, it leaves the node's stiffest direction, and the
+  stable step, as they were. A stop like the ground's was the alternative: it would push the slab's light corners
+  with the node's whole weight's worth of friction. A core test sets a 2 m offcut on a slab sloping 10-40 degrees:
+  it holds to 25 (with the damper alone it crept 1.0-1.4 mm/s at 20-25) and slides at g (sin a - mu cos a) at 32
+  and 40.
+- **A resting face on a slab was only a damper too.** Worked out with the contact, before the node's other moments
+  are known, it took at most a share of the turn the node already had, so a node on a slab turned under any
+  moment, only slowed: 110 s after the notch cut a column's top joint lying on a fallen slab turned back and forth
+  at up to 0.13 rad/s, swinging the free end of the 4 m column piece 19 cm up and down, and the frame never rested.
+  Now it is a stop, as on the ground, in the node's own step: of the turn the step would make, up to the normal
+  force times the half-width. A core test stands a 2 m piece of 0.3 m box on a slab: it stands at 3-8 degrees from
+  upright and tips over at 9.5 and more (its weight past the edge of its base at asin(2 r / L) = 8.6).
+- **An advance is equal steps.** It took whole stable steps and a short one for the rest. Each length is stable, but
+  for contacts sized to most of what the stable step leaves, the two in turn are not (symplectic Euler: for omega h
+  = 1.9 and a step 0.4 of that, the two steps' map has a trace of -2.99, past -2): the column piece above, advanced
+  0.5 ms at a time, bounced on its slab at up to 170 times its weight and fell over. The game hands each frame's
+  time to `advance`, so every frame ended on such a step. Now an advance is ceil(t / stable step) equal steps, split
+  again if the stable step shrinks. Carrying the rest over to the next frame instead would keep every step the
+  same, but leave the frame behind the game's clock by up to a step, and every caller's time with it.
+- **A wrecking ball's break-out is placed within its step.** The ball takes each step's force from where it is at
+  the step's start: over a blow that is half the last step's force too little, and a member broken within a step
+  gave it the last step's force whole. Its speed after breaking a column out turned on where in a step the break
+  fell: 1.55-1.66 m/s by the length of the pieces it was advanced in, against 1.60 by momentum (1.61 at 1/60 s
+  before the steps were equal, 1.66 after). Now the break is at the share of the step where the force passed the
+  member's strength, and the ball gets the force it had till then: 1.59-1.60 from 1/30 to 1/144 s.
+- **An end let go at ground level gets its size back.** It is given its height then, so as not to be pushed out of
+  the ground, and kept that for good: a ground column's base thrown onto a fallen slab lay on it at its centre, half
+  its section in the slab. Now it grows back to the size of what it holds once in the air and clear of everything,
+  5 mm a step, inside what a slab takes as come from above (grown at once just over one, it would be found through it).
+- **To a sleeping node the ground is rigid.** A sleeping node is held where it lies, and its balance counted the
+  ground's spring at that depth: a change in its load by the wake threshold (half a percent) woke it. A beam end
+  lying on the ground under 17 t woke 118 times in two minutes as the frame round it settled by micrometres, and the
+  frame never rested. Now the ground, and rubble frozen on it, push back with whatever presses the node into them,
+  and their friction holds with that. A slab keeps its spring: what it pushes with goes to its corners, and a
+  sleeping node doesn't pass a change on.
+- **A contact holds a piece up only where the two touch.** Jolt reports contacts up to its speculative distance,
+  2 cm, apart, and each counted as holding the piece up, at its full share. A 2.6 t slab piece lying on other
+  things 15-17 mm above the free end of a buckled beam gave that end 1.5 t it never carried; the share came and went
+  as the pile shifted, and the end swayed 7 mm either way, still moving 2.5 minutes after the notch. Now only the
+  points within 2 mm, or closing fast enough to meet within the step, hold a piece up, and its load sits at those
+  points. A core test lays a slab piece across two floors over a beam 12 mm lower: the floors carry it half each and
+  the beam nothing (a third each before). Gated alone, a piece's small bounces after landing left it in the air
+  unsupported, and its landings, under the 0.5 m/s a blow needs, gave nothing back: 2 % of a dropped piece's
+  momentum went missing. So a piece that rested on something less than 0.25 s ago, and is still within contact
+  range of it, still rests on it, as its weight does on average over the bounce.
+- **A beam end a piece bears on in turn holds it in balance.** With only touching contacts bearing, a piece lying
+  across a long beam's free end and something else bore on the end as it came up into the piece and let go as it
+  sagged away. The end got the piece's whole share or none, took it up over 2 s, was heavier on its way down than
+  up, and swung for good: the last thing moving in three notch runs of four and one side cut of three, a 9 m beam's
+  free end going 2 cm either way under a share that flipped between 0 and 977 kg. Touching, an end holds up what it
+  balances, not the share the piece's contacts would give it. So a slow node (under 0.2 m/s) whose share turns from
+  more than it carries to less and back within 5 s keeps between what it carried at the last two turns; each turn
+  narrows that, and it settles. Asleep, it keeps that share while the debris world's share on it stays as it was. A
+  core test hangs a 9 m steel cantilever's end under such a piece: it comes to rest 2.5 mm from where it hangs under
+  330 kg, carrying 347 kg, after 18 turns; without the rule it turned 224 times in two minutes and never rested.
+- **What changed.** Both piles come to rest in every run. In the game, the side cut's frame rests 27-43 s after
+  the cut (three runs) and the notch's 31-95 s after (four); in 0.7.0 every notch run and two side cuts of three
+  were still moving after 3 minutes, and with only touching contacts bearing but no balance, three notch runs of four
+  and one side cut. In the core, the concrete tower's (1, 1) cut rests by 14 s (two nodes crept for 90 s). What
+  lands on a floor below now stays there instead of sliding off: two lines cut, 96 of the 160 slabs are whole at
+  the end (69) and the pile is 7.9 m high (7.6). The front line cut alone no longer hangs from the floors behind: it
+  comes all the way down, its roof 39.8 m down, and the rest stands. The notches fell the tower as before (its roof
+  19 m out for `wedge=4`); in the game its mass ends 2.3-2.7 m toward the cut (2.2-2.3).
+
 ## 2026-12-23: floors are diaphragms; a steel tower carries the loss of any one column
 
 DESIGN.md section 12 asks that a code-designed frame survive the loss of one column (the GSA alternate-path rule)

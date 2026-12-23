@@ -1614,6 +1614,15 @@ FString ADestructBuilding::DescribeMotion() const {
                                           Frame->position(AS.worstNode).x(), Frame->position(AS.worstNode).y(), Frame->position(AS.worstNode).z(),
                                           Frame->velocity(AS.worstNode).norm(), Frame->nodeMass(AS.worstNode), Frame->nodeAddedMass(AS.worstNode),
                                           Frame->nodeMemberCount(AS.worstNode), Frame->nodeSupported(AS.worstNode) ? TEXT(", supported") : TEXT(""));
+    const uint32 FN = AS.fastestNode;
+    const Eigen::Vector3d FV = Frame->velocity(FN);
+    const FString FastestNode = AS.fastestSpeed <= 0 ? FString()
+        : FString::Printf(TEXT("; the fastest awake node %u at %.4f m/s, v (%.4f %.4f %.4f), at (%.2f %.2f %.3f), %.0f kg + %.0f kg debris, %d members, on %s%s%s%s%s"),
+                          FN, AS.fastestSpeed, FV.x(), FV.y(), FV.z(), Frame->position(FN).x(), Frame->position(FN).y(),
+                          Frame->position(FN).z(), Frame->nodeMass(FN), Frame->nodeAddedMass(FN), Frame->nodeMemberCount(FN),
+                          (AS.fastestOn & 1) ? TEXT("ground ") : TEXT(""), (AS.fastestOn & 2) ? TEXT("rubble ") : TEXT(""),
+                          (AS.fastestOn & 4) ? TEXT("slab ") : TEXT(""), AS.fastestOn ? TEXT("") : TEXT("nothing"),
+                          Frame->nodeSupported(FN) ? TEXT(", supported") : TEXT(""));
     const FString Wakes = FString::Printf(TEXT("; since the last report %llu nodes woken by debris weight (sleeping nodes' debris changed by 2-5 %% "
                                                "%llu times, 5-20 %% %llu, 20-100 %% %llu, more %llu; %llu back within 0.5 s), %llu by forces (under 0.3 m/s2 "
                                                "%llu, 0.3-1 %llu, 1-3 %llu, more %llu; %llu within 5 ms of falling asleep), %llu by the slab "
@@ -1639,7 +1648,11 @@ FString ADestructBuilding::DescribeMotion() const {
             const bool bHad = !P.IsZero();
             Often += FString::Printf(TEXT(" node %u %u times (last by %s%s), at (%.2f %.2f %.3f) moved (%.1f %.1f %.1f) mm, %.0f kg + %.0f kg debris, %d members%s%s;"),
                                      N, By[K].Key, Causes[FMath::Min<int32>(T.cause, 4)],
-                                     T.cause == 2 ? *FString::Printf(TEXT(" %.2f m/s2"), T.acceleration) : TEXT(""), X.x(), X.y(), X.z(),
+                                     T.cause == 2 ? *FString::Printf(TEXT(" %.2f m/s2: left over (%.2f %.2f %.2f) kN, turning %.2f m/s2, held by %s%s%s"),
+                                                                     T.acceleration, 1e-3 * T.residual.x(), 1e-3 * T.residual.y(),
+                                                                     1e-3 * T.residual.z(), T.turning, (T.held & 1) ? TEXT("ground ") : TEXT(""),
+                                                                     (T.held & 2) ? TEXT("rubble ") : TEXT(""), (T.held & 4) ? TEXT("slab") : TEXT(""))
+                                                  : TEXT(""), X.x(), X.y(), X.z(),
                                      bHad ? 1e3 * (X.x() - P.X) : 0.0, bHad ? 1e3 * (X.y() - P.Y) : 0.0, bHad ? 1e3 * (X.z() - P.Z) : 0.0,
                                      Frame->nodeMass(N), Frame->nodeAddedMass(N), Frame->nodeMemberCount(N),
                                      Frame->nodeSupported(N) ? TEXT(", supported") : TEXT(""), Frame->asleep(N) ? TEXT(", asleep") : TEXT(""));
@@ -1665,7 +1678,7 @@ FString ADestructBuilding::DescribeMotion() const {
                                 "%d of %d nodes asleep%s%s%s"),
                            *GetName(), Fastest, Highest, *Folded, DebrisMass / 1000.0, DebrisNodes.Num(),
                            Frame->atRest() ? TEXT(", at rest") : TEXT(""), WS.force, WS.mass, WS.impulse, WS.quietBroken,
-                           WS.lastNode, WS.lastSpeed, Frame->time(), int32(Frame->sleepingNodes()), Live, *Wakes, *(Awake + Often), *Step) +
+                           WS.lastNode, WS.lastSpeed, Frame->time(), int32(Frame->sleepingNodes()), Live, *Wakes, *(Awake + FastestNode + Often), *Step) +
            (bRubble ? FString::Printf(TEXT("; on rubble: %d nodes, of %d boxes; woken %llu times by rubble going; %llu ")
                                           TEXT("contacts begun, %llu against a box frozen into the node (held there, ")
                                           TEXT("deepest %.0f mm), the strongest push %.1f times the node's weight"),

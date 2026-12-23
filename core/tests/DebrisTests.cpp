@@ -362,6 +362,23 @@ TEST(debris_a_beam_in_a_heap_carries_what_lies_on_it) {
     CHECK_NEAR(jf.z(), -9.81 * 1150, 0.02 * 9.81 * 1150);
 }
 
+TEST(debris_a_beam_a_piece_only_hangs_over_carries_none_of_it) {
+    // A slab piece lying across two floors, over a beam between them whose top is 12 mm lower: the floors carry it,
+    // half each, and the beam nothing.
+    DebrisWorld w(settings());
+    ground(w);
+    const std::uint32_t a = w.addSolid(Vector3d(-1.25, 0, 3), Quaterniond::Identity(), Vector3d(0.75, 1, 0.1));
+    const std::uint32_t b = w.addSolid(Vector3d(1.25, 0, 3), Quaterniond::Identity(), Vector3d(0.75, 1, 0.1));
+    const std::uint32_t beam = w.addSolid(Vector3d(0, 0, 3 - 0.012), Quaterniond::Identity(), Vector3d(0.15, 1, 0.1));
+    w.addPiece(Vector3d(0, 0, 3.1 + 0.08 + 0.002), Quaterniond::Identity(), Vector3d(1.2, 0.5, 0.08), 1000);
+    run(w, 2.0);
+    const Vector3d ja = runLoad(w, a, 1.0), jb = runLoad(w, b, 1.0), jc = runLoad(w, beam, 1.0);
+    std::printf("  floors %.0f and %.0f N s, the beam %.0f N s (of %.0f)\n", -ja.z(), -jb.z(), -jc.z(), 9.81 * 1000);
+    CHECK_NEAR(ja.z(), -9.81 * 500, 0.02 * 9.81 * 1000);
+    CHECK_NEAR(jb.z(), -9.81 * 500, 0.02 * 9.81 * 1000);
+    CHECK_NEAR(jc.norm(), 0.0, 1.0);
+}
+
 // Jolt puts a piece to sleep, with all it touches, once all of that has been still for 0.5 s: before it freezes.
 // In a big pile, where something always creeps, it never does; these tests take Jolt's sleep away instead.
 DebrisSettings sleepless() {

@@ -67,6 +67,14 @@ constexpr int kPinchSteps = 3;
 // contact goes (Jolt's penetration slop is 2 cm). (Let go at kPinchDepth, a piece wedged about that deep among
 // the beams of a fallen frame was caught and let go about 20 times a second, waking the pieces round it.)
 constexpr float kClearDepth = 0.015f;
+// A contact point further apart than this (m), and not closing fast enough to meet within the step, holds nothing up.
+// Jolt reports contacts up to its speculative distance (2 cm) apart, and resting ones lie within a millimetre.
+// (Counted as support, a slab piece lying on other things 15-17 mm above a beam end gave it 1.5 t, and it was still
+// moving 2.5 minutes after the notch fell; a beam 12 mm under a slab piece lying across two floors took a third of it.)
+constexpr float kBearGap = 0.002f;
+// A piece that rested on something less than this long ago (s), and is still within contact range of it, still
+// rests on it: a bounce low enough to stay in range (Jolt's 2 cm) is over in about 0.13 s.
+constexpr double kBounceTime = 0.25;
 constexpr std::size_t kThreadSlots = 256;
 
 // A small index per thread, reused after the thread ends, for per-thread buffers without locks.
@@ -276,6 +284,10 @@ struct DebrisWorld::Impl {
         std::vector<Support> solids;
         std::vector<std::uint32_t> pieces;
         std::vector<Under> under;
+        // What held it up the last time something did, and the step then (see kBounceTime).
+        std::vector<Support> bore;
+        std::vector<Under> boreUnder;
+        std::uint32_t boreStep = 0;
     };
     std::vector<Links> links;
     std::vector<std::uint32_t> touched, parent, order, rank;
@@ -443,16 +455,29 @@ struct DebrisWorld::Impl {
                                        Eigen::Vector3d(double(at.GetX()), double(at.GetY()), double(at.GetZ()))});
         }
 
+        // A contact holds a piece up (see Rec::up) only at the points where the two touch, or close fast enough to
+        // meet within the step (kBearGap). Its load sits at those points.
         void record(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold& mf) {
             const JPH::uint n = mf.mRelativeContactPointsOn2.size();
             if (n == 0) return;
-            JPH::RVec3 sum = JPH::RVec3::sZero();
-            for (JPH::uint k = 0; k < n; ++k) sum += mf.GetWorldSpaceContactPointOn2(k);
-            sum /= JPH::Real(n);
+            const JPH::Vec3 nrm = mf.mWorldSpaceNormal;
+            const float stepTime = float(w->h);
+            JPH::RVec3 all = JPH::RVec3::sZero(), bear = JPH::RVec3::sZero();
+            JPH::uint bearing = 0;
+            for (JPH::uint k = 0; k < n; ++k) {
+                const JPH::RVec3 p1 = mf.GetWorldSpaceContactPointOn1(k), p2 = mf.GetWorldSpaceContactPointOn2(k);
+                all += p2;
+                // Jolt's normal moves body 2 out of body 1: they close along it at (v1 - v2).n, and are apart by
+                // -(p1 - p2).n.
+                const float depth = JPH::Vec3(p1 - p2).Dot(nrm);
+                const float closing = (b1.GetPointVelocity(p1) - b2.GetPointVelocity(p2)).Dot(nrm);
+                if (depth > -(kBearGap + std::max(0.0f, closing) * stepTime)) bear += p2, ++bearing;
+            }
+            const JPH::RVec3 at = bearing ? bear / JPH::Real(bearing) : all / JPH::Real(n);
             // Jolt's normal moves body 2 out of body 1: it is body 1's push on body 2.
-            const float nz = mf.mWorldSpaceNormal.GetZ();
+            const float nz = bearing ? nrm.GetZ() : 0.0f;
             const Rec r{b1.GetUserData(), b2.GetUserData(),
-                        Eigen::Vector3f(float(sum.GetX()), float(sum.GetY()), float(sum.GetZ())), mf.mPenetrationDepth,
+                        Eigen::Vector3f(float(at.GetX()), float(at.GetY()), float(at.GetZ())), mf.mPenetrationDepth,
                         (b1.GetUserData() & kSolidBit) ? nz : -nz};
             const bool isDeep = mf.mPenetrationDepth > kPinchDepth && ((r.a & kSolidBit) != 0) != ((r.b & kSolidBit) != 0);
             const std::size_t t = std::size_t(threadSlot());
@@ -686,6 +711,36 @@ void DebrisWorld::Impl::computeLoads(int steps) {
     }
     for (const Rec& r : overflow) take(r);
     overflow.clear();
+    // A piece that nothing holds up now, but that rested on something within kBounceTime and is still within
+    // contact range of it, is in a short low bounce: it still rests there, as its weight does on average over the
+    // bounce. (Let go, its weight left the support for the flight, and the landing, slower than a blow, gave
+    // nothing back: 2 % of a dropped piece's momentum went missing in its small bounces.)
+    for (const std::uint32_t sl : touched) {
+        if (piece[sl].IsInvalid() || frozen[sl]) continue;
+        Links& lk = links[sl];
+        bool bears = false;
+        for (const Support& sp : lk.solids) bears |= sp.weight > 0;
+        for (const Under& u : lk.under) bears |= u.weight > 0;
+        if (bears) {
+            lk.bore.clear();
+            for (const Support& sp : lk.solids)
+                if (sp.weight > 0) lk.bore.push_back(sp);
+            lk.boreUnder = lk.under;
+            lk.boreStep = stepNo;
+            continue;
+        }
+        if (lk.bore.empty() && lk.boreUnder.empty()) continue;
+        if (double(stepNo - lk.boreStep) * h > kBounceTime) {
+            lk.bore.clear();
+            lk.boreUnder.clear();
+            continue;
+        }
+        for (Support& sp : lk.solids)
+            for (const Support& b : lk.bore)
+                if (b.solid == sp.solid) sp.weight = b.weight, sp.point = b.point;
+        for (const Under& b : lk.boreUnder)
+            if (std::find(lk.pieces.begin(), lk.pieces.end(), b.piece) != lk.pieces.end()) lk.under.push_back(b);
+    }
 
     // Piles: pieces linked by contact. Each pile'sl contacts with solids share its momentum change.
     const std::uint32_t n = std::uint32_t(piece.size());

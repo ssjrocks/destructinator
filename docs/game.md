@@ -25,11 +25,12 @@ its front to +Y. Its cross walls carry the part over a cut across to the rest, s
 ground storey (a third of its depth or more, best as a notch a few storeys high) makes the whole block lean over and come
 down that way. The frame towers' floors are diaphragms (docs/structure-solver.md): the steel towers carry the loss of
 any one ground column, their floors sagging about 0.8 m over it, and the concrete tower of an interior one; with more
-ground columns gone along one side, the line of frame over them drops and hangs from the floors behind it, swinging
-in under them, and the rest stands; with two lines gone the next line of columns can't carry the part hanging on it,
-and the whole tower comes down in its own footprint (`tools/scripts/side_cut.txt`); with a felling notch on that
-side (the outer line cut on three storeys, the next on two, the next on one) it comes down toward the cut, its mass
-ending 2.3 m that way (`tools/scripts/notch.txt`).
+ground columns gone along one side, the line of frame over them comes down, swinging in under the floors behind it,
+and the rest stands; with two lines gone the next line of columns can't carry the part hanging on it, and the whole
+tower comes down in its own footprint (`tools/scripts/side_cut.txt`); with a felling notch on that side (the outer
+line cut on three storeys, the next on two, the next on one) it comes down toward the cut, its mass ending 2.4-2.9 m
+that way (`tools/scripts/notch.txt`). Each pile comes to rest: the side cut's 27-43 s after the cut, the notch's
+31-95 s after.
 
 `ADestructBuilding` designs its frame (`System`: steel, concrete, brick walk-up or concrete block of flats;
 `designSteelTower`, `designConcreteTower`, `designWalkup` or `designBlock`), solves it statically, starts the dynamic solver from that state and draws every member
@@ -337,13 +338,9 @@ solver) the fall takes 9.1-9.2 ms of solver a frame at the median and 15-16.5 ms
 - Debris loads the structure it rests on and strikes it on landing (docs/structure-solver.md). The player
   pushes debris aside (`tools/test_game.sh` walks into a pile), but debris doesn't push back: the player walks
   through a pile of steel like a bulldozer, and stands on the ground under it.
-- Frames take 15-60 s to come to rest after a cut, and in the core's runs one of the concrete cuts, (1, 1), had
-  two nodes still creeping at 1-2 cm/s after 90 s.
-- The 10-storey steel tower brought down whole (`side_cut.txt`, `notch.txt`) doesn't come to rest in 3 minutes
-  (4 runs, 2026-12-23): 189 s after the cut 310 of its 329 nodes are asleep and 25 of its 280 debris pieces are
-  still moving, at up to 2 cm/s; the debris shifting on sleeping nodes wakes them (2-5 % changes in their load,
-  thousands of times a minute), and they wake debris. In the core alone (`dc_collapse 150 0 0 rows=2`) a few loose
-  column ends lying in the heap crawl at 1-2 cm/s for minutes. Its mass has stopped moving by 8 s.
+- Frames take 15-95 s to come to rest after a cut: the 10-storey steel tower brought down whole, 27-43 s after its
+  side cut and 31-95 s after its notch (2026-12-23, 0.7.1, three and four runs; in 0.7.0 most of those runs were
+  still moving after 3 minutes).
 - Once in testing (2026-12-23, `side_cut.txt`) the debris report gave the debris' mass centre as NaN: a piece at an
   invalid position. The debris world now takes out any piece a step leaves non-finite, and logs it ("went
   non-finite", which fails `tools/test_game.sh`); it hasn't happened since in five runs, and the cause is unknown.

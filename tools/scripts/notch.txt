@@ -2,7 +2,7 @@
 # notch in its columns, the outer line (i = 4) cut on the three lowest storeys, the next (3) on two, the next (2) on
 # the ground storey. The part over the notch drops first, the rest of the frame tips after it through the slabs and
 # beams, and the whole tower comes down toward the cut. "spread 0 80" logs where its mass is, off its centre:
-# before, 8 s and 40 s after the cut (a pile this size takes minutes more to settle all the way: docs/game.md).
+# before, 8 s after the cut and once it has all come to rest.
 wait 1
 spread 0 80
 debrisinfo
@@ -12,7 +12,7 @@ cutrange 0 2 2 0 4 0 0
 wait 8
 spread 0 80
 debrisinfo
-wait 32
+waitrest 120
 spread 0 80
 debrisinfo
 quit
