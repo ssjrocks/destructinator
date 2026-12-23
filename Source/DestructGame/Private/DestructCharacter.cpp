@@ -28,6 +28,7 @@
 #include "EnhancedInputSubsystems.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerInput.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
@@ -140,6 +141,7 @@ void ADestructCharacter::EnsureInput() {
     Mapping->MapKey(WheelA, EKeys::T);
     Mapping->MapKey(WheelA, EKeys::MiddleMouseButton);
     Mapping->MapKey(Action(TEXT("Spawn"), EInputActionValueType::Boolean), EKeys::B);
+    Mapping->MapKey(Action(TEXT("Keys"), EInputActionValueType::Boolean), EKeys::F1);
     const FKey Digits[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven,
                            EKeys::Eight};
     for (int32 K = 0; K < UE_ARRAY_COUNT(Digits); ++K) {
@@ -195,6 +197,13 @@ void ADestructCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
     In->BindAction(A(TEXT("Wheel")), ETriggerEvent::Started, this, &ADestructCharacter::WheelOpen);
     In->BindAction(A(TEXT("Wheel")), ETriggerEvent::Completed, this, &ADestructCharacter::WheelClose);
     In->BindAction(A(TEXT("Spawn")), ETriggerEvent::Started, this, &ADestructCharacter::SpawnMenu);
+    In->BindAction(A(TEXT("Keys")), ETriggerEvent::Started, this, &ADestructCharacter::KeysList);
+    // Development builds bind F1-F5 to Unreal's view modes (F1 wireframe, F2 unlit...): not for players. F1 is the
+    // key list instead.
+    if (const APlayerController* PC = Cast<APlayerController>(GetController()); PC && PC->PlayerInput)
+        PC->PlayerInput->DebugExecBindings.RemoveAll([](const FKeyBind& B) {
+            return B.Key == EKeys::F1 || B.Key == EKeys::F2 || B.Key == EKeys::F3 || B.Key == EKeys::F4 || B.Key == EKeys::F5;
+        });
     for (int32 K = 0; K < ToolKeys.Num(); ++K)
         In->BindAction(ToolKeys[K].Get(), ETriggerEvent::Started, this, &ADestructCharacter::SelectTool, K);
 }
@@ -250,6 +259,10 @@ void ADestructCharacter::WheelClose() {
 
 void ADestructCharacter::SpawnMenu() {
     if (ADestructHUD* H = HUD()) H->ShowScreen(EDestructScreen::Spawn);
+}
+
+void ADestructCharacter::KeysList() {
+    if (ADestructHUD* H = HUD()) H->ToggleKeys();
 }
 
 void ADestructCharacter::UpDown(const FInputActionValue& Value) {

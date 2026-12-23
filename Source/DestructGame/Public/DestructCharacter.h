@@ -111,6 +111,7 @@ private:
     void WheelOpen();
     void WheelClose();
     void SpawnMenu();
+    void KeysList();  // F1
     class ADestructHUD* HUD() const;
     void AltStopped();
     void JumpStarted();

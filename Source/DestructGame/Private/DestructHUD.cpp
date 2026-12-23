@@ -7,6 +7,7 @@
 #include "DestructMenu.h"
 #include "DestructTools.h"
 #include "DestructUserSettings.h"
+#include "DestructVehicle.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -90,12 +91,13 @@ const TCHAR* ADestructHUD::ScreenName(EDestructScreen Screen) {
         case EDestructScreen::Credits: return TEXT("credits");
         case EDestructScreen::Pause: return TEXT("pause");
         case EDestructScreen::Spawn: return TEXT("spawn");
+        case EDestructScreen::Keys: return TEXT("keys");
         default: return TEXT("none");
     }
 }
 
 bool ADestructHUD::ScreenFromName(const FString& Name, EDestructScreen& Out) {
-    for (uint8 S = 0; S <= static_cast<uint8>(EDestructScreen::Spawn); ++S)
+    for (uint8 S = 0; S <= static_cast<uint8>(EDestructScreen::Keys); ++S)
         if (Name.Equals(ScreenName(static_cast<EDestructScreen>(S)), ESearchCase::IgnoreCase)) {
             Out = static_cast<EDestructScreen>(S);
             return true;
@@ -107,7 +109,8 @@ void ADestructHUD::ShowScreen(EDestructScreen Screen) {
     EnsureWidgets();
     if (bWheel) CloseWheel(false);
     // The pause menu pauses, and so do the settings opened from it; every other screen leaves the world running.
-    const bool bPause = Screen == EDestructScreen::Pause || (bPausedByMenu && Screen == EDestructScreen::Settings);
+    const bool bPause = Screen == EDestructScreen::Pause ||
+                        (bPausedByMenu && (Screen == EDestructScreen::Settings || Screen == EDestructScreen::Keys));
     if (bPause != bPausedByMenu) {
         UGameplayStatics::SetGamePaused(this, bPause);
         bPausedByMenu = bPause;
@@ -118,6 +121,15 @@ void ADestructHUD::ShowScreen(EDestructScreen Screen) {
     if (Menu) Menu->SetScreen(Screen);
     ApplyInputMode();
     UE_LOG(LogDestructUI, Log, TEXT("DcUI: screen %s%s"), ScreenName(Screen), bPausedByMenu ? TEXT(" (paused)") : TEXT(""));
+}
+
+void ADestructHUD::ToggleKeys() {
+    if (Current == EDestructScreen::Keys) {
+        ShowScreen(KeysFrom);
+    } else {
+        KeysFrom = Current;
+        ShowScreen(EDestructScreen::Keys);
+    }
 }
 
 void ADestructHUD::TogglePauseMenu() {
@@ -236,12 +248,16 @@ ADestructHUD::FHudText ADestructHUD::MakeHudText() const {
                                               *B->DescribeMember(P->TargetMember))
                             : FString(TEXT("Aim at a column, beam or wall to see what it carries."));
         }
-        T.Hint = P->bInVehicle ? TEXT("WS drive   AD steer   Space hand brake   G get out   Esc menu")
+        T.Hint = P->bInVehicle ? TEXT("W drive   S brake, reverse   AD steer   Space hand brake   G get out   F1 keys   Esc menu")
                  : P->bInCrane ? TEXT("WS drive   AD steer   Space hand brake   O outriggers   Q/E slew   R/F boom   "
                                     "Shift/Ctrl hoist   LMB drag line   RMB drop   G get out   Esc menu")
-                             : TEXT("Esc menu   T or middle mouse: tool wheel   1-8, wheel: tools   Shift+wheel: setting   "
+                             : TEXT("Esc menu   F1 keys   T or middle mouse: tool wheel   1-8, wheel: tools   Shift+wheel: setting   "
                                     "LMB use   RMB detonate / crane away   "
                                     "I inspect   B spawn   F fly   G car or crane   , . / time   P freeze");
+        // Beside a vehicle: how to get in.
+        if (!P->bInVehicle && !P->bInCrane)
+            if (const ADestructVehicle* Near = ADestructVehicle::Nearest(GetWorld(), P->GetActorLocation(), 500.0))
+                T.Hint = FString::Printf(TEXT("G get in the %s   "), *Near->Kind()) + T.Hint;
     }
     if (UDestructUserSettings::Get()->bShowFrameStats) {
         double SimMs = 0;
@@ -280,9 +296,9 @@ TArray<TPair<FString, FString>> ADestructHUD::KeyRows() const {
         if (M.Action) Keys.FindOrAdd(M.Action->GetFName()).AddUnique(KeyName(M.Key));
     // In the order a player looks for them; the tools by name.
     TArray<TPair<FString, FString>> Known = {
-        {TEXT("Move"), TEXT("Walk; drive the car or crane")},
+        {TEXT("Move"), TEXT("Walk; in a car, W drives, S brakes then reverses, A D steer")},
         {TEXT("Look"), TEXT("Look around")},
-        {TEXT("Jump"), TEXT("Jump; the hand brake")},
+        {TEXT("Jump"), TEXT("Jump; in a car or the crane, the hand brake")},
         {TEXT("Fly"), TEXT("Free camera on or off")},
         {TEXT("UpDown"), TEXT("Free camera up / down; slew the crane")},
         {TEXT("Use"), TEXT("Use the tool; the crane's drag line")},
@@ -300,8 +316,9 @@ TArray<TPair<FString, FString>> ADestructHUD::KeyRows() const {
         {TEXT("Faster"), TEXT("Speed time up")},
         {TEXT("RealTime"), TEXT("Back to real time")},
         {TEXT("Freeze"), TEXT("Freeze the structures")},
-        {TEXT("Spawn"), TEXT("Spawn menu")},
-        {TEXT("Crane"), TEXT("Get in or out of a car or the crane")},
+        {TEXT("Spawn"), TEXT("Spawn menu: props, vehicles, fuel tanks, the boat")},
+        {TEXT("Keys"), TEXT("This key list")},
+        {TEXT("Crane"), TEXT("Get in a car (within 5 m of it) or the crane; get out")},
         {TEXT("Luff"), TEXT("Crane: boom up / down")},
         {TEXT("Hoist"), TEXT("Crane: hoist up / down")},
         {TEXT("Outriggers"), TEXT("Crane: outriggers out / in")},
