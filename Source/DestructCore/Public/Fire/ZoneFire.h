@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+//
 // Compartment fires as zone models (game physics for Destructinator's burning buildings).
 //
 // Each compartment holds a hot upper layer of smoke over cooler air (two zones) until EN 1991-1-2 Annex D's
@@ -35,6 +37,7 @@ struct FuelSpec {
     double combustionFactor = 0.8;     // m: the share of the fire load that burns (E.3)
     double heatOfCombustion = 17.5e6;  // J per kg of fuel gas, wood's (E.3)
     double sootYield = 0.03;           // kg of soot per kg of fuel burnt
+    double fireArea = 0;               // m^2 the fire can cover before flashover (one item: a sofa, a car); 0: all
 };
 DC_API FuelSpec fuelFor(Occupancy use);
 
@@ -71,6 +74,7 @@ struct CompartmentState {
     double lowerT = kAmbient;  // K
     double layerHeight = 0;    // m above the floor: the smoke layer's underside, 0 when one zone
     double upperO2 = 0.21;     // volume fraction in the smoke layer
+    double lowerO2 = 0.21;     // and under it
     double extinction = 0;     // 1/m in the smoke layer, from soot (8.7 m^2/g, Mulholland and Croarkin 2000)
     double emissivity = 0;     // of the smoke layer
     double pressure = 0;       // Pa at floor level over the outside at that height
@@ -137,7 +141,7 @@ private:
         FirePhase phase = FirePhase::None;
         double fireX = 0, fireY = 0, ignitedAt = -1, age = 0, burnt = 0, p70 = 0, t70 = 0, decayTime = 0;
         double pyro = 0, fuelRate = 0, qRad = 0, qGas = 0, heat = 0, hrr = 0, P = 0, hI = 0, eps = 0;
-        double ext = 0, extX = 0, extY = 0;  // flames radiating in through openings onto the fuel there, W/m^2
+        double ext = 0, extX = 0, extY = 0, extGas = 0;  // flames through openings on the fuel there: W/m^2, where, gas K
         ThermalProfile ceiling, floor, walls, target, near;  // the fuel: all over, and by the openings
         Exposure upExp, loExp, wallExp;
         std::vector<int> vents, holes;
@@ -147,7 +151,7 @@ private:
         VentSpec s;
         bool leak = false, open = false;
         int above = -1;  // the window over this one, up the facade
-        double paneT = kAmbient, flameNow = 0, flameHrr = 0, flameLL = 0, flameLf = 0, flameEps = 0;
+        double paneT = kAmbient, flameNow = 0, flameHrr = 0, flameQ = 0, flameLL = 0, flameLf = 0, flameEps = 0;
         double flameTw = kAmbient, mab = 0, mba = 0, neutral = 0;
         ThermalProfile leaf;
         Exposure outside;  // on its outer face: the surroundings, or the flames from the window below

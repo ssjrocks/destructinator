@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
+//
 // Compartment zone fires (game physics for Destructinator): see ZoneFire.h.
 #include "Fire/ZoneFire.h"
 
@@ -31,8 +33,12 @@ constexpr double kPiloted = 273.15 + 350.0;   // wood's surface at piloted ignit
 constexpr double kUnpiloted = 273.15 + 500.0; // and with no flame near
 constexpr double kGlassRhoC = 2500.0 * 840.0; // J/m^3 K, soda-lime float glass
 constexpr double kGlassEps = 0.9;
-// A single pane falls out at about this; the gas is then at 450-600 C, as Hassani, Shields and Silcock measured.
-constexpr double kGlassOut = 273.15 + 450.0;
+// Float glass cracks once its heated part is about 60-80 K hotter than the edge the frame shades (Pagni and Joshi;
+// Skelly, Roby and Beyler); a cracked single pane fell out with the gas against it at 450-600 C (Hassani, Shields
+// and Silcock 1994/95), or once the glass itself is near softening, heated by flames nearby.
+constexpr double kGlassCrack = 70.0;
+constexpr double kGlassOut = 273.15 + 500.0;
+constexpr double kGlassHot = 273.15 + 450.0;
 constexpr double kMaxT = 2273.15;   // K: a cap against round-off in near-empty layers
 
 double sq(double x) { return x * x; }
@@ -40,13 +46,15 @@ double pow4(double x) { return sq(sq(x)); }
 double rho(double T) { return kP0 / (kRgas * T); }
 double o2Share(double o2, double m) { return m > 0 ? o2 / m : kYO2; }
 
-// Oxygen a flame can use in gas holding o2 kg of it in m kg at T: all of it while its share is above the lower
-// oxygen limit (12 % by volume in gas below 600 K; CFAST takes 15 %), none below, smoothed over 3 % by mass. The
-// limit falls to nothing in hot gas, as fully involved compartments burn their oxygen down to the last per cent.
+// The lower oxygen limit of flames in gas at T, by mass: 12 % by volume at 20 C (CFAST takes 15 %), falling as the
+// gas is hotter (a flame needs its own temperature: Beyler's critical flame temperature) to nothing at 1000 K, as
+// fully involved compartments burn their oxygen nearly to the end.
+double o2Limit(double T) { return 0.1324 * std::clamp((1000.0 - T) / (1000.0 - kAmbient), 0.0, 1.0); }
+// Oxygen a flame can use in gas holding o2 kg of it in m kg at T: all of it above the limit, none below, smoothed
+// over 3 % by mass.
 double usableO2(double o2, double m, double T) {
     if (m <= 0 || o2 <= 0) return 0;
-    const double lim = 0.1324 * std::clamp((900.0 - T) / 300.0, 0.0, 1.0);
-    return o2 * std::clamp((o2 / m - lim) / 0.03, 0.0, 1.0);
+    return o2 * std::clamp((o2 / m - o2Limit(T)) / 0.03, 0.0, 1.0);
 }
 
 // Convection from a compartment's gas to its surfaces: about 10 W/m^2 K in cool gas, 35 (EN 1991-1-2 3.3.1.1's for
@@ -138,12 +146,6 @@ template <class G> void addTo(G& g, const G& p) {
     g.o2 += p.o2;
     g.fuel += p.fuel;
     g.soot += p.soot;
-}
-template <class G> void scaleGas(G& g, double f) {
-    g.m *= f;
-    g.o2 *= f;
-    g.fuel *= f;
-    g.soot *= f;
 }
 // Gas coming in goes to the layer it is nearer in temperature (it rises into the smoke if it's hot).
 template <class C, class G> int intoLayer(const C& c, const G& p) {
@@ -368,14 +370,19 @@ void ZoneFire::sources(double h) {
         const FuelSpec& f = c.s.fuel;
         double pyro = 0;
         if (c.phase == FirePhase::Growing) {
-            // The fire breathes the gas round its base: short of oxygen it dies down and stops spreading.
+            // The fire breathes the gas round its base: short of oxygen (near the limit for that gas) it dies down and
+            // stops spreading.
             const Gas& g = c.oneZone ? c.up : c.lo;
-            const double x = o2Share(g.o2, g.m) * (28.96 / 32.0);
-            const double vit = std::clamp((x - 0.10) / 0.05, 0.05, 1.0);
-            pyro = std::min(1e6 * sq(c.age / f.growthTime), f.rhrf * c.area) * vit;
+            const double vit = std::clamp((o2Share(g.o2, g.m) - o2Limit(g.T)) / 0.04, 0.05, 1.0);
+            const double area = f.fireArea > 0 ? std::min(f.fireArea, c.area) : c.area;
+            pyro = std::min(1e6 * sq(c.age / f.growthTime), f.rhrf * area) * vit;
             c.age += h * vit;
         } else if (c.phase == FirePhase::Developed) {
-            pyro = std::min(f.rhrf * c.area, lawCap(c));
+            // EN 1991-1-2 Annex B's rate of burning: the fire load over a free-burning 1200 s, capped by Law's.
+            // A fire covering a floor that has not flashed over (a big, well-aired space) burns as the fuel's surface
+            // allows.
+            const bool flashed = c.oneZone && c.up.T > kOneZone;
+            pyro = std::min(flashed ? std::max(f.rhrf * c.area, c.load / 1200.0) : f.rhrf * c.area, lawCap(c));
         } else {
             pyro = std::min(c.p70 * std::max(0.0, 1.0 - (time_ - c.t70) / c.decayTime), lawCap(c));
         }
@@ -632,6 +639,7 @@ void ZoneFire::transport(double h) {
         if (m.fromLayer < 0) {
             p.m = m.rate * h;
             p.o2 = kYO2 * p.m;
+            p.T = std::max(kAmbient, vents_[m.vent].outside.gasT);  // the flames from the window below, if in them
         } else {
             p = takeFrom(layer(comps_[m.from], m.fromLayer), m.rate * outRate_[2 * m.from + m.fromLayer] * h);
         }
@@ -768,6 +776,10 @@ void ZoneFire::boundaries(double h) {
             c.target.step(c.loExp, h);
             Exposure en = c.loExp;
             en.qInc += c.ext;
+            if (c.extGas > en.gasT) {  // flame gas coming in through the window onto it
+                en.gasT = c.extGas;
+                en.hc = std::max(en.hc, 15.0);
+            }
             c.near.step(en, h);
         }
     }
@@ -775,19 +787,26 @@ void ZoneFire::boundaries(double h) {
 
 void ZoneFire::normalise() {
     for (Comp& c : comps_) {
+        // What the substep's flows left over or short of the volume (the expansion was the last substep's) goes
+        // out with the smoke or comes in as air.
         double vu = c.up.m * kRgas * c.up.T / kP0, vl = c.lo.m * kRgas * c.lo.T / kP0;
         const double s = vu + vl;
-        if (s <= 0) {
-            c.lo = Gas{kRhoAmb * c.volume, kAmbient, kYO2 * kRhoAmb * c.volume, 0, 0};
-            c.up = Gas{};
-            vl = c.volume;
-            vu = 0;
-        } else {
-            const double f = c.volume / s;
-            scaleGas(c.up, f);
-            scaleGas(c.lo, f);
-            vu *= f;
-            vl *= f;
+        if (s < c.volume) {
+            Gas air{kRhoAmb * (c.volume - s), kAmbient, kYO2 * kRhoAmb * (c.volume - s), 0, 0};
+            addTo(c.oneZone || c.lo.m <= 0 ? c.up : c.lo, air);
+            (c.oneZone || c.lo.m <= 0 ? vu : vl) += c.volume - s;
+        } else if (s > c.volume) {
+            double extra = s - c.volume;
+            for (int L = 1; L >= 0 && extra > 0; --L) {
+                Gas& g = layer(c, L);
+                double& v = L ? vu : vl;
+                const double dv = std::min(extra, v);
+                if (dv <= 0) continue;
+                const Gas p = takeFrom(g, g.m * dv / v);
+                (burning(c) || p.T >= kFlameGas - 200.0 ? outsideBurnt_ : lostUnburnt_) += p.fuel;
+                v -= dv;
+                extra -= dv;
+            }
         }
         // An upper layer cooler than the gas under it doesn't stay up.
         if (!c.oneZone && c.up.m > 0 && c.lo.m > 0 && c.up.T < c.lo.T) {
@@ -847,42 +866,61 @@ void ZoneFire::litThrough(int from, int to, double w, double hgt, double x, doub
 
 void ZoneFire::openings(double h) {
     for (Comp& c : comps_) {
-        c.ext = 0;
+        c.ext = c.extGas = 0;
         c.pilot = false;
     }
     for (Vent& v : vents_) v.outside = ambientExposure();
-    // Flames out of each window, from its burning outflow (EN 1991-1-2 B.4.1, no forced draught; Q in MW).
+    // Flames out of each window (EN 1991-1-2 Annex B, no forced draught; Q in MW). Law's flames, from which B.4.1's
+    // formulas come, are sized by the fuel's whole rate of burning, inside and out: once a compartment is fully
+    // involved, its burning rate shared among its windows by Av sqrt(h); before that, what burns outside.
     for (Vent& v : vents_) {
         if (v.leak || v.s.b != kOutside) continue;
         v.flameHrr += (v.flameNow - v.flameHrr) * std::min(1.0, h / 5.0);
-        v.flameLL = v.flameLf = v.flameEps = 0;
+        v.flameQ = v.flameLL = v.flameLf = v.flameEps = 0;
         v.flameTw = kAmbient;
-        if (!v.open || v.flameHrr < 1e3) continue;
-        const double heq = v.s.soffit - v.s.sill, av = v.s.width * heq, Q = v.flameHrr / 1e6;
-        v.flameLL = std::max(0.0, heq * (2.37 * std::pow(Q / (av * 0.45 * std::sqrt(kG * heq)), 2.0 / 3.0) - 1.0));
-        v.flameLf = v.flameLL + 0.5 * heq;
+        if (!v.open) continue;
+        const Comp& c = comps_[v.s.a];
+        const double heq = v.s.soffit - v.s.sill, av = v.s.width * heq;
+        double Q = v.flameHrr / 1e6;
+        if (c.oneZone && (c.phase == FirePhase::Developed || c.phase == FirePhase::Decay)) {
+            double all = 0;
+            for (int vi : c.vents) {
+                const Vent& u = vents_[vi];
+                if (u.open && !u.leak && u.s.b == kOutside)
+                    all += u.s.width * std::pow(std::max(0.0, u.s.soffit - u.s.sill), 1.5);
+            }
+            Q = std::max(Q, c.pyro / 1e6 * av * std::sqrt(heq) / all);
+        }
+        if (Q < 0.05) continue;
+        const double LL = heq * (2.37 * std::pow(Q / (av * 0.45 * std::sqrt(kG * heq)), 2.0 / 3.0) - 1.0);
+        if (LL <= 0) continue;
+        v.flameQ = Q;
+        v.flameLL = LL;
+        v.flameLf = LL + 0.5 * heq;
         v.flameTw = fromC(520.0 / (1.0 - 0.4725 * std::min(1.0, v.flameLf * v.s.width / Q)) + 20.0);
         v.flameEps = 1.0 - std::exp(-0.3 * (2.0 / 3.0) * heq);
     }
-    // Up the facade: the window above in the flame from this one (B.4.1: theta_z along the flame's axis).
+    // Up the facade: the window above, where the flame from this one reaches its lower part (B.4.1: theta_z along
+    // the flame's axis). Once it is open, the flame radiates on the fuel just inside and its gas comes in.
     for (Vent& v : vents_) {
-        if (v.above < 0 || v.flameLL <= 0) continue;
+        if (v.above < 0 || v.flameLf <= 0) continue;
         Vent& u = vents_[v.above];
-        const double Lx = 0.5 * (u.s.sill + u.s.soffit) - 0.5 * (v.s.sill + v.s.soffit);
+        const double Lx = u.s.sill + 0.25 * (u.s.soffit - u.s.sill) - 0.5 * (v.s.sill + v.s.soffit);
         if (Lx >= v.flameLf) continue;
-        const double Q = v.flameHrr / 1e6;
-        const double tz = fromC((toC(v.flameTw) - 20.0) * std::max(0.0, 1.0 - 0.4725 * Lx * v.s.width / Q) + 20.0);
+        const double tz =
+            fromC((toC(v.flameTw) - 20.0) * std::max(0.0, 1.0 - 0.4725 * Lx * v.s.width / v.flameQ) + 20.0);
         const Exposure e{tz, 25.0, v.flameEps * kSigma * pow4(tz) + (1.0 - v.flameEps) * kSigma * pow4(kAmbient)};
         if (e.qInc > u.outside.qInc) u.outside = e;
         if (!u.open) continue;
         Comp& c = comps_[u.s.a];
-        const double q = (e.qInc - kSigma * pow4(kAmbient)) * viewFactor(u.s.width, u.s.soffit - u.s.sill, 1.0);
+        const double q = (e.qInc - kSigma * pow4(kAmbient)) * viewFactor(u.s.width, u.s.soffit - u.s.sill, 0.5);
         if (q > c.ext) {
             c.ext = q;
-            c.extX = u.s.x - u.s.nx;
-            c.extY = u.s.y - u.s.ny;
+            c.extX = u.s.x - 0.5 * u.s.nx;
+            c.extY = u.s.y - 0.5 * u.s.ny;
         }
-        if (tz >= kFlameGas) c.pilot = true;
+        c.extGas = std::max(c.extGas, tz);
+        c.pilot = true;
     }
     // Fire next door, through open doorways, and from below through holes in the floor.
     for (const Vent& v : vents_) {
@@ -901,11 +939,14 @@ void ZoneFire::openings(double h) {
     // Glass heats until it falls out; a door chars through.
     for (Vent& v : vents_) {
         if (v.open || v.leak) continue;
-        const Exposure ea = sideExposure(v.s.a, v), eb = v.s.b >= 0 ? sideExposure(v.s.b, v) : v.outside;
+        const double zm = 0.5 * (v.s.sill + v.s.soffit);
+        Exposure ea = combine(sideExposure(v.s.a, v), localExposure(v.s.a, v.s.x, v.s.y, zm));
+        Exposure eb = v.s.b >= 0 ? combine(sideExposure(v.s.b, v), localExposure(v.s.b, v.s.x, v.s.y, zm)) : v.outside;
         if (v.s.kind == VentKind::Window) {
             const double q = netFlux(ea, v.paneT, kGlassEps) + netFlux(eb, v.paneT, kGlassEps);
             v.paneT += q * h / (kGlassRhoC * v.s.paneThickness);
-            if (v.paneT >= kGlassOut) v.open = true;
+            if (v.paneT >= kAmbient + kGlassCrack && (std::max(ea.gasT, eb.gasT) >= kGlassOut || v.paneT >= kGlassHot))
+                v.open = true;
         } else if (v.s.kind == VentKind::Door) {
             const Exposure& hot = adiabaticSurfaceTemperature(ea, kTimberEmissivity) >=
                                           adiabaticSurfaceTemperature(eb, kTimberEmissivity)
@@ -994,6 +1035,8 @@ void ZoneFire::publish() {
         o.lowerT = c.oneZone || c.lo.m <= 0 ? c.up.T : c.lo.T;
         o.layerHeight = c.oneZone ? 0.0 : c.hI;
         o.upperO2 = o2Share(U.o2, U.m) * (28.96 / 32.0);
+        const Gas& Lw = c.oneZone || c.lo.m <= 0 ? c.up : c.lo;
+        o.lowerO2 = o2Share(Lw.o2, Lw.m) * (28.96 / 32.0);
         const double vu = c.oneZone ? c.volume : c.volume - c.hI * c.area;
         o.extinction = vu > 1e-9 ? kExtinction * c.up.soot / vu : 0.0;
         o.emissivity = c.eps;

@@ -6,7 +6,10 @@
 #include "Fire/FireCurves.h"
 #include "Fire/FireMaterials.h"
 #include "Fire/MemberHeating.h"
+#include "Fire/ZoneFire.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -14,6 +17,33 @@ using namespace dc::fire;
 
 namespace {
 double minutes(double m) { return 60.0 * m; }
+
+// A concrete room (0.2 m walls, floor and ceiling) lx x ly x hz with one opening in its +x wall.
+struct Room {
+    ZoneFire f;
+    int c = 0, w = 0;
+};
+Room room(double lx, double ly, double hz, double ww, double sill, double soffit, VentKind kind, const FuelSpec& fuel) {
+    Room r;
+    CompartmentSpec s;
+    s.x1 = lx;
+    s.y1 = ly;
+    s.z1 = hz;
+    s.fuel = fuel;
+    r.c = r.f.addCompartment(s);
+    VentSpec v;
+    v.a = r.c;
+    v.kind = kind;
+    v.width = ww;
+    v.sill = sill;
+    v.soffit = soffit;
+    v.x = lx;
+    v.y = 0.5 * ly;
+    r.w = r.f.addVent(v);
+    return r;
+}
+// b = sqrt(rho c lambda) of the rooms' concrete at 20 C, as EN 1991-1-2 A(7) takes it.
+double concreteB() { return std::sqrt(concreteDensity(20) * concreteSpecificHeat(20) * concreteConductivity(20)); }
 }  // namespace
 
 TEST(the_standard_fire_curve_matches_iso_834) {
@@ -145,3 +175,295 @@ TEST(timber_chars_at_the_codes_rate_in_the_standard_fire) {
         CHECK_REL(d, charringRate1D() * minutes(m), 0.15);
     }
 }
+
+// ---- Compartment fires ----
+
+namespace {
+// An office room (6 x 4 x 3 m, a 2.35 x 1.5 m window: opening factor 0.04) burning from a t-squared start to out.
+struct OfficeRun {
+    double peakT = 0, peakTime = 0, flashover = -1, breath = 0, out = -1;
+    ZoneFire::Tally tally;
+    ParametricFire par;
+};
+OfficeRun officeRun() {
+    Room r = room(6, 4, 3, 2.35, 0.9, 2.4, VentKind::Open, fuelFor(Occupancy::Office));
+    r.f.ignite(r.c, 3, 2);
+    OfficeRun o;
+    const double av = 2.35 * 1.5;
+    for (double t = 0; t < minutes(150); t += 1.0) {
+        r.f.step(1.0);
+        const CompartmentState& s = r.f.state(r.c);
+        if (s.upperT > o.peakT) {
+            o.peakT = s.upperT;
+            o.peakTime = r.f.time();
+            o.breath = r.f.airIn(r.c) / (av * std::sqrt(1.5));
+        }
+        if (o.flashover < 0 && s.phase == FirePhase::Developed) o.flashover = r.f.time();
+        if (o.out < 0 && s.phase == FirePhase::Out) o.out = r.f.time();
+    }
+    o.tally = r.f.tally();
+    o.par = parametricFire(24, 108, av, 1.5, concreteB(), 0.8 * 420, minutes(20));
+    return o;
+}
+}  // namespace
+
+TEST(a_burning_office_follows_the_parametric_curve) {
+    const OfficeRun o = officeRun();
+    std::printf("    zone model: flashover %.1f min, peak %.0f C at %.1f min, out at %.1f min\n", o.flashover / 60,
+                toC(o.peakT), o.peakTime / 60, o.out / 60);
+    std::printf("    EN 1991-1-2 Annex A (b %.0f): peak %.0f C at %.1f min\n", o.par.b, o.par.thetaMax,
+                o.par.tmax * 60);
+    CHECK(o.flashover > 0);
+    CHECK(o.out > o.peakTime);
+    CHECK_NEAR(toC(o.peakT), o.par.thetaMax, 150.0);
+    CHECK_NEAR(o.peakTime / 3600.0, o.par.tmax, 0.4 * o.par.tmax);
+}
+
+TEST(a_fully_involved_room_breathes_half_av_root_h) {
+    // Kawagoe's and Rockett's analysis: air in, kg/s, about 0.5 Av sqrt(H) once the gas is well above 300 C.
+    const OfficeRun o = officeRun();
+    std::printf("    air in at the peak: %.3f Av sqrt(H) kg/s\n", o.breath);
+    CHECK(o.breath > 0.40 && o.breath < 0.60);
+}
+
+TEST(fuel_given_off_is_burnt_inside_or_out_or_left) {
+    const OfficeRun o = officeRun();
+    const ZoneFire::Tally& t = o.tally;
+    std::printf("    of %.0f MJ: %.0f inside, %.0f outside, %.0f unburnt\n", t.given / 1e6, t.inside / 1e6,
+                t.outside / 1e6, t.unburnt / 1e6);
+    CHECK_REL(t.inside + t.outside + t.unburnt, t.given, 1e-6);
+    CHECK_REL(t.given, 0.8 * 420e6 * 24, 0.01);  // all the fire load
+}
+
+TEST(a_steady_fire_heats_its_smoke_layer_as_mqh_predicts) {
+    // McCaffrey, Quintiere and Harkleroad (1981): dT = 6.85 (Q^2 / (Av sqrt(H) hk At))^(1/3), kW and m, hk =
+    // sqrt(k rho c / t) before the walls are heated through. A 400 kW fire in a 4 x 4 x 2.4 m room with a door.
+    FuelSpec fuel;
+    fuel.loadDensity = 1e9;
+    fuel.growthTime = 10;
+    fuel.fireArea = 1.6;  // a 400 kW burner
+    Room r = room(4, 4, 2.4, 0.8, 0, 2.0, VentKind::Open, fuel);
+    r.f.ignite(r.c, 2, 2);
+    for (double t = 0; t < minutes(10); t += 1.0) r.f.step(1.0);
+    const double hk = std::sqrt(concreteConductivity(20) * concreteDensity(20) * concreteSpecificHeat(20) /
+                                minutes(10)) / 1e3;
+    const double At = 2 * 16 + 16 * 2.4 - 1.6, avh = 1.6 * std::sqrt(2.0);
+    const double mqh = 6.85 * std::cbrt(400.0 * 400.0 / (avh * hk * At));
+    const double dT = r.f.state(r.c).upperT - kAmbient;
+    std::printf("    upper layer +%.0f K at 10 min, MQH +%.0f K; layer at %.2f m\n", dT, mqh,
+                r.f.state(r.c).layerHeight);
+    CHECK_REL(dT, mqh, 0.3);
+}
+
+TEST(a_room_flashes_over_within_the_correlations_heat_release) {
+    // The heat release at flashover by Thomas (1981), 7.8 At + 378 Av sqrt(H) kW; by Babrauskas (1980), 750 Av
+    // sqrt(H); and by McCaffrey, Quintiere and Harkleroad (1981), 610 (hk At Av sqrt(H))^0.5 with hk = sqrt(k rho c
+    // / t). A fast fire in a 4 x 4 x 2.4 m concrete room with a door.
+    Room r = room(4, 4, 2.4, 0.8, 0, 2.0, VentKind::Open, fuelFor(Occupancy::Shopping));
+    r.f.ignite(r.c, 2, 2);
+    double qfo = -1;
+    for (double t = 0; t < minutes(30) && qfo < 0; t += 1.0) {
+        const double q = r.f.state(r.c).pyrolysis;
+        r.f.step(1.0);
+        if (r.f.state(r.c).phase == FirePhase::Developed) qfo = q / 1e3;
+    }
+    const double At = 2 * 16 + 16 * 2.4 - 1.6, avh = 1.6 * std::sqrt(2.0);
+    const double hk = std::sqrt(concreteConductivity(20) * concreteDensity(20) * concreteSpecificHeat(20) /
+                                r.f.time()) / 1e3;
+    const double thomas = 7.8 * At + 378 * avh, babrauskas = 750 * avh, mqh = 610 * std::sqrt(hk * At * avh);
+    std::printf("    flashover at %.0f kW (%.1f min); Thomas %.0f, Babrauskas %.0f, MQH %.0f kW\n", qfo,
+                r.f.time() / 60, thomas, babrauskas, mqh);
+    CHECK(qfo > 0.75 * std::min({thomas, babrauskas, mqh}) && qfo < 1.25 * std::max({thomas, babrauskas, mqh}));
+}
+
+TEST(window_glass_falls_out_in_a_hot_layer) {
+    // Single panes fell out with the gas at 450-600 C (Hassani, Shields and Silcock 1994/95). The window is wholly
+    // in the smoke layer when that is past 500 C, whose gas then stands against it.
+    Room r = room(4, 4, 2.4, 0.8, 0, 2.0, VentKind::Open, fuelFor(Occupancy::Dwelling));
+    VentSpec w;
+    w.a = r.c;
+    w.kind = VentKind::Window;
+    w.width = 1.2;
+    w.sill = 0.9;
+    w.soffit = 2.1;
+    w.x = 2;
+    w.y = 4;
+    w.nx = 0;
+    w.ny = 1;
+    const int wi = r.f.addVent(w);
+    r.f.ignite(r.c, 2, 2);
+    double gas = -1, before = kAmbient;
+    for (double t = 0; t < minutes(40) && gas < 0; t += 1.0) {
+        before = r.f.state(r.c).upperT;
+        r.f.step(1.0);
+        if (r.f.vent(wi).open) gas = std::max(before, r.f.state(r.c).upperT);
+    }
+    std::printf("    the pane fell out with the gas at %.0f C\n", toC(gas));
+    CHECK(gas > fromC(450) && gas < fromC(650));
+}
+
+TEST(fire_spreads_through_a_doorway_after_flashover) {
+    ZoneFire f;
+    CompartmentSpec s;
+    s.x1 = 4;
+    s.y1 = 4;
+    s.z1 = 2.4;
+    s.fuel = fuelFor(Occupancy::Dwelling);
+    const int a = f.addCompartment(s);
+    s.x0 = 4;
+    s.x1 = 8;
+    const int b = f.addCompartment(s);
+    VentSpec v;
+    v.a = a;
+    v.b = kOutside;
+    v.width = 1.5;
+    v.sill = 0.9;
+    v.soffit = 2.1;
+    v.x = 2;
+    v.y = 0;
+    v.nx = 0;
+    v.ny = -1;
+    f.addVent(v);
+    v.a = b;
+    v.x = 6;
+    f.addVent(v);
+    VentSpec d;
+    d.a = a;
+    d.b = b;
+    d.width = 0.9;
+    d.sill = 0;
+    d.soffit = 2.0;
+    d.x = 4;
+    d.y = 2;
+    f.addVent(d);
+    f.ignite(a, 1, 2);
+    double fa = -1;
+    for (double t = 0; t < minutes(60); t += 1.0) {
+        f.step(1.0);
+        if (fa < 0 && f.state(a).phase == FirePhase::Developed) fa = f.time();
+        if (f.state(b).phase != FirePhase::None) break;
+    }
+    std::printf("    room A flashed over at %.1f min, room B caught at %.1f min\n", fa / 60,
+                f.state(b).ignitionTime / 60);
+    CHECK(fa > 0);
+    CHECK(f.state(b).ignitionTime > fa);
+}
+
+TEST(fire_climbs_the_facade_window_to_window) {
+    // Two flats, one over the other, windows in line; the lower one's is broken. Its flames break the glass above
+    // and light the room behind it.
+    ZoneFire f;
+    CompartmentSpec s;
+    s.x1 = 4;
+    s.y1 = 4;
+    s.z1 = 2.6;
+    s.fuel = fuelFor(Occupancy::Dwelling);
+    const int lo = f.addCompartment(s);
+    s.z0 = 2.9;
+    s.z1 = 5.5;
+    const int up = f.addCompartment(s);
+    VentSpec v;
+    v.a = lo;
+    v.kind = VentKind::Open;
+    v.width = 1.5;
+    v.sill = 0.9;
+    v.soffit = 2.4;
+    v.x = 4;
+    v.y = 2;
+    f.addVent(v);
+    v.a = up;
+    v.kind = VentKind::Window;
+    v.sill = 3.8;
+    v.soffit = 5.3;
+    const int wu = f.addVent(v);
+    f.ignite(lo, 2, 2);
+    double broke = -1;
+    for (double t = 0; t < minutes(90); t += 1.0) {
+        f.step(1.0);
+        if (broke < 0 && f.vent(wu).open) broke = f.time();
+        if (f.state(up).phase != FirePhase::None) break;
+    }
+    std::printf("    the window above broke at %.1f min, the flat above caught at %.1f min\n", broke / 60,
+                f.state(up).ignitionTime / 60);
+    CHECK(broke > 0);
+    CHECK(f.state(up).ignitionTime > broke);
+}
+
+TEST(a_floor_of_bays_steps_fast_enough_for_the_game) {
+    // Four storeys of 4 x 4 bays (8 x 8 m, open plan, windows all round): 64 compartments, a fire in one corner.
+    ZoneFire f;
+    int id[4][4][4];
+    for (int k = 0; k < 4; ++k)
+        for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < 4; ++i) {
+                CompartmentSpec s;
+                s.x0 = 8 * i;
+                s.x1 = s.x0 + 8;
+                s.y0 = 8 * j;
+                s.y1 = s.y0 + 8;
+                s.z0 = 3.5 * k;
+                s.z1 = s.z0 + 3.2;
+                s.wallArea = 0;
+                id[k][j][i] = f.addCompartment(s);
+            }
+    for (int k = 0; k < 4; ++k)
+        for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < 4; ++i) {
+                VentSpec v;
+                v.a = id[k][j][i];
+                v.sill = 3.5 * k;
+                v.soffit = v.sill + 2.7;  // under the beams
+                v.width = 8;
+                if (i < 3) {
+                    v.b = id[k][j][i + 1];
+                    v.x = 8 * (i + 1);
+                    v.y = 8 * j + 4;
+                    v.nx = 1;
+                    v.ny = 0;
+                    f.addVent(v);
+                }
+                if (j < 3) {
+                    v.b = id[k][j + 1][i];
+                    v.x = 8 * i + 4;
+                    v.y = 8 * (j + 1);
+                    v.nx = 0;
+                    v.ny = 1;
+                    f.addVent(v);
+                }
+                VentSpec w;
+                w.a = v.a;
+                w.kind = VentKind::Window;
+                w.width = 6;
+                w.sill = 3.5 * k + 0.9;
+                w.soffit = 3.5 * k + 2.8;
+                if (i == 0 || i == 3) {
+                    w.x = i == 0 ? 0 : 32;
+                    w.y = 8 * j + 4;
+                    w.nx = i == 0 ? -1 : 1;
+                    w.ny = 0;
+                    f.addVent(w);
+                }
+                if (j == 0 || j == 3) {
+                    w.x = 8 * i + 4;
+                    w.y = j == 0 ? 0 : 32;
+                    w.nx = 0;
+                    w.ny = j == 0 ? -1 : 1;
+                    f.addVent(w);
+                }
+            }
+    f.ignite(id[0][0][0], 2, 2);
+    const auto t0 = std::chrono::steady_clock::now();
+    int maxIt = 0;
+    for (double t = 0; t < minutes(60); t += 1.0) {
+        f.step(1.0);
+        maxIt = std::max(maxIt, f.lastIterations());
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    int burning = 0;
+    for (int c = 0; c < f.compartmentCount(); ++c) burning += f.state(c).phase != FirePhase::None;
+    std::printf("    %.3f ms per fire second; %d of %d bays caught in an hour; Newton up to %d\n", ms / 3600, burning,
+                f.compartmentCount(), maxIt);
+    CHECK(burning > 1);
+    CHECK(ms / 3600 < 2.0);
+}
+
