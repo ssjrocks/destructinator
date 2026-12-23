@@ -63,8 +63,9 @@ to the game.
 The tool wheel opens while its key is held. Mouse movement then aims the wheel instead of the view: it adds up from
 the wheel's centre, held within 6 look units (about 85 mouse counts; look input is 0.07 a count, BaseInput.ini), and
 within 2 (about 30 counts) of the centre it points at nothing, so letting go there keeps the tool in hand. The eight
-tools sit clockwise from the top in their number order; letting go picks the one pointed at. 1-8 and the mouse wheel
-still pick tools directly.
+tools sit clockwise from the top in their number order, each with its setting; letting go picks the one pointed at. 1-8
+and the mouse wheel still pick tools directly. Shift and the mouse wheel change the setting of the tool in hand, Ctrl
+and the wheel C4's detonator delay (docs/tools.md).
 
 Mouse sensitivity and inverted look are applied where the look input turns the view
 (`ADestructCharacter::ApplyLook`), so they act on every look the player makes and nothing else.
@@ -73,7 +74,7 @@ Mouse sensitivity and inverted look are applied where the look input turns the v
 
 While playing (hidden under the menus, except notices):
 
-- top left: the tool card (its number, name, a line on what it is, and its status as it works: section cut, charge
+- top left: the tool card (its number, name, setting, a line on what it is, and its status as it works: section cut, charge
   placed); under it chips for the modes that are on (time scale, structures frozen, free camera, in the crane,
   inspect); in inspect mode a panel with what the crosshair is on (building, distance, the member's role, section,
   grade, forces, utilisation, damage) and the key to the inspect colours (blue idle, green at half capacity, yellow
@@ -136,7 +137,7 @@ greyed out, until those arrive (DESIGN.md section 11).
 
 The `ui` script commands (listed in `DestructGameMode.h`) drive the screens as a player does and log what is on them
 (`DcUI:` lines): `ui state`, `ui lines`, `ui press LABEL` (runs a button), `ui click LABEL` (a mouse click through
-Slate's hit testing; needs a rendered frame), `ui key KEY`, `ui wheel open | aim DX DY | close`, `ui set KEY VALUE`,
+Slate's hit testing; needs a rendered frame), `ui key KEY` (`Shift+KEY`, `Ctrl+KEY` with that key held), `ui wheel open | aim DX DY | close`, `ui set KEY VALUE`,
 `ui reset`, `ui settings`, `ui look DX DY` and `ui turned`, `ui notice TEXT`, `ui spawn N`.
 
 - `tools/scripts/ui_flow.txt` (run with `-DcMenu`): the game starts at the main menu; the map picker plays the test

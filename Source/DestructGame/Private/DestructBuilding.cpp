@@ -1602,6 +1602,13 @@ double ADestructBuilding::MemberWidth(int32 Member) const {
     return M.sections[M.members[Member].section].width;
 }
 
+double ADestructBuilding::MemberPlate(int32 Member) const {
+    const Model& M = Frame->model();
+    const Section& S = M.sections[M.members[Member].section];
+    const double T = FMath::Max(S.web, S.flange);
+    return T > 0 ? T : FMath::Min(S.depth, S.width);
+}
+
 bool ADestructBuilding::MemberIsWall(int32 Member) const {
     return Frame->model().members[Member].role == MemberRole::Wall;
 }

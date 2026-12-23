@@ -41,8 +41,18 @@ public:
     // The blast of KgTnt of TNT at At (cm) on you: thrown by the impulse on your front, and the view shaken.
     void TakeBlast(const FVector& At, double KgTnt);
 
-    float PlacedC4Kg() const { return Charges.Num() * kC4BlockKg; }
+    float PlacedC4Kg() const;
     void SelectTool(int32 Index);
+    // The tool settings (docs/tools.md): Shift and the mouse wheel step the setting of the tool in the hand, wheel up for
+    // the larger. Each tool keeps its own; SetToolOption clamps to the choices there are.
+    int32 ToolOption(EDestructTool Which) const { return Options[static_cast<int32>(Which)]; }
+    const FDestructToolOption& ToolChoice(EDestructTool Which) const { return DestructToolOptions(Which)[ToolOption(Which)]; }
+    void SetToolOption(int32 Option);
+    // The detonator on the C4 charges placed next: a step of DetonatorDelaysMs (Ctrl and the mouse wheel).
+    int32 C4DelayMs() const { return DetonatorDelaysMs()[DelayStep]; }
+    void SetC4Delay(int32 Step);
+    FString ToolSettingText(EDestructTool Which) const;  // a tool's setting for the HUD, C4's delay with it
+    FDestructToolSpec ToolSpec() const { return DestructToolWith(Tool, ToolOption(Tool)); }  // as set
     void SetFlying(bool bFly);
     void SetInspect(bool bOn);
     void SetTimeScale(float Scale);
@@ -87,6 +97,8 @@ private:
     void Alt();
     void NextTool();
     void PrevTool();
+    bool StepC4Delay(int32 By);     // with Ctrl held and C4 in the hands, the same for its detonator's delay
+    bool StepToolOption(int32 By);  // with Shift held (and not in a cab): true if it was, and the setting stepped
     void ToggleInspect();
     void ToggleFly();
     void Slower();
@@ -118,7 +130,10 @@ private:
     void UseTool(float DeltaSeconds);
     void PlaceCharge();
     void HaulBall();
-    void Detonate();
+    void Detonate();  // fires the detonators of every charge placed: each goes off once its delay is up
+    void StepCharges(double Dt);
+    struct FCharge;
+    void SetOff(const TArray<FCharge>& Due);
     // The sparks, dust and glow where the tool works the member (Blows: the blows landed this frame), as the
     // material and how fast the tool takes it away (Rate, m^2/s) make them.
     void ToolEffects(float DeltaSeconds, int32 Blows, EDestructMaterial Material, double Rate);
@@ -135,6 +150,12 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UInputAction>> ToolKeys;
 
+    // What this use of the tool has done so far, logged as it is let go (tests compare the settings by it).
+    struct FToolTally {
+        double Seconds = 0, AreaM2 = 0, ImpulseNs = 0;  // the section taken away, the blows' impulse in all
+        int32 Blows = 0;
+    } Tally;
+    int32 Options[static_cast<int32>(EDestructTool::Count)];  // each tool's choice of DestructToolOptions
     bool bUsing = false;
     float BlowTimer = 0.f;
     float ShakeCm = 0.f, ShakeLeft = 0.f, ShakeTime = 0.f;
@@ -158,6 +179,12 @@ private:
         int32 Slab = INDEX_NONE;  // or on a floor slab
         TWeakObjectPtr<AActor> Mesh;
         TWeakObjectPtr<ADestructBoat> Boat;  // or on a boat's hull
+        double Kg = kC4BlockKg;
+        int32 DelayMs = 0;
+        bool bFired = false;
+        double FireIn = 0;  // s until it goes off, once fired
+        FVector At() const;  // cm
     };
     TArray<FCharge> Charges;
+    int32 DelayStep = 0;
 };

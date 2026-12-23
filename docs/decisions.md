@@ -2,6 +2,24 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-24: tools have settings, from makers' figures, and the defaults stay as they were
+
+Shift and the mouse wheel change the setting of the tool in hand (docs/tools.md has every figure and source).
+
+- **Sizes that are sold, not a slider.** Discs, breakers, tips, rods, M112 blocks and balls come in sizes with published
+  power, impact energy, oxygen or mass, so a setting can be checked against a data sheet. Hammers and sledges are the
+  exception: no measured head speeds were found, so a swing of constant work and steady power sets them.
+- **Each default gives the rates the tools had.** The others scale from it: grinders by motor power over kerf, breakers by
+  impact power, lances by oxygen. A setting then says how tools compare, and the game's calibration stays in one place.
+- **Torch tips differ in the plate they can cut, not in speed.** That is how the maker's chart works. The chart's speeds by
+  thickness were left out, because following them would have changed the default tip.
+- **A grinder goes only as deep as its disc reaches in solid sections**, the default one too. It could cut through a
+  concrete column before, which no hand grinder does.
+- **Detonator delays are a maker's series** (Dyno Nobel's NONEL MS, 0 to 1000 ms), chosen as each charge is placed. One
+  press fires them all, as with real in-hole delays, so a blast can't cut off the charges after it.
+- **Wrecking balls up to 8,000 lb**, from OSHA's limits (half the crane's rated load, a quarter of its line's strength)
+  and the crane's own measured tipping load.
+
 ## 2026-12-24: debris jammed under fallen floors isn't thrown: a limit on what the contact solver carries over
 
 - **The fault.** In most fellings of the steel tower some piece of the heap left at 60 to 150 m/s, up to 190 m away or

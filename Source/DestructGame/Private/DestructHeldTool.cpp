@@ -129,14 +129,19 @@ void UDestructHeldTool::Clear() {
     FlameInner = FlameOuter = nullptr;
 }
 
-void UDestructHeldTool::Show(EDestructTool Tool) {
-    if (Tool == Current) return;
+void UDestructHeldTool::Show(EDestructTool Tool, int32 Setting) {
+    if (Tool == Current && Setting == CurrentSetting) return;
     Clear();
     Current = Tool;
+    CurrentSetting = Setting;
     SwingDeg = 0.f;
     SpinRate = SpinAngle = Burn = 0.f;
     bReported = false;  // (Report covers this tool only)
     if (Tool == EDestructTool::Count) return;
+    const TArray<FDestructToolOption>& Options = DestructToolOptions(Tool);
+    const FDestructToolOption Choice = Options.IsValidIndex(Setting) ? Options[Setting] : FDestructToolOption();
+    const double K = Choice.ModelScale;  // the part that changes size, against the default setting's
+    FlameScale = K;
     // Sizes in cm, in the hand's space: x forward from the eye, y to the right, z up. Cylinders and cones run
     // along their own z; a pitch of 90 lays one along x, a roll of 90 along y.
     const FRotator AlongX(90, 0, 0), AlongY(0, 0, 90), JetAlongX(-90, 0, 0);
@@ -151,10 +156,17 @@ void UDestructHeldTool::Show(EDestructTool Tool) {
             Hand = Pivot(this, HandAt, FRotator(0, -37, 0));
             Swing = Pivot(Hand, FVector::ZeroVector);
             P(Swing, EShape::Cylinder, FVector(0, 0, 8), FRotator::ZeroRotator, FVector(3, 3, 32), kWood);
-            P(Swing, EShape::Cube, FVector(1.5, 0, 26), FRotator::ZeroRotator, FVector(11, 3.2, 3.2), kToolSteel);
-            P(Swing, EShape::Cylinder, FVector(7.5, 0, 26), AlongX, FVector(3.4, 3.4, 1.6), kToolSteel);
-            P(Swing, EShape::Cube, FVector(-6.5, 0, 27.5), FRotator(-25, 0, 0), FVector(6, 2.6, 1.4), kToolSteel);
-            End = Pivot(Swing, FVector(8.5, 0, 26));
+            if (Choice.MassKg > 1.0) {
+                // The club hammer: a square block of a head, its two faces alike.
+                P(Swing, EShape::Cube, FVector(0, 0, 26), FRotator::ZeroRotator, FVector(11, 4.6, 4.6), kDarkSteel);
+                P(Swing, EShape::Cube, FVector(0, 0, 26), FRotator::ZeroRotator, FVector(11.6, 4.0, 4.0), kToolSteel);
+                End = Pivot(Swing, FVector(5.8, 0, 26));
+            } else {
+                P(Swing, EShape::Cube, FVector(1.5, 0, 26), FRotator::ZeroRotator, FVector(11, 3.2, 3.2) * K, kToolSteel);
+                P(Swing, EShape::Cylinder, FVector(1.5 + 6.0 * K, 0, 26), AlongX, FVector(3.4, 3.4, 1.6) * K, kToolSteel);
+                P(Swing, EShape::Cube, FVector(1.5 - 8.0 * K, 0, 26 + 1.5 * K), FRotator(-25, 0, 0), FVector(6, 2.6, 1.4) * K, kToolSteel);
+                End = Pivot(Swing, FVector(1.5 + 7.0 * K, 0, 26));
+            }
             SwingDeg = 15.f;
             break;
         }
@@ -164,12 +176,28 @@ void UDestructHeldTool::Show(EDestructTool Tool) {
             Hand = Pivot(this, HandAt, FRotator(0, -8, 0));
             Swing = Pivot(Hand, FVector::ZeroVector);
             P(Swing, EShape::Cylinder, FVector(0, 0, 22), FRotator::ZeroRotator, FVector(3.6, 3.6, 80), kWood);
-            P(Swing, EShape::Cube, FVector(1, 0, 66), FRotator::ZeroRotator, FVector(20, 8.5, 8.5), kDarkSteel);
-            End = Pivot(Swing, FVector(11, 0, 66));
+            P(Swing, EShape::Cube, FVector(1, 0, 66), FRotator::ZeroRotator, FVector(20, 8.5, 8.5) * K, kDarkSteel);
+            End = Pivot(Swing, FVector(1 + 10.0 * K, 0, 66));
             SwingDeg = 35.f;
             break;
         }
         case EDestructTool::Jackhammer: {
+            if (K < 0.9) {
+                // The smaller hammers: a motor body with a handle behind it and a grip in front, held up in both hands.
+                HandAt = FVector(30, 18, -22);
+                Hand = Pivot(this, HandAt, FRotator(12, -15, 0));
+                Swing = Pivot(Hand, FVector::ZeroVector);
+                const double L = 36 * K, D = 13 * K, Bit = 30 * K + 6;
+                P(Swing, EShape::Cylinder, FVector(-3, 0, -2), FRotator::ZeroRotator, FVector(3.6, 3.6, 12), kRubber);
+                P(Swing, EShape::Cube, FVector(2, 0, 2), FRotator::ZeroRotator, FVector(10, 0.7 * D, 0.7 * D), kDarkSteel);
+                P(Swing, EShape::Cylinder, FVector(6 + 0.5 * L, 0, 2), AlongX, FVector(D, D, L), kOrange);
+                P(Swing, EShape::Cylinder, FVector(6 + L, -0.5 * D - 4, 2), AlongY, FVector(3, 3, 11), kRubber);
+                P(Swing, EShape::Cylinder, FVector(9 + L, 0, 2), AlongX, FVector(0.5 * D, 0.5 * D, 7), kDarkSteel);
+                P(Swing, EShape::Cylinder, FVector(12 + L + 0.5 * Bit, 0, 2), AlongX, FVector(3 * K, 3 * K, Bit), kToolSteel);
+                P(Swing, EShape::Cone, FVector(14 + L + Bit, 0, 2), FRotator(-90, 0, 0), FVector(3 * K, 3 * K, 4), kToolSteel);
+                End = Pivot(Swing, FVector(16 + L + Bit, 0, 2));
+                break;
+            }
             // A 30 kg breaker, both hands on its T handle low on the right, the bit reaching in to the crosshair about
             // a metre out (seen from behind and above, not end on).
             HandAt = FVector(24, 20, -32);
@@ -187,22 +215,25 @@ void UDestructHeldTool::Show(EDestructTool Tool) {
             break;
         }
         case EDestructTool::AngleGrinder: {
-            // A 125 mm grinder: the motor in the right hand, the side handle in the left, the disc's plane upright
-            // and along the view, so it cuts what the player looks at.
+            // An angle grinder, 125 mm unless set otherwise (its disc by K, its body by its weight): the motor in the
+            // right hand, the side handle in the left, the disc's plane upright and along the view, so it cuts
+            // what the player looks at.
             HandAt = FVector(30, 14, -20);
             Hand = Pivot(this, HandAt, FRotator(-8, -6, 0));
             Swing = Pivot(Hand, FVector::ZeroVector);
-            P(Swing, EShape::Cylinder, FVector(6, 0, 0), AlongX, FVector(6.5, 6.5, 24), kTeal);
-            P(Swing, EShape::Cylinder, FVector(-8, 0, 0), AlongX, FVector(5.6, 5.6, 5), kRubber);
-            P(Swing, EShape::Cube, FVector(21, 0, 0), FRotator::ZeroRotator, FVector(7, 6, 7), kDarkSteel);
-            P(Swing, EShape::Cylinder, FVector(21, -8.5, 0), AlongY, FVector(3, 3, 11), kRubber);
-            P(Swing, EShape::Cube, FVector(20, 5.6, 3.5), FRotator::ZeroRotator, FVector(9, 1.0, 7), kDarkSteel);  // guard
-            Spinner = Pivot(Swing, FVector(24, 5, -1));
-            P(Spinner, EShape::Cylinder, FVector::ZeroVector, AlongY, FVector(12.5, 12.5, 0.35), kDisc);
-            P(Spinner, EShape::Cube, FVector(0, 0.25, 0), FRotator::ZeroRotator, FVector(11, 0.2, 1.4), kDiscMark);
-            P(Spinner, EShape::Cube, FVector(0, 0.25, 0), FRotator::ZeroRotator, FVector(1.4, 0.2, 11), kDiscMark);
+            const double B = Choice.MassKg > 0 ? FMath::Pow(Choice.MassKg / 2.1, 1.0 / 3.0) : 1.0;
+            const FVector Disc(24 * B, 5 * B, -B);
+            P(Swing, EShape::Cylinder, FVector(6, 0, 0) * B, AlongX, FVector(6.5, 6.5, 24) * B, kTeal);
+            P(Swing, EShape::Cylinder, FVector(-8, 0, 0) * B, AlongX, FVector(5.6, 5.6, 5) * B, kRubber);
+            P(Swing, EShape::Cube, FVector(21, 0, 0) * B, FRotator::ZeroRotator, FVector(7, 6, 7) * B, kDarkSteel);
+            P(Swing, EShape::Cylinder, FVector(21, -8.5, 0) * B, AlongY, FVector(3, 3, 11), kRubber);
+            P(Swing, EShape::Cube, Disc + FVector(-4 * K, 0.6, 4.5 * K), FRotator::ZeroRotator, FVector(9 * K, 1.0, 7 * K), kDarkSteel);  // guard
+            Spinner = Pivot(Swing, Disc);
+            P(Spinner, EShape::Cylinder, FVector::ZeroVector, AlongY, FVector(12.5 * K, 12.5 * K, 0.35), kDisc);
+            P(Spinner, EShape::Cube, FVector(0, 0.25, 0), FRotator::ZeroRotator, FVector(11 * K, 0.2, 1.4), kDiscMark);
+            P(Spinner, EShape::Cube, FVector(0, 0.25, 0), FRotator::ZeroRotator, FVector(1.4, 0.2, 11 * K), kDiscMark);
             P(Spinner, EShape::Cylinder, FVector(0, 0.4, 0), AlongY, FVector(2.6, 2.6, 0.6), kDarkSteel);  // nut
-            End = Pivot(Swing, FVector(30, 5, -4));
+            End = Pivot(Swing, Disc + FVector(6 * K, 0, -3 * K));
             break;
         }
         case EDestructTool::OxyTorch: {
@@ -230,7 +261,7 @@ void UDestructHeldTool::Show(EDestructTool Tool) {
             Swing = Pivot(Hand, FVector::ZeroVector);
             P(Swing, EShape::Cylinder, FVector(0, 0, 0), AlongX, FVector(4.2, 4.2, 20), kOrange);
             P(Swing, EShape::Cube, FVector(2, 0, 3), FRotator::ZeroRotator, FVector(5, 1.2, 2), kDarkSteel);
-            P(Swing, EShape::Cylinder, FVector(70, 0, 0), AlongX, FVector(2.2, 2.2, 120), {{0.30f, 0.22f, 0.16f}, 0.6f, 0.6f});
+            P(Swing, EShape::Cylinder, FVector(70, 0, 0), AlongX, FVector(2.2 * K, 2.2 * K, 120), {{0.30f, 0.22f, 0.16f}, 0.6f, 0.6f});
             FlameInner = Flame(Swing, FVector(130, 0, 0), JetAlongX, FVector(3, 3, 3));
             FlameOuter = Flame(Swing, FVector(129, 0, 0), JetAlongX, FVector(6, 6, 8));
             End = Pivot(Swing, FVector(133, 0, 0));
@@ -241,7 +272,14 @@ void UDestructHeldTool::Show(EDestructTool Tool) {
             HandAt = FVector(34, 16, -16);
             Hand = Pivot(this, HandAt, FRotator(-8, -14, 0));
             Swing = Pivot(Hand, FVector::ZeroVector);
-            P(Swing, EShape::Cube, FVector(8, 0, 0), FRotator::ZeroRotator, FVector(28, 5, 3.8), kC4);
+            // More blocks lie four to a layer, the stack held lower so its top stays where one block is.
+            const int32 Blocks = FMath::Max(Choice.Blocks, 1), Across = FMath::Min(Blocks, 4), Layers = (Blocks + 3) / 4;
+            for (int32 I = 0; I < Blocks; ++I) {
+                const int32 Row = I / 4, In = FMath::Min(Blocks - 4 * Row, 4);
+                P(Swing, EShape::Cube,
+                  FVector(8, 5.2 * (I % 4 - 0.5 * (In - 1)) + 1.8 * (Across - 1), 4.0 * Row - 3.4 * (Layers - 1)),
+                  FRotator::ZeroRotator, FVector(28, 5, 3.8), kC4);
+            }
             P(this, EShape::Cube, FVector(32, -17, -15), FRotator(10, 10, 0), FVector(4, 6, 10), kOlive);
             P(this, EShape::Cylinder, FVector(32.5, -17, -9.5), FRotator(10, 10, 0), FVector(1.6, 1.6, 1.2), kRed);
             P(this, EShape::Cylinder, FVector(30, -15, -5), FRotator(10, 10, 0), FVector(0.5, 0.5, 12), kDarkSteel);
@@ -314,9 +352,9 @@ void UDestructHeldTool::Animate(float Dt, bool bUsing, float BlowPhase, float Sp
             Burn = FMath::FInterpTo(Burn, bUsing ? 1.f : 0.f, Dt, 6.f);
             const float Flicker = 0.85f + 0.3f * Rand();
             SetFlame(FlameInner, FLinearColor(1.0f, 0.85f + 0.1f * Burn, 0.55f + 0.3f * Burn), (2e3f + 2e5f * Burn) * Flicker,
-                     FVector(2.6f + 1.f * Burn, 2.6f + 1.f * Burn, 3.f + 2.f * Burn));
+                     FVector(2.6f + 1.f * Burn, 2.6f + 1.f * Burn, 3.f + 2.f * Burn) * FlameScale);
             SetFlame(FlameOuter, FLinearColor(1.0f, 0.45f, 0.12f), (5e2f + 5e4f * Burn) * Flicker,
-                     FVector(4.f + 4.f * Burn, 4.f + 4.f * Burn, (4.f + 14.f * Burn) * Flicker));
+                     FVector(4.f + 4.f * Burn, 4.f + 4.f * Burn, (4.f + 14.f * Burn) * Flicker) * FlameScale);
             break;
         }
         default:

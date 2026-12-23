@@ -60,10 +60,21 @@ void SDestructHudOverlay::Construct(const FArguments& InArgs) {
                                 .Text_Lambda([H] { return FText::AsNumber(Read(H).ToolNumber); })]]] +
              SHorizontalBox::Slot().FillWidth(1)
                  [SNew(SVerticalBox) +
-                  SVerticalBox::Slot().AutoHeight()[SNew(STextBlock)
-                                                        .Font(Font(20, "Bold"))
-                                                        .ColorAndOpacity(TextColour)
-                                                        .Text_Lambda([H] { return T(Read(H).ToolName); })] +
+                  SVerticalBox::Slot().AutoHeight()
+                      [SNew(SHorizontalBox) +
+                       SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[SNew(STextBlock)
+                                                                                    .Font(Font(20, "Bold"))
+                                                                                    .ColorAndOpacity(TextColour)
+                                                                                    .Text_Lambda([H] { return T(Read(H).ToolName); })] +
+                       SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(10, 0, 0, 0)
+                           [SNew(SBorder)
+                                .BorderImage(Brush(EBrush::Chip))
+                                .Padding(FMargin(8, 2))
+                                .Visibility_Lambda([H] { return Shown(!Read(H).ToolSetting.IsEmpty()); })
+                                    [SNew(STextBlock)
+                                         .Font(Font(13, "Bold"))
+                                         .ColorAndOpacity(AccentColour)
+                                         .Text_Lambda([H] { return T(Read(H).ToolSetting); })]]] +
                   SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 0)[SNew(STextBlock)
                                                                             .Font(Font(12))
                                                                             .ColorAndOpacity(DimColour)
@@ -185,9 +196,18 @@ void SDestructHudOverlay::Construct(const FArguments& InArgs) {
 void SDestructToolWheel::Construct(const FArguments& InArgs) {
     const TWeakObjectPtr<ADestructHUD> H = InArgs._Hud;
     const int32 N = static_cast<int32>(EDestructTool::Count);
-    constexpr float R = 240.f, CardW = 178.f, CardH = 64.f, Size = 2 * R + CardW + 24.f, Mid = Size / 2;
+    constexpr float R = 240.f, CardW = 178.f, CardH = 68.f, Size = 2 * R + CardW + 24.f, Mid = Size / 2;
     static const FSlateRoundedBoxBrush Disc(FLinearColor(0.01f, 0.011f, 0.014f, 0.62f), R + 20.f, FLinearColor(1.f, 1.f, 1.f, 0.08f),
                                             1.f);
+    // Each tool's setting, as the player last left it.
+    auto Setting = [H](int32 I) {
+        const ADestructCharacter* C = H.IsValid() ? H->Player() : nullptr;
+        return FText::FromString(C ? C->ToolSettingText(static_cast<EDestructTool>(I)) : FString());
+    };
+    auto Note = [H](int32 I) {
+        const ADestructCharacter* C = H.IsValid() ? H->Player() : nullptr;
+        return FText::FromString(C && I != INDEX_NONE ? C->ToolChoice(static_cast<EDestructTool>(I)).Note : FString());
+    };
     TSharedRef<SCanvas> Canvas = SNew(SCanvas);
     Canvas->AddSlot()
         .Position(FVector2D(Mid, Mid))
@@ -209,11 +229,16 @@ void SDestructToolWheel::Construct(const FArguments& InArgs) {
                          [SNew(SHorizontalBox) +
                           SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 10, 0)
                               [SNew(STextBlock).Font(Font(20, "Bold")).ColorAndOpacity(AccentColour).Text(FText::AsNumber(I + 1))] +
-                          SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)[SNew(STextBlock)
-                                                                                         .Font(Font(14, "Bold"))
-                                                                                         .ColorAndOpacity(TextColour)
-                                                                                         .AutoWrapText(true)
-                                                                                         .Text(FText::FromString(FString(Spec.Name)))]]];
+                          SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+                              [SNew(SVerticalBox) +
+                               SVerticalBox::Slot().AutoHeight()[SNew(STextBlock)
+                                                                     .Font(Font(14, "Bold"))
+                                                                     .ColorAndOpacity(TextColour)
+                                                                     .Text(FText::FromString(FString(Spec.Name)))] +
+                               SVerticalBox::Slot().AutoHeight()[SNew(STextBlock)
+                                                                     .Font(Font(11))
+                                                                     .ColorAndOpacity(DimColour)
+                                                                     .Text_Lambda([Setting, I] { return Setting(I); })]]]];
     }
     // In the middle: the tool pointed at, or the one in hand.
     auto Pointed = [H]() -> int32 {
@@ -244,11 +269,7 @@ void SDestructToolWheel::Construct(const FArguments& InArgs) {
                       .ColorAndOpacity(DimColour)
                       .Justification(ETextJustify::Center)
                       .AutoWrapText(true)
-                      .Text_Lambda([Pointed] {
-                          const int32 S = Pointed();
-                          return S == INDEX_NONE ? FText::GetEmpty()
-                                                 : FText::FromString(FString(DestructToolSpec(static_cast<EDestructTool>(S)).Note));
-                      })] +
+                      .Text_Lambda([Pointed, Note] { return Note(Pointed()); })] +
              SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 10, 0, 0)
                  [SNew(STextBlock).Font(Font(11)).ColorAndOpacity(DimColour).Justification(ETextJustify::Center).Text_Lambda([H] {
                      return FText::FromString(H.IsValid() && H->WheelHover() != INDEX_NONE ? TEXT("Let go to take it")

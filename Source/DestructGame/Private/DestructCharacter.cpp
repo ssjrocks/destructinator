@@ -50,6 +50,7 @@ TAutoConsoleVariable<float> CVarToolPower(TEXT("dc.ToolPower"), 1.f,
 
 ADestructCharacter::ADestructCharacter() {
     PrimaryActorTick.bCanEverTick = true;
+    for (int32 I = 0; I < UE_ARRAY_COUNT(Options); ++I) Options[I] = DestructToolDefaultOption(static_cast<EDestructTool>(I));
     // After the buildings have stepped: what the player aims at is traced in the debris world, which steps on a
     // worker from the end of the last frame until the first building is done stepping (ADestructDebris::Join).
     PrimaryActorTick.TickGroup = TG_PostPhysics;
@@ -423,9 +424,54 @@ void ADestructCharacter::SelectTool(int32 Index) {
     ToolStatus.Reset();
 }
 
-void ADestructCharacter::NextTool() { SelectTool((static_cast<int32>(Tool) + 1) % static_cast<int32>(EDestructTool::Count)); }
+void ADestructCharacter::SetToolOption(int32 Option) {
+    const TArray<FDestructToolOption>& All = DestructToolOptions(Tool);
+    int32& Mine = Options[static_cast<int32>(Tool)];
+    Option = FMath::Clamp(Option, 0, All.Num() - 1);
+    if (Option == Mine) return;
+    Mine = Option;
+    BlowTimer = 0.f;
+    ToolStatus.Reset();
+    UE_LOG(LogDestructPlayer, Log, TEXT("DcTool: %s set to %s: %s"), DestructToolSpec(Tool).Name, *All[Mine].Label, *All[Mine].Note);
+}
+
+bool ADestructCharacter::StepToolOption(int32 By) {
+    const APlayerController* PC = Cast<APlayerController>(Controller);
+    // In the crane Shift is the hoist's, and at a wheel there is no tool in the hands.
+    if (!PC || bInCrane || bInVehicle || !(PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift))) return false;
+    SetToolOption(ToolOption(Tool) + By);
+    return true;
+}
+
+void ADestructCharacter::SetC4Delay(int32 Step) {
+    Step = FMath::Clamp(Step, 0, DetonatorDelaysMs().Num() - 1);
+    if (Step == DelayStep) return;
+    DelayStep = Step;
+    ToolStatus.Reset();
+    UE_LOG(LogDestructPlayer, Log, TEXT("DcTool: C4 detonators set to %d ms"), C4DelayMs());
+}
+
+bool ADestructCharacter::StepC4Delay(int32 By) {
+    const APlayerController* PC = Cast<APlayerController>(Controller);
+    if (!PC || bInCrane || bInVehicle || Tool != EDestructTool::C4 ||
+        !(PC->IsInputKeyDown(EKeys::LeftControl) || PC->IsInputKeyDown(EKeys::RightControl)))
+        return false;
+    SetC4Delay(DelayStep + By);
+    return true;
+}
+
+FString ADestructCharacter::ToolSettingText(EDestructTool Which) const {
+    const FString& Label = ToolChoice(Which).Label;
+    return Which == EDestructTool::C4 && C4DelayMs() > 0 ? FString::Printf(TEXT("%s, %d ms"), *Label, C4DelayMs()) : Label;
+}
+
+void ADestructCharacter::NextTool() {
+    if (StepC4Delay(-1)) return;
+    if (!StepToolOption(-1)) SelectTool((static_cast<int32>(Tool) + 1) % static_cast<int32>(EDestructTool::Count));
+}
 
 void ADestructCharacter::PrevTool() {
+    if (StepC4Delay(1) || StepToolOption(1)) return;
     const int32 N = static_cast<int32>(EDestructTool::Count);
     SelectTool((static_cast<int32>(Tool) + N - 1) % N);
 }
@@ -493,33 +539,41 @@ void ADestructCharacter::UseStarted() {
     }
     bUsing = true;
     BlowTimer = 0.f;
+    Tally = {};
     if (Tool == EDestructTool::C4) PlaceCharge();
     if (Tool == EDestructTool::WreckingBall) HaulBall();
 }
 
 void ADestructCharacter::UseStopped() {
+    if (bUsing && Tally.Seconds > 0)
+        UE_LOG(LogDestructPlayer, Log, TEXT("DcTool: used %s, %s, %.2f s: %.2f cm2 of section gone, %d blows, %.1f N s"),
+               DestructToolSpec(Tool).Name, *ToolChoice(Tool).Label, Tally.Seconds, Tally.AreaM2 * 1e4, Tally.Blows, Tally.ImpulseNs);
+    Tally = {};
     bUsing = false;
     if (ADestructCrane* Crane = ADestructCrane::Get(GetWorld())) Crane->SetHauling(false);
 }
 
 void ADestructCharacter::HaulBall() {
-    // Aimed at a new spot on a wall or column (and the ball still), the crane is brought in there, rigged, first;
-    // aimed at open ground, it is brought there on its wheels. Then the drag line hauls.
+    // Aimed at a new spot on a wall or column (and the ball still, or another one chosen), the crane is brought in there,
+    // rigged, first; aimed at open ground, it is brought there on its wheels. Then the drag line hauls.
     ADestructCrane* Crane = ADestructCrane::Get(GetWorld(), true);
     if (!Crane) return;
     const double Reach = DestructToolSpec(EDestructTool::WreckingBall).Reach * 100.0;
+    // A different ball is hung on when the crane is next brought in, so with one chosen it is brought in again.
+    const double BallKg = ToolChoice(EDestructTool::WreckingBall).MassKg;
+    const bool bOtherBall = Crane->IsPresent() && !FMath::IsNearlyEqual(Crane->BallMass(), BallKg, 1.0);
     const bool bAimed = TargetBuilding.IsValid() && TargetMember != INDEX_NONE && TargetDistance <= Reach;
     const bool bStill = !Crane->IsPresent() || Crane->Ball().v.norm() < 0.5;
     const bool bGround = !TargetBuilding.IsValid() && TargetHit.bBlockingHit && TargetHit.GetActor() != Crane &&
                          TargetHit.ImpactNormal.Z > 0.7 && TargetHit.Distance <= Reach;
-    if (bAimed && bStill && (!Crane->IsPresent() || FVector::Dist(Crane->Target(), TargetHit.ImpactPoint) > 200.0)) {
-        const FString Why = Crane->Rig(TargetHit.ImpactPoint, TargetHit.ImpactNormal);
+    if (bAimed && (bStill || bOtherBall) && (!Crane->IsPresent() || bOtherBall || FVector::Dist(Crane->Target(), TargetHit.ImpactPoint) > 200.0)) {
+        const FString Why = Crane->Rig(TargetHit.ImpactPoint, TargetHit.ImpactNormal, BallKg);
         if (!Why.IsEmpty()) {
             ToolStatus = Why;
             return;
         }
-    } else if (bGround && (!Crane->IsPresent() || Crane->DistanceTo(TargetHit.ImpactPoint) > 1500.0)) {
-        const FString Why = Crane->Deliver(TargetHit.ImpactPoint, GetControlRotation().Yaw);
+    } else if (bGround && (!Crane->IsPresent() || bOtherBall || Crane->DistanceTo(TargetHit.ImpactPoint) > 1500.0)) {
+        const FString Why = Crane->Deliver(TargetHit.ImpactPoint, GetControlRotation().Yaw, BallKg);
         ToolStatus = Why.IsEmpty() ? TEXT("crane delivered: G to get in") : Why;
         return;
     }
@@ -614,7 +668,21 @@ void ADestructCharacter::UpdateTarget() {
 }
 
 void ADestructCharacter::UseTool(float DeltaSeconds) {
-    const FDestructToolSpec& Spec = DestructToolSpec(Tool);
+    Tally.Seconds += DeltaSeconds;
+    const FDestructToolSpec Spec = ToolSpec();
+    const FDestructToolOption& Choice = ToolChoice(Tool);
+    // A torch's tip goes through steel up to its rated thickness and no further.
+    auto TipTooSmall = [this, &Choice](double PlateM) {
+        if (Tool != EDestructTool::OxyTorch || PlateM <= Choice.TipMaxM + 1e-6) return false;
+        const int32 Needed = TipForPlate(PlateM);
+        ToolStatus = FString::Printf(TEXT("%s only cuts steel up to %.0f mm; this is %.0f mm: %s"), *Choice.Label, Choice.TipMaxM * 1e3,
+                                     PlateM * 1e3,
+                                     Needed == INDEX_NONE
+                                         ? TEXT("too thick for any of its tips")
+                                         : *FString::Printf(TEXT("take %s (Shift and the wheel)"),
+                                                            *DestructToolOptions(EDestructTool::OxyTorch)[Needed].Label));
+        return true;
+    };
     if (ADestructBoat* Boat = TargetBoat.Get(); Boat && TargetDistance <= Spec.Reach * 100.f) {
         // A boat's steel plate: the cutting tools' kerf through it, m (the grinder's disc, the torch's jet, the
         // lance's burning rod); the hammers and the breaker only ring on it.
@@ -622,20 +690,27 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
                             : Tool == EDestructTool::OxyTorch     ? 0.003
                             : Tool == EDestructTool::ThermalLance ? 0.03
                                                                   : 0.0;
-        const double Rate = Kerf > 0 ? Spec.CutRate[static_cast<int>(EDestructMaterial::Steel)] *
+        const bool bSmall = TipTooSmall(Boat->PlateAt(TargetHit.ImpactPoint));
+        const double Rate = Kerf > 0 && !bSmall ? Spec.CutRate[static_cast<int>(EDestructMaterial::Steel)] *
                                            FMath::Clamp(CVarToolPower.GetValueOnGameThread(), 1.f, 100.f)
                                      : 0.0;
         int32 Blows = 0;
         if (Spec.BlowsPerSecond > 0)
             for (BlowTimer += DeltaSeconds; BlowTimer >= 1.f / Spec.BlowsPerSecond; BlowTimer -= 1.f / Spec.BlowsPerSecond) ++Blows;
         ToolEffects(DeltaSeconds, Blows, EDestructMaterial::Steel, Rate);
-        ToolStatus = Boat->Cut(TargetHit.ImpactPoint, TargetHit.ImpactNormal, Rate * DeltaSeconds, Kerf);
+        if (!bSmall) ToolStatus = Boat->Cut(TargetHit.ImpactPoint, TargetHit.ImpactNormal, Rate * DeltaSeconds, Kerf);
         return;
     }
     if (ADestructFuel* Fuel = TargetTank != INDEX_NONE ? ADestructFuel::Get(GetWorld()) : nullptr;
         Fuel && TargetDistance <= Spec.Reach * 100.f) {
         const float Power = FMath::Clamp(CVarToolPower.GetValueOnGameThread(), 1.f, 100.f);
-        ToolStatus = Fuel->WorkTank(TargetTank, Tool, DeltaSeconds * Power, TargetHit.ImpactPoint, TargetHit.ImpactNormal);
+        if (TipTooSmall(Fuel->ShellThickness(TargetTank))) {
+            ToolEffects(DeltaSeconds, 0, EDestructMaterial::Steel, 0.0);
+            return;
+        }
+        // (The tank takes the tool's own rate; the setting's share of it goes in as time.)
+        ToolStatus = Fuel->WorkTank(TargetTank, Tool, static_cast<float>(DeltaSeconds * Power * Choice.RateScale), TargetHit.ImpactPoint,
+                                    TargetHit.ImpactNormal);
         ToolEffects(DeltaSeconds, 0, EDestructMaterial::Steel, Spec.CutRate[static_cast<int>(EDestructMaterial::Steel)] * Power);
         return;
     }
@@ -645,9 +720,18 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
         if (Spec.BlowsPerSecond > 0) BlowTimer = FMath::Fmod(BlowTimer + DeltaSeconds, 1.f / Spec.BlowsPerSecond);  // swings at air
         return;
     }
-    const double Area = B->MemberArea(TargetMember);
-    const double Rate = Spec.CutRate[static_cast<int>(B->MemberMaterial(TargetMember))] *
-                        FMath::Clamp(CVarToolPower.GetValueOnGameThread(), 1.f, 100.f);
+    const double Area = B->MemberArea(TargetMember), Left = B->MemberRemaining(TargetMember);
+    const EDestructMaterial Material = B->MemberMaterial(TargetMember);
+    const bool bSmallTip = Material == EDestructMaterial::Steel && TipTooSmall(B->MemberPlate(TargetMember));
+    // A grinder's disc only goes as deep as it stands out past its flange and guard. Steel is plates, thinner than that;
+    // a solid section keeps the core the disc can't reach from any face.
+    double Core = 0.0;
+    if (Tool == EDestructTool::AngleGrinder && Material != EDestructMaterial::Steel)
+        Core = 1.0 - DiscReach(Choice.DepthM, B->MemberWidth(TargetMember), B->MemberDepth(TargetMember), B->MemberIsWall(TargetMember));
+    const bool bDiscSpent = Core > 1e-6 && Left <= Core + 1e-9;
+    const double Rate = bSmallTip || bDiscSpent ? 0.0
+                                                : Spec.CutRate[static_cast<int>(Material)] *
+                                                      FMath::Clamp(CVarToolPower.GetValueOnGameThread(), 1.f, 100.f);
     double Removed = 0;
     int32 Blows = 0;
     if (Spec.BlowsPerSecond > 0) {
@@ -658,14 +742,16 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
             Removed += Rate * Period;
             ++Blows;
             B->ApplyImpulse(TargetHit.ImpactPoint, GetViewRotation().Vector() * Spec.Impulse);
+            Tally.ImpulseNs += Spec.Impulse;
         }
     } else {
         Removed = Rate * DeltaSeconds;
     }
-    ToolEffects(DeltaSeconds, Blows, B->MemberMaterial(TargetMember), Rate);
-    const double Left = B->MemberRemaining(TargetMember);
-    if (Removed > 0) B->SetMemberRemaining(TargetMember, Left - Removed / Area);
+    ToolEffects(DeltaSeconds, Blows, Material, Rate);
+    if (Removed > 0) B->SetMemberRemaining(TargetMember, Core > 1e-6 ? FMath::Max(Left - Removed / Area, Core) : Left - Removed / Area);
     const double Now = B->MemberRemaining(TargetMember);
+    Tally.AreaM2 += (Left - Now) * Area;
+    Tally.Blows += Blows;
     if (Removed > 0 && Now > 0) {
         // The notch it leaves: a saw's or torch's kerf (a grinder's 3 mm drawn 1 cm, to be seen at all), or what
         // chipping breaks out, as wide as it is deep and a little more.
@@ -676,13 +762,19 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
                                                                   : float(6.0 + DepthCm);
         B->MarkDamage(TargetMember, TargetHit.ImpactPoint, TargetHit.ImpactNormal, Width);
     }
-    if (Rate <= 0)
+    if (bSmallTip) return;  // (its status says which tip it takes)
+    if (Core > 1e-6 && Now > 0 && Now <= Core + 1e-9)
+        ToolStatus = FString::Printf(TEXT("%.1f %% of the section gone: the disc has gone in all the way, %.0f mm from each face; "
+                                          "a bigger one or another tool goes deeper"),
+                                     (1.0 - Now) * 100.0, Choice.DepthM * 1e3);
+    else if (Rate <= 0)
         ToolStatus = TEXT("makes no impression on this material");
     else if (Now <= 0)
         ToolStatus = TEXT("cut through");
     else
-        ToolStatus = FString::Printf(TEXT("%.1f %% of the section gone, %.0f s more to cut through"), (1.0 - Now) * 100.0,
-                                     Now * Area / Rate);
+        ToolStatus = FString::Printf(TEXT("%.1f %% of the section gone, %.0f s more to %s"), (1.0 - Now) * 100.0,
+                                     (Now - FMath::Max(Core, 0.0)) * Area / Rate,
+                                     Core > 1e-6 ? TEXT("go as deep as the disc reaches") : TEXT("cut through"));
 }
 
 void ADestructCharacter::ToolEffects(float DeltaSeconds, int32 Blows, EDestructMaterial Material, double Rate) {
@@ -749,12 +841,15 @@ void ADestructCharacter::PlaceCharge() {
         ToolStatus = TEXT("no member, slab or hull in reach to place a charge on");
         return;
     }
-    // The block, 28 x 5 x 5 cm, against the member's face.
+    // The charge, so many blocks of 28 x 5 x 5 cm, against the member's face.
+    const FDestructToolOption& Choice = ToolChoice(EDestructTool::C4);
+    const double Kg = Choice.MassKg;
+    const FVector Size = C4ChargeSize(Choice.Blocks);
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     ADestructEffects::Get(GetWorld());  // there before the blast, so its fireball shows on the blast's own frame
-    const FTransform Xf(TargetHit.ImpactNormal.Rotation(), TargetHit.ImpactPoint + TargetHit.ImpactNormal * 2.5,
-                        FVector(0.05, 0.28, 0.05));
+    const FTransform Xf(TargetHit.ImpactNormal.Rotation(), TargetHit.ImpactPoint + TargetHit.ImpactNormal * 0.5 * Size.X,
+                        Size / 100.0);
     AStaticMeshActor* Mesh = GetWorld()->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Xf, Params);
     if (Mesh) {
         Mesh->SetMobility(EComponentMobility::Movable);
@@ -772,19 +867,19 @@ void ADestructCharacter::PlaceCharge() {
     }
     if (Boat) {  // on a boat's hull: it rides with the boat
         if (Mesh) Mesh->AttachToActor(Boat, FAttachmentTransformRules::KeepWorldTransform);
-        Charges.Add({nullptr, INDEX_NONE, INDEX_NONE, Mesh, Boat});
+        Charges.Add({nullptr, INDEX_NONE, INDEX_NONE, Mesh, Boat, Kg, C4DelayMs()});
         double OnHull = 0;
         for (const FCharge& Ch : Charges)
-            if (Ch.Boat == TargetBoat) OnHull += kC4BlockKg;
+            if (Ch.Boat == TargetBoat) OnHull += Ch.Kg;
         ToolStatus = FString::Printf(TEXT("%.2f kg on the hull; right-click to detonate"), OnHull);
         return;
     }
     if (TargetMember == INDEX_NONE) {
         // On a floor slab: what it takes to blow a hole through it (the breach as deep as the slab is thick).
-        Charges.Add({B, INDEX_NONE, TargetSlab, Mesh});
+        Charges.Add({B, INDEX_NONE, TargetSlab, Mesh, nullptr, Kg, C4DelayMs()});
         double OnThis = 0;
         for (const FCharge& Ch : Charges)
-            if (Ch.Building == TargetBuilding && Ch.Slab == TargetSlab) OnThis += kC4BlockKg;
+            if (Ch.Building == TargetBuilding && Ch.Slab == TargetSlab) OnThis += Ch.Kg;
         const double Hole = C4BreachRadius(B->SlabMaterial(), OnThis);
         ToolStatus = Hole >= B->SlabThickness()
                          ? FString::Printf(TEXT("%.2f kg on this slab, blows a %.1f m hole through it; right-click to detonate"),
@@ -793,53 +888,108 @@ void ADestructCharacter::PlaceCharge() {
                                            OnThis, B->SlabThickness());
         return;
     }
-    Charges.Add({B, TargetMember, INDEX_NONE, Mesh});
+    Charges.Add({B, TargetMember, INDEX_NONE, Mesh, nullptr, Kg, C4DelayMs()});
     const double Need = C4ToCut(B->MemberMaterial(TargetMember), B->MemberArea(TargetMember), B->MemberDepth(TargetMember),
                                 B->MemberWidth(TargetMember), B->MemberIsWall(TargetMember));
     double OnThis = 0;
     for (const FCharge& Ch : Charges)
-        if (Ch.Building == TargetBuilding && Ch.Member == TargetMember) OnThis += kC4BlockKg;
+        if (Ch.Building == TargetBuilding && Ch.Member == TargetMember) OnThis += Ch.Kg;
     ToolStatus = FString::Printf(TEXT("%.2f kg on this member, %.1f kg cuts it through; right-click to detonate"), OnThis, Need);
 }
 
+float ADestructCharacter::PlacedC4Kg() const {
+    double Kg = 0;
+    for (const FCharge& Ch : Charges) Kg += Ch.Kg;
+    return static_cast<float>(Kg);
+}
+
+FVector ADestructCharacter::FCharge::At() const {
+    if (const AActor* Block = Mesh.Get()) return Block->GetActorLocation();
+    const ADestructBuilding* B = Building.Get();
+    return !B ? FVector::ZeroVector : Member != INDEX_NONE ? B->MemberCentre(Member) : B->GetActorLocation();
+}
+
 void ADestructCharacter::Detonate() {
-    if (Charges.Num() == 0) {
-        ToolStatus = TEXT("no charges placed");
+    // One press fires every detonator, and each burns its own delay in its charge: a charge that goes off first can't
+    // cut off the ones after it.
+    int32 Fired = 0;
+    for (FCharge& Ch : Charges) {
+        if (Ch.bFired) continue;
+        Ch.bFired = true;
+        Ch.FireIn = Ch.DelayMs / 1000.0;
+        ++Fired;
+    }
+    if (Fired == 0) {
+        ToolStatus = Charges.Num() ? TEXT("fired already: the rest go off as their delays run out") : TEXT("no charges placed");
         return;
     }
-    // Blocks within 50 cm of each other go off as one charge.
+    StepCharges(0.0);
+    if (Charges.Num() == Fired) ToolStatus = FString::Printf(TEXT("fired %d charges, %.2f kg"), Fired, PlacedC4Kg());
+}
+
+// Counts the fired charges' delays down in the structures' time, and sets off those whose time is up.
+void ADestructCharacter::StepCharges(double Dt) {
+    if (Charges.Num() == 0) return;
+    TArray<FCharge> Due;
+    auto Take = [this, &Due](auto&& Goes) {
+        for (int32 I = 0; I < Charges.Num();) {
+            if (Goes(Charges[I])) {
+                Due.Add(Charges[I]);
+                Charges.RemoveAt(I);
+            } else {
+                ++I;
+            }
+        }
+    };
+    for (FCharge& Ch : Charges)
+        if (Ch.bFired) Ch.FireIn -= Dt;
+    Take([](const FCharge& Ch) { return Ch.bFired && Ch.FireIn <= 1e-6; });
+    if (Due.Num() == 0) return;
+    // A charge within 50 cm of one going off goes with it, whatever its own delay.
+    for (int32 K = 0; K < Due.Num(); ++K) {
+        const FVector P = Due[K].At();
+        Take([&P](const FCharge& Ch) { return FVector::Dist(Ch.At(), P) < 50.0; });
+    }
+    Due.StableSort([](const FCharge& A, const FCharge& B) { return A.FireIn < B.FireIn; });
+    if (Charges.Num() > 0 || Dt > 0)
+        for (const FCharge& Ch : Due)
+            UE_LOG(LogDestructPlayer, Log, TEXT("DcTool: %.2f kg on a %d ms detonator went off %.0f ms after firing, %d charges to go"),
+                   Ch.Kg, Ch.DelayMs, Ch.bFired ? Ch.DelayMs - 1000.0 * Ch.FireIn : 0.0, Charges.Num());
+    SetOff(Due);
+}
+
+void ADestructCharacter::SetOff(const TArray<FCharge>& Due) {
+    // Charges within 50 cm of each other go off as one (At and Normal: sums weighted by mass).
     struct FGroup {
         FVector At = FVector::ZeroVector, Normal = FVector::ZeroVector;
         double Kg = 0, OnHull = 0;
-        int32 N = 0;
         TMap<TPair<ADestructBuilding*, int32>, double> OnMember, OnSlab;
     };
     TArray<FGroup> Groups;
-    for (const FCharge& Ch : Charges) {
+    double Total = 0;
+    for (const FCharge& Ch : Due) {
+        Total += Ch.Kg;
         const AActor* Block = Ch.Mesh.Get();
         ADestructBuilding* B = Ch.Building.Get();
         if (!Block && !B) continue;
-        const FVector P = Block ? Block->GetActorLocation() : Ch.Member != INDEX_NONE ? B->MemberCentre(Ch.Member) : B->GetActorLocation();
+        const FVector P = Ch.At();
         const FVector Normal = Block ? Block->GetActorForwardVector() : FVector::UpVector;  // placed facing out
-        FGroup* G = Groups.FindByPredicate([&](const FGroup& Gr) { return FVector::Dist(Gr.At / Gr.N, P) < 50.0; });
+        FGroup* G = Groups.FindByPredicate([&](const FGroup& Gr) { return FVector::Dist(Gr.At / Gr.Kg, P) < 50.0; });
         if (!G) G = &Groups.AddDefaulted_GetRef();
-        G->At += P;
-        G->Normal += Normal;
-        G->Kg += kC4BlockKg;
-        ++G->N;
-        if (Ch.Boat.IsValid()) G->OnHull += kC4BlockKg;
-        if (B && Ch.Member != INDEX_NONE) G->OnMember.FindOrAdd({B, Ch.Member}) += kC4BlockKg;
-        if (B && Ch.Slab != INDEX_NONE) G->OnSlab.FindOrAdd({B, Ch.Slab}) += kC4BlockKg;
+        G->At += P * Ch.Kg;
+        G->Normal += Normal * Ch.Kg;
+        G->Kg += Ch.Kg;
+        if (Ch.Boat.IsValid()) G->OnHull += Ch.Kg;
+        if (B && Ch.Member != INDEX_NONE) G->OnMember.FindOrAdd({B, Ch.Member}) += Ch.Kg;
+        if (B && Ch.Slab != INDEX_NONE) G->OnSlab.FindOrAdd({B, Ch.Slab}) += Ch.Kg;
     }
-    const double Total = PlacedC4Kg();
-    for (const FCharge& Ch : Charges)
+    for (const FCharge& Ch : Due)
         if (AActor* Block = Ch.Mesh.Get()) Block->Destroy();
-    Charges.Reset();
     ADestructDebris* D = ADestructDebris::Get(GetWorld());
     ADestructEffects* FX = ADestructEffects::Get(GetWorld());
     int32 Members = 0, Cut = 0, Holed = 0;
     for (FGroup& G : Groups) {
-        G.At /= G.N;
+        G.At /= G.Kg;
         G.Normal = G.Normal.GetSafeNormal(1e-6, FVector::UpVector);
         // The contact charge cuts the share of each member's section its mass is of what a full cut needs.
         ADestructBuilding* BreachB = nullptr;
@@ -932,6 +1082,7 @@ void ADestructCharacter::TakeBlast(const FVector& At, double KgTnt) {
 
 void ADestructCharacter::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
+    StepCharges(DeltaSeconds);
     if (ShakeLeft > 0 && !bInCrane) {
         ShakeLeft = FMath::Max(0.0f, ShakeLeft - DeltaSeconds);
         const float A = ShakeCm * ShakeLeft / ShakeTime;
@@ -948,8 +1099,8 @@ void ADestructCharacter::Tick(float DeltaSeconds) {
         return;
     }
     // The tool in the hands, posed for this frame (the blow's phase for the striking tools).
-    Held->Show(Tool);
-    const FDestructToolSpec& HeldSpec = DestructToolSpec(Tool);
+    Held->Show(Tool, ToolOption(Tool));
+    const FDestructToolSpec HeldSpec = ToolSpec();
     const bool bWorking = bUsing && Tool != EDestructTool::C4 && Tool != EDestructTool::WreckingBall;
     Held->Animate(DeltaSeconds, bWorking, HeldSpec.BlowsPerSecond > 0 ? BlowTimer * HeldSpec.BlowsPerSecond : 0.f,
                   bFlying ? 0.f : float(GetVelocity().Size2D()));

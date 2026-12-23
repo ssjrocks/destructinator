@@ -3,6 +3,7 @@
 
 #include "DestructBuilding.h"
 #include "DestructDebris.h"
+#include "DestructTools.h"
 #include "Physics/DebrisWorld.h"
 
 #include "Components/StaticMeshComponent.h"
@@ -21,12 +22,14 @@ constexpr double kMaxHaul = 40.0;        // degrees from hanging straight the dr
 constexpr double kHaulSpeed = 2.0;       // m/s, the drag winch's line speed
 constexpr double kHaulForce = 100e3;     // N, the most the drag winch pulls
 constexpr double kHoistSpeed = 1.0;      // m/s, the hoist's line speed
-constexpr double kHoistPull = 2.0;       // the hoist lifts up to this many times the ball's weight
-constexpr double kBrake = 3.0;           // the hoist's brake holds this many times the ball's weight
-constexpr double kDrum = 0.05;           // brake off, the drum's own drag, as a share of the ball's weight
 constexpr double kStep = 0.002;          // s, the ball's own step when no building steps it
 constexpr double kMaxSimPerFrame = 1.0 / 30.0;  // as the buildings (ADestructBuilding::MaxSimPerFrame)
 constexpr double kG = 9.81;
+// The hoist is the crane's, whatever ball hangs on it: figures in weights of the 2.7 t ball.
+constexpr double kBallWeight = 2700.0 * kG;
+constexpr double kHoistPull = 2.0 * kBallWeight;  // N, the hoist lifts up to this (53 kN; a 50 t crane's winch pulls 58-73)
+constexpr double kBrake = 3.0 * kBallWeight;      // N, its brake holds this
+constexpr double kDrum = 0.05 * kBallWeight;      // N, brake off, the drum's own drag
 const Eigen::Vector3d kGravity(0, 0, -kG);
 
 // Parts, by index in ADestructCrane::Parts.
@@ -104,7 +107,7 @@ ADestructCrane* ADestructCrane::Get(UWorld* World, bool bSpawn) {
     return C;
 }
 
-bool ADestructCrane::MakeCore(const FVector& Ground, double YawDeg, double BoomAngle, bool bRigged, FString& Why) {
+bool ADestructCrane::MakeCore(const FVector& Ground, double YawDeg, double BoomAngle, bool bRigged, double BallKg, FString& Why) {
     // It needs ground to stand on, clear of the buildings (its outriggers reach 3.7 m out, its ends 5.5 m).
     for (TActorIterator<ADestructBuilding> It(GetWorld()); It; ++It) {
         const FBox B = It->GetComponentsBoundingBox().ExpandBy(FVector(600.0, 600.0, 0.0));
@@ -124,7 +127,9 @@ bool ADestructCrane::MakeCore(const FVector& Ground, double YawDeg, double BoomA
     World = D->SharedWorld();
     const Eigen::Vector3d At = ToM(Ground);
     const double Yaw = FMath::DegreesToRadians(YawDeg);
-    Core = std::make_unique<dc::physics::Crane>(*World, At, Yaw, BoomAngle);
+    dc::physics::CraneSpec Spec;
+    Spec.ballMass = BallKg;
+    Core = std::make_unique<dc::physics::Crane>(*World, At, Yaw, BoomAngle, Spec);
     if (bRigged) Core->place(At, Yaw, true);
     Controls = dc::physics::CraneControls{};
     Controls.outriggers = bRigged;
@@ -132,15 +137,16 @@ bool ADestructCrane::MakeCore(const FVector& Ground, double YawDeg, double BoomA
     // The ball hangs under the tip, a metre clear of the ground at most kCable down.
     const Eigen::Vector3d Tip = Core->tip();
     Striker = dc::structure::Striker{};
-    Striker.mass = Core->spec().ballMass;
+    Striker.mass = BallKg;
+    Striker.radius = BallRadius(BallKg);
     Striker.anchor = Tip;
     Striker.cable = FMath::Clamp(Tip.z() - Striker.radius - 1.0, 2.0, kCable);
     Striker.x = Tip - Eigen::Vector3d(0, 0, Striker.cable);
     Striker.groundZ = At.z();
     Striker.minCable = 2.0;
     Striker.maxCable = 60.0;
-    Striker.reelPull = kHoistPull * Striker.mass * kG;
-    Striker.maxTension = kBrake * Striker.mass * kG;
+    Striker.reelPull = kHoistPull;
+    Striker.maxTension = kBrake;
     bHauling = bDropping = false;
     Hoist = 0;
     HaulForce.setZero();
@@ -152,19 +158,19 @@ bool ADestructCrane::MakeCore(const FVector& Ground, double YawDeg, double BoomA
     return true;
 }
 
-FString ADestructCrane::Deliver(const FVector& Ground, double YawDeg) {
+FString ADestructCrane::Deliver(const FVector& Ground, double YawDeg, double BallKg) {
     FString Why;
-    if (!MakeCore(FVector(Ground.X, Ground.Y, 0.0), YawDeg, 0.6, false, Why)) return Why;
+    if (!MakeCore(FVector(Ground.X, Ground.Y, 0.0), YawDeg, 0.6, false, BallKg, Why)) return Why;
     TargetPoint = FVector::ZeroVector;
     return FString();
 }
 
-FString ADestructCrane::Rig(const FVector& Point, const FVector& Normal) {
+FString ADestructCrane::Rig(const FVector& Point, const FVector& Normal, double BallKg) {
     FVector N(Normal.X, Normal.Y, 0.0);
     if (!N.Normalize()) return TEXT("aim at the side of a wall or column, not a floor");
     // Where the ball should hang, and the boom angle that gives it its usual cable, within what the boom can do.
     const dc::physics::CraneSpec S;
-    const double R = dc::structure::Striker{}.radius * 100.0;
+    const double R = BallRadius(BallKg) * 100.0;
     const FVector Hang = Point + N * (R + kClear);
     const double RingZ = S.rideHeight + S.depth + S.padLift, FootZ = RingZ + S.boomFootZ;  // m, rigged
     const double Angle = FMath::Asin(FMath::Clamp((Hang.Z / 100.0 + kCable - FootZ) / S.boomLength,
@@ -176,7 +182,7 @@ FString ADestructCrane::Rig(const FVector& Point, const FVector& Normal) {
     const FVector Ring = FVector(Hang.X, Hang.Y, 0.0) + N * (S.boomFootX + S.boomLength * FMath::Cos(Angle)) * 100.0;
     const FVector Centre = Ring - Forward * S.slewX * 100.0;
     FString Why;
-    if (!MakeCore(Centre, Forward.Rotation().Yaw, Angle, true, Why)) return Why;
+    if (!MakeCore(Centre, Forward.Rotation().Yaw, Angle, true, BallKg, Why)) return Why;
     // The ball where it should hang: on the cable from the tip as it is.
     const Eigen::Vector3d Tip = Core->tip();
     Striker.cable = FMath::Max(2.0, Tip.z() - Hang.Z / 100.0);
@@ -186,9 +192,9 @@ FString ADestructCrane::Rig(const FVector& Point, const FVector& Normal) {
     return FString();
 }
 
-FString ADestructCrane::PlaceRigged(const FVector& Ground, double YawDeg, double BoomDeg, double CableM) {
+FString ADestructCrane::PlaceRigged(const FVector& Ground, double YawDeg, double BoomDeg, double CableM, double BallKg) {
     FString Why;
-    if (!MakeCore(FVector(Ground.X, Ground.Y, 0.0), YawDeg, FMath::DegreesToRadians(BoomDeg), true, Why)) return Why;
+    if (!MakeCore(FVector(Ground.X, Ground.Y, 0.0), YawDeg, FMath::DegreesToRadians(BoomDeg), true, BallKg, Why)) return Why;
     const Eigen::Vector3d Tip = Core->tip();
     Striker.cable = FMath::Clamp(CableM, 2.0, 60.0);
     Striker.x = Tip - Eigen::Vector3d(0, 0, Striker.cable);
@@ -251,7 +257,7 @@ void ADestructCrane::PrepareBall() {
     Striker.anchorV = Core->tipVelocity();
     Striker.cableImpulse.setZero();
     Striker.cableRate = -Hoist * kHoistSpeed;
-    Striker.maxTension = (bDropping ? kDrum : kBrake) * Striker.mass * kG;
+    Striker.maxTension = bDropping ? kDrum : kBrake;
 }
 
 const dc::structure::Striker& ADestructCrane::Ball() {
@@ -378,9 +384,9 @@ FString ADestructCrane::Describe() const {
     const FString Rigging = Core->outriggersSet() ? TEXT("on outriggers")
                             : Out > 0            ? FString::Printf(TEXT("outriggers %s"), Controls.outriggers ? TEXT("going out") : TEXT("coming in"))
                                                  : FString::Printf(TEXT("%.0f km/h, gear %d"), FMath::Abs(Core->speed()) * 3.6, Core->gear());
-    return FString::Printf(TEXT("crane %s, boom %.0f deg, slewed %.0f deg, tilt %.1f deg; ball %.1f m/s (fastest %.1f), %.0f deg out on "
-                                "%.1f m of cable, %s; hardest blow %.2f MN, %d blows, %d broken"),
+    return FString::Printf(TEXT("crane %s, boom %.0f deg, slewed %.0f deg, tilt %.1f deg; %.1f t ball %.1f m/s (fastest %.1f), %.0f deg out on "
+                                "%.1f m of cable, %s; hardest blow %.3f MN, %d blows, %d broken"),
                            *Rigging, FMath::RadiansToDegrees(Core->boomAngle()), FMath::RadiansToDegrees(Core->slewAngle()),
-                           FMath::RadiansToDegrees(Core->tilt()), Striker.v.norm(), Fastest, Angle, Striker.cable, State,
+                           FMath::RadiansToDegrees(Core->tilt()), Striker.mass / 1000.0, Striker.v.norm(), Fastest, Angle, Striker.cable, State,
                            Striker.peakForce / 1e6, Striker.blows, Striker.broken);
 }

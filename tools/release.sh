@@ -7,14 +7,16 @@
 # (--no-reports skips that check). Archive and checksums go to build/release/.
 # --archive-only builds the archive and checksum without the git checks or publishing (to replace a release's
 # archive: gh release upload v<version> --clobber build/release/Destructinator-<version>-*).
-#   tools/release.sh [--no-reports] [--dry-run | --archive-only]
+# Then it installs the release on this PC (tools/install/install.sh), unless --no-install.
+#   tools/release.sh [--no-reports] [--no-install] [--dry-run | --archive-only]
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-need_reports=1 dry=0 archive_only=0
+need_reports=1 dry=0 archive_only=0 install=1
 for a in "$@"; do
     case $a in
         --no-reports) need_reports=0 ;;
+        --no-install) install=0 ;;
         --dry-run) dry=1 ;;
         --archive-only) dry=1 archive_only=1 ;;
         *) echo "release.sh: unknown option $a" >&2; exit 2 ;;
@@ -65,3 +67,13 @@ ls -la "$out/$name.tar.gz"
 (( dry )) && { echo "release.sh: dry run, nothing published"; exit 0; }
 gh release create "$tag" --prerelease --target "$(git rev-parse HEAD)" --title "Destructinator $version" \
     --notes-file "$notes" "$out/$name.tar.gz" "$out/$name.sha256"
+# And install it on this PC, unless the installed game is running (then: tools/install/install.sh ARCHIVE once it is closed).
+if (( install )); then
+    dest=$HOME/.local/opt/destructinator
+    if pgrep -f "^$dest/Destructinator/Binaries/" >/dev/null; then
+        echo "release.sh: the installed game is running; not installed here" >&2; exit 3
+    fi
+    tools/install/install.sh "$out/$name.tar.gz"
+    cmp "$dest/Destructinator/Binaries/Linux/Destructinator" "$out/$name-debug/Destructinator" \
+        && echo "release.sh: $version is installed on this PC"
+fi
