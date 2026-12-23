@@ -490,27 +490,6 @@ bool design(Ctx& c) {
         describeWorst(c, ratio, mode);
         if (pass > c.opt.designPasses) break;
         if (std::getenv("DC_ARCHETYPE_DEBUG")) std::fprintf(stderr, "    pass %d: %.2f %s\n", pass, c.out.designUtilisation, c.out.governing.c_str());
-        if (std::getenv("DC_ARCHETYPE_DEBUG2") && pass == std::atoi(std::getenv("DC_ARCHETYPE_DEBUG2"))) {
-            // Which case: re-run them to find the one that gives the worst member its ratio, and print its forces.
-            std::size_t w = 0;
-            for (std::size_t i = 1; i < ratio.size(); ++i)
-                if (ratio[i] > ratio[w]) w = i;
-            for (const Combo& k : combos) {
-                setLoads(c, k.D, k.L, k.dir, k.W);
-                const SolveResult r = solveStatic(c.m);
-                const MemberResult& mr = r.members[w];
-                const Section& sec = c.m.sections[c.m.members[w].section];
-                std::fprintf(stderr, "      case D%.2f L%.2f W%.2f dir %d: util %.2f %s N+ %.2f N- %.2f MN, My %.2f Mz %.2f MNm, V %.2f %.2f MN; "
-                             "Nc %.1f Nt %.1f My %.2f Mz %.2f Mby %.2f Mbz %.2f Nby %.1f Nbz %.1f depth %.2f width %.2f\n",
-                             k.D, k.L, k.W, k.dir, mr.utilisation, toString(mr.governing), mr.maxTension / 1e6, mr.maxCompression / 1e6,
-                             mr.maxMy / 1e6, mr.maxMz / 1e6, mr.maxVy / 1e6, mr.maxVz / 1e6, sec.Nc / 1e6, sec.Nt / 1e6, sec.My / 1e6,
-                             sec.Mz / 1e6, sec.Mby / 1e6, sec.Mbz / 1e6, sec.Nby / 1e6, sec.Nbz / 1e6, sec.depth, sec.width);
-            }
-            const Member& mem = c.m.members[w];
-            std::fprintf(stderr, "      member %zu (%.1f %.1f %.1f)-(%.1f %.1f %.1f) up (%.0f %.0f %.0f)\n", w, c.m.nodes[mem.n0].pos.x(),
-                         c.m.nodes[mem.n0].pos.y(), c.m.nodes[mem.n0].pos.z(), c.m.nodes[mem.n1].pos.x(), c.m.nodes[mem.n1].pos.y(),
-                         c.m.nodes[mem.n1].pos.z(), mem.upHint.x(), mem.upHint.y(), mem.upHint.z());
-        }
         bool changed = false;
         for (Group& g : c.groups) {
             const bool spent = g.partner >= 0 && c.groups[g.partner].step + 1 >= c.groups[g.partner].steps;
@@ -536,16 +515,7 @@ bool design(Ctx& c) {
         }
         if (!changed) break;
     }
-    if (std::getenv("DC_ARCHETYPE_DEBUG")) {
-        dumpWorst(c, ratio, mode);
-        std::size_t w = 0;
-        for (std::size_t i = 1; i < ratio.size(); ++i)
-            if (ratio[i] > ratio[w]) w = i;
-        for (const Group& g : c.groups)
-            if (std::find(g.members.begin(), g.members.end(), static_cast<std::uint32_t>(w)) != g.members.end())
-                std::fprintf(stderr, "      group kind %d step %d/%d bumps %d lastWorst %.3f metric %.4g\n", g.kind, g.step, g.steps, g.bumps,
-                             g.lastWorst, g.metric(g.step));
-    }
+    if (std::getenv("DC_ARCHETYPE_DEBUG")) dumpWorst(c, ratio, mode);
     return true;
 }
 

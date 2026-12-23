@@ -10,6 +10,7 @@
 #include "Structure/FrameSolver.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -181,7 +182,7 @@ TEST(every_archetype_stands_under_its_design_loads) {
 
 TEST(every_archetype_comes_to_rest_in_the_dynamic_solver) {
     // Started from its static state under the game's loads, each one stays as it is: nothing breaks, nothing falls,
-    // and it is soon at rest.
+    // and it comes to rest (a supertall sways for a few seconds first: its first mode is about 4 s, damped at 0.5 /s).
     for (const Case& k : archetypeCases()) {
         const ArchetypeBuilding b = designArchetype(k.rec);
         const SolveResult st = solveStatic(b.model);
@@ -193,7 +194,17 @@ TEST(every_archetype_comes_to_rest_in_the_dynamic_solver) {
         f.startFromStatic(st);
         const auto t0 = std::chrono::steady_clock::now();
         double t = 0;
-        while (t < 6.0 && !(t >= 1.0 && f.atRest())) f.advance(0.5), t += 0.5;
+        while (t < 15.0 && !(t >= 1.0 && f.atRest())) {
+            f.advance(0.5), t += 0.5;
+            if (std::getenv("DC_ARCHETYPE_DEBUG")) {
+                double v = 0;
+                std::uint32_t at = 0;
+                for (std::uint32_t n = 0; n < f.nodeCount(); ++n)
+                    if (f.velocity(n).norm() > v) v = f.velocity(n).norm(), at = n;
+                std::printf("      t %.1f: fastest %.4f m/s at node %u (%.1f %.1f %.1f)\n", t, v, at, b.model.nodes[at].pos.x(),
+                            b.model.nodes[at].pos.y(), b.model.nodes[at].pos.z());
+            }
+        }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         const std::vector<DynamicEvent> events = f.takeEvents();
         double fastest = 0;
@@ -255,7 +266,7 @@ TEST(midtown_footprints_get_sensible_grids_and_members) {
         BuildingRecord r = record(24.38, 7.62, 5, 17.0, 1890, "C4");
         r.partyWall = {1, 0, 1, 0};
         const ArchetypeBuilding b = designArchetype(r);
-        std::printf("    walk-up: %s; walls %.0f in, joists %.0f in deep\n", b.summary.c_str(), largest(b, Part::Wall, false, true) / 0.0254,
+        std::printf("    walk-up: %s; walls %.0f in, joists %.0f in deep\n", b.summary.c_str(), largest(b, Part::Facade, false, true) / 0.0254,
                     largest(b, Part::Joist, true) / 0.0254);
         CHECK(b.choice.archetype == Archetype::BrickJoist);
         CHECK(b.gridX.size() == 17 && b.gridY.size() == 2);
