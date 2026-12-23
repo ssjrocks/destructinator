@@ -103,6 +103,24 @@ throws at most 120 shards and 60 pieces a frame (the rest wait for the next) and
 The pieces are added at the end of the frame (`ADestructDebris::AddPieceLater`), so breaking never makes the
 buildings wait for the debris step running alongside them.
 
+## Frame time
+
+Measured 2026-12-24 with `tools/scripts/bench.txt` and `bench_far.txt` (uncapped, `--no-present`, editor build
+`-game`, 1920 x 1080, RTX 5080), the same build with the kit and with `Content/Destruct/Kit` moved aside (engine
+cubes, no facades), runs alternated (`tools/kit_ab.sh`), with other sessions' builds loading the CPU (load 10-18):
+
+| Run | With the kit: frame ms p50 / p99 | Without: p50 / p99 |
+|---|---|---|
+| at rest, over the test block | 3.9 / 6.3, 3.9 / 8.1 | 5.5 / 8.0, 5.7 / 15.6 |
+| far view, the 30-storey tower from 140 m | 4.4 / 6.8 | 5.8 / 9.6 |
+| 10-storey tower, four middle ground columns cut | 8.0 / 19.2, 7.8 / 18.5 | 5.8 / 8.4, 7.2 / 23.8 |
+
+At rest the Nanite kit is cheaper than the engine cube (not Nanite), facades and all. The cut costs more: with the
+kit the floors' sag pulls the ground storeys' anchors 50-60 cm out of plane, and 60 of the tower's 160 curtain-wall
+panels come down, about 1 300 more bodies in the debris world (whose step then takes 8-10 ms). Each kit run also had
+one 42-44 ms frame at rest, not traced. In the screenshot runs the HUD reads 11-23 fps: that is presenting
+through Xvfb, not the game.
+
 ## Members and slabs breaking
 
 The breaks are `ADestructBuilding`'s (`DestructBuilding.cpp`); the kit gives each its shape:
