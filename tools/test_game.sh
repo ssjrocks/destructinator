@@ -23,6 +23,8 @@
 # out of the walk-up's brick wall, the wall above standing.
 # Then tools/scripts/boat.txt: that the workboat floats upright in the test basin, takes holes from C4 and the lance,
 # floods its hold and settles where the lost-buoyancy model puts it, and holed everywhere sinks to the bed.
+# Then tools/scripts/city_test.txt on the Bryant Park map (docs/maps.md): that it loads and the player starts on a
+# sidewalk, 15 cm over the street, and walks along it.
 # Exit 0 if every check passes. Logs: build/logs/test_NAME.log, one a script. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -332,4 +334,18 @@ bl=$(grep -oE 'BLEVE of tank 0 after [0-9]+ s: [0-9]+ kg .*fireball [0-9]+ m' "$
 check2 "it BLEVEs, with a CCPS fireball"         "$(echo "$bl" | awk '{print ($1 >= 240 && $1 <= 600 && $2 >= 10000 && $3 >= 120 && $3 <= 150)}')" "s, kg, fireball m: ${bl:-?}"
 expect "the blast reaches the buildings"         'BLEVE blast of [0-9.]+ kg TNT at .*: [0-9]+ debris pieces pushed, [1-9][0-9]* N s on the buildings'
 errors
+
+# A city map: a package staged without maps/ skips it.
+if [[ " $* " == *" --packaged "* && ! -f $root/build/package/Linux/Destructinator/maps/bryant-park.dcmap ]]; then
+    echo "skip the city map: the package has no maps/"
+else
+    run city_test "$@" --map "/Engine/Maps/Entry?DcMap=bryant-park" || { echo "test_game: the city run failed" >&2; exit 1; }
+    expect "the Bryant Park map loads"           'LogDestructCity: city bryant-park \(Bryant Park\): [0-9]+ buildings'
+    # Each "city" line: x y, m over the floor, the floor's m over the terrain, movement mode.
+    pl=$(grep -oE 'player at .*' "$log" | sed -E 's/player at x (-?[0-9.]+) y (-?[0-9.]+), feet -?[0-9.]+ m above the terrain, (-?[0-9.]+) m above the floor \([^,]*, (-?[0-9.]+) m above the terrain, normal z [0-9.]+\), ([A-Za-z]+).*/\1 \2 \3 \4 \5/')
+    first=$(echo "$pl" | head -1) last=$(echo "$pl" | tail -1)
+    check2 "the player starts on the sidewalk"   "$(echo "$first" | awk '{print ($4 >= 0.1 && $4 <= 0.2 && $3 <= 0.05 && $5 == "Walking")}')" "x y, m over the floor, floor over the terrain, movement: $first"
+    check2 "and walks 10 m along it"             "$(echo "$first $last" | awk '{print (sqrt(($6 - $1)^2 + ($7 - $2)^2) >= 10 && $9 >= 0.1 && $9 <= 0.2 && $10 == "Walking")}')" "from $first to $last"
+    errors
+fi
 exit $fail

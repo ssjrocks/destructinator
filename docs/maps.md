@@ -5,8 +5,9 @@ loads it (`ADestructCity`). New fields go at the end of a record, with a new for
 
 ## Files and registry
 
-Each map is one file, `maps/<id>.dcmap`, under the project folder. The packaged game stages `maps/` as plain files,
-so the game reads them the same way in both builds. The map picker lists `maps/*.dcmap` and reads only each file's
+Each map is one file, `maps/<id>.dcmap`, under the project folder. The packaged game stages `maps/` as plain files
+(`DirectoriesToAlwaysStageAsNonUFS` in `Config/DefaultGame.ini`, with `/Engine/Maps/Entry` in `MapsToCook`), so the
+game reads them the same way in both builds. The map picker lists `maps/*.dcmap` and reads only each file's
 header (below): id, name, area and credits.
 
 ## Coordinates
@@ -117,7 +118,10 @@ What it takes from where:
   urban tree growth tables, McPherson et al. 2016, Northeast region; capped at 28 m); OSM trees, lamps, hydrants, benches, bins and bollards; traffic signals at the corners of
   junctions; parked cars along curbs (none near junctions, hydrants or bus stops); generated lamps every 30 m and
   hydrants every 90 m where OSM has few.
-- **Terrain**: 3DEP sampled on a 2 m grid over the map plus a 20 m margin.
+- **Terrain**: 3DEP turned into street level and sampled on a 2 m grid over the map plus a 20 m margin. The lidar
+  keeps what the map draws itself or a street doesn't have (kerbed sidewalks, traffic islands and malls, areaways
+  and grates along the building line); a 5 m median, a 9 m opening and a 1.5 m Gaussian take them out (0.11-0.15 m
+  RMS), and the game sets sidewalks on 15 cm kerbs over it.
 
 ## In the game
 
@@ -128,8 +132,10 @@ for the paint, instanced meshes for the props, then sun, sky and fog, and the ma
 `ADestructCity::ListMaps()` gives the picker every map's header, and `OpenMap()` travels to one.
 
 The script command `city` (for `-DcScriptFile=`) logs the map's counts and load times and where the player stands:
-height above the terrain and above the floor, and the movement mode. `tools/scripts/city_test.txt` is the headless
-check, `city_shots.txt` the screenshots, `bench_city.txt` the frame-time bench.
+height above the terrain and above the floor, and the movement mode; `floor X Y` the top surface at a map point and
+its look. `tools/scripts/city_test.txt` is the headless check (in `tools/test_game.sh`), `city_shots.txt` and
+`city_midtown_shots.txt` the screenshots, `bench_city.txt` the frame-time bench. `tools/map/camera.py` gives the
+`cam` line for a place: on the road nearest it at eye height, or from one place aimed at another.
 
 Found while building it (Unreal 5.9):
 
