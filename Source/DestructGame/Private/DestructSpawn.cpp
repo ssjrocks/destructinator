@@ -35,9 +35,9 @@ struct FVehicleLook {
     const TCHAR* Note;
 };
 const FVehicleLook kVehicles[] = {
-    {TEXT("sedan"), TEXT("sedan"), TEXT("Sedan"), TEXT("A four-door saloon, front-wheel drive, 2.5 litre, 6-speed automatic.")},
-    {TEXT("truck"), TEXT("truck"), TEXT("Box truck"), TEXT("A three-axle rigid truck, 300 kW, driven tandem rear axles; empty.")},
-    {TEXT("bus"), TEXT("bus"), TEXT("City bus"), TEXT("A 12 m low-floor bus, rear engine, 220 kW.")},
+    {TEXT("sedan"), TEXT("sedan"), TEXT("Sedan"), TEXT("About 1.55 t. A four-door saloon, front-wheel drive, 2.5 litre, 6-speed automatic.")},
+    {TEXT("truck"), TEXT("truck"), TEXT("Box truck"), TEXT("12 t empty. A three-axle rigid truck, 300 kW, driven tandem rear axles.")},
+    {TEXT("bus"), TEXT("bus"), TEXT("City bus"), TEXT("12.5 t empty. A low-floor bus, rear engine, 220 kW.")},
     {TEXT("tanker"), TEXT("tanker"), TEXT("Gasoline tanker"),
      TEXT("The truck with a steel tank in four compartments, 90 % full of gasoline. Holes drain it; crashes tear it.")},
     {TEXT("lpgtruck"), TEXT("tanker"), TEXT("LPG truck"),
@@ -90,8 +90,7 @@ const TArray<FDestructSpawnEntry>& UDestructSpawner::Catalog() {
                                                 : K == TEXT("tanker") ? dc::softbody::tanker()
                                                                       : dc::softbody::sedan();
             L.Add({V.Id, TEXT("Vehicles"), V.Name,
-                   FString::Printf(TEXT("%.1f m long, %.1f m wide, %.1f t empty. %s"), S.length, S.width, S.mass() / 1000.0,
-                                   V.Note)});
+                   FString::Printf(TEXT("%.1f m long, %.1f m wide. %s"), S.length, S.width, V.Note)});
         }
         using dc::fuel::ProductId;
         for (const ProductId P : {ProductId::Gasoline, ProductId::Diesel, ProductId::JetA, ProductId::Kerosene,
@@ -138,15 +137,24 @@ bool UDestructSpawner::FindSpot(const FSpot& Want, FVector& Ground, double& YawD
     FCollisionQueryParams Q(SCENE_QUERY_STAT(DcSpawnSpot), false, Pawn);
     if (ADestructVehicle* Mine = Pawn->CurrentVehicle()) Q.AddIgnoredActor(Mine);
     constexpr double Reach = 6000.0;  // cm
+    // The first thing the view meets: the ground and actors, or a building's structure (which only the debris world has).
+    const ADestructDebris* Debris = ADestructDebris::Get(W);
     FHitResult Hit;
-    if (!W->LineTraceSingleByChannel(Hit, Eye, Eye + Dir * Reach, ECC_Visibility, Q)) {
+    bool bHit = W->LineTraceSingleByChannel(Hit, Eye, Eye + Dir * Reach, ECC_Visibility, Q);
+    FVector At = Hit.ImpactPoint, Normal = Hit.ImpactNormal;
+    ADestructDebris::FStructureHit Member;
+    if (Debris && Debris->TraceStructure(Eye, Eye + Dir * Reach, Member) && (!bHit || Member.Distance < Hit.Distance)) {
+        bHit = true;
+        At = Member.Point;
+        Normal = Member.Normal;
+    }
+    if (!bHit) {
         Why = TEXT("there's no ground to put it on within 60 m: look at the ground");
         return false;
     }
-    FVector At = Hit.ImpactPoint;
     // A wall or the side of something: in front of it, by half its width and a bit.
-    if (Hit.ImpactNormal.Z < 0.7) {
-        FVector Out(Hit.ImpactNormal.X, Hit.ImpactNormal.Y, 0.0);
+    if (Normal.Z < 0.7) {
+        FVector Out(Normal.X, Normal.Y, 0.0);
         if (!Out.Normalize()) Out = -Dir;
         At += Out * (FMath::Max(Want.LengthM, Want.WidthM) * 50.0 + 50.0);
     }
@@ -182,7 +190,7 @@ bool UDestructSpawner::FindSpot(const FSpot& Want, FVector& Ground, double& YawD
             return false;
         }
         if (H.GetActor() && (H.GetActor()->IsA<ADestructVehicle>() || H.GetActor()->IsA<ADestructFuel>() ||
-                             H.GetActor()->IsA<ADestructBoat>())) {
+                             H.GetActor()->IsA<ADestructBoat>() || H.GetActor()->IsA<ADestructBuilding>())) {
             Why = FString::Printf(TEXT("no room for the %s there: %s is in the way"), *Want.Name, *WhatIs(H.GetActor()));
             return false;
         }
@@ -206,7 +214,26 @@ bool UDestructSpawner::FindSpot(const FSpot& Want, FVector& Ground, double& YawD
             Why = FString::Printf(TEXT("no room for the %s there: %s is in the way"), *Want.Name, *WhatIs(O.GetActor()));
             return false;
         }
-    if (const ADestructDebris* D = ADestructDebris::Get(W)) {
+    // Buildings' members and slabs: a grid of lines through the box, along it and across it 25 cm apart (thinner than
+    // any column), low and high.
+    if (Debris) {
+        const FVector F = Turn.GetForwardVector() * Half.X, R = Turn.GetRightVector() * Half.Y;
+        const int32 NF = FMath::Max(2, FMath::CeilToInt(Half.X / 12.5)), NR = FMath::Max(2, FMath::CeilToInt(Half.Y / 12.5));
+        for (const double Up : {50.0, FMath::Max(60.0, 2.0 * Half.Z - 30.0)}) {
+            const FVector C(At.X, At.Y, Hi + Up);
+            bool bStruck = false;
+            ADestructDebris::FStructureHit In;
+            for (int32 K = 0; K <= NR && !bStruck; ++K)
+                bStruck |= Debris->TraceStructure(C + R * (2.0 * K / NR - 1.0) - F, C + R * (2.0 * K / NR - 1.0) + F, In);
+            for (int32 K = 0; K <= NF && !bStruck; ++K)
+                bStruck |= Debris->TraceStructure(C + F * (2.0 * K / NF - 1.0) - R, C + F * (2.0 * K / NF - 1.0) + R, In);
+            if (bStruck) {
+                Why = FString::Printf(TEXT("no room for the %s there: a building is in the way"), *Want.Name);
+                return false;
+            }
+        }
+    }
+    if (const ADestructDebris* D = Debris) {
         double Kg = 0;
         FVector MassAt;
         if (D->MassNear(FVector(At.X, At.Y, Hi), 0.5 * FMath::Max(Want.LengthM, Want.WidthM), Kg, MassAt) > 0 && Kg > 200.0) {
@@ -337,7 +364,8 @@ bool UDestructSpawner::Spawn(const FString& Id, FString& What) {
             for (int32 T = Before; T < Fuel->NumTanks(); ++T) S.Tanks.Add(T);
         }
         Spawned.Add(S);
-        What = FString::Printf(TEXT("%s, %.0f m ahead. G gets in; W S drive and brake, A D steer, Space hand brake, G gets out."),
+        What = FString::Printf(TEXT("%s, %.0f m ahead. Walk up to it and press G to get in; W drives, S brakes, A D steer, "
+                                    "Space is the hand brake, G gets out."),
                                *Entry->Name, FVector::Dist2D(Ground, Player(W)->GetActorLocation()) / 100.0);
         UE_LOG(LogDestructSpawn, Log, TEXT("DcSpawn: %s at (%.1f, %.1f, %.2f) m, facing %.0f deg: %s"), *Id, Ground.X / 100,
                Ground.Y / 100, Ground.Z / 100, Yaw, *Car->Describe());

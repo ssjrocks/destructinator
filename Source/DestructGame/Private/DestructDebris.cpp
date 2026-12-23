@@ -318,7 +318,9 @@ int32 ADestructDebris::AddGround(const FTransform& World) {
 }
 
 void ADestructDebris::SetGround(TArrayView<const FTransform> Boxes, double FloorZ) {
-    if (FlatGround != INDEX_NONE) RemoveSolid(FlatGround);
+    W();  // (made now, with its flat slab, so the slab is there to take away)
+    const bool bFlat = FlatGround != INDEX_NONE;
+    if (bFlat) RemoveSolid(FlatGround);
     FlatGround = INDEX_NONE;
     for (const int32 Id : GroundSolids) RemoveSolid(Id);
     GroundSolids.Reset();
@@ -327,7 +329,8 @@ void ADestructDebris::SetGround(TArrayView<const FTransform> Boxes, double Floor
     // The floor: 20 km square, 50 m deep.
     const FTransform Floor(FRotator::ZeroRotator, FVector(0, 0, FloorZ - 2500.0), FVector(20000, 20000, 50));
     if (const int32 Id = AddGround(Floor); Id != INDEX_NONE) GroundSolids.Add(Id);
-    UE_LOG(LogDestructDebris, Log, TEXT("DcDebris: ground: %d boxes, a floor at %.1f m"), Boxes.Num(), FloorZ / 100.0);
+    UE_LOG(LogDestructDebris, Log, TEXT("DcDebris: ground: %d boxes, a floor at %.1f m%s"), Boxes.Num(), FloorZ / 100.0,
+           bFlat ? TEXT(" (the flat slab taken away)") : TEXT(""));
 }
 
 double ADestructDebris::DrawnGroundZ(double X, double Y) const {
@@ -393,8 +396,8 @@ void ADestructDebris::CoverGround(const FVector& At, double RadiusCm) {
             ++Added;
         }
     if (Added)
-        UE_LOG(LogDestructDebris, Verbose, TEXT("DcDebris: %d ground tiles round (%.0f, %.0f) m, %d in all"), Added,
-               At.X / 100, At.Y / 100, Tiles.Num());
+        UE_LOG(LogDestructDebris, Log, TEXT("DcDebris: %d ground tiles round (%.0f, %.0f) m, %d in all; the ground there %.2f m"),
+               Added, At.X / 100, At.Y / 100, Tiles.Num(), DrawnGroundZ(At.X, At.Y) / 100.0);
     // Many: those over 250 m from the player and every vehicle go (debris on them drops to the floor).
     if (Tiles.Num() > 24000) {
         TArray<FVector, TInlineAllocator<16>> Near{At};

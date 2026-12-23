@@ -485,6 +485,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("carinfo")) {
         // carinfo: the player's car, else the last one spawned (as the car commands take it); carinfo all: every car.
         ADestructVehicle* Current = Player && Player->CurrentVehicle() ? Player->CurrentVehicle() : LastCar.Get();
+        if (!Current)
+            if (const UDestructSpawner* Sp = UDestructSpawner::Get(this)) Current = Sp->LastVehicle();
         TArray<ADestructVehicle*> Cars = ADestructVehicle::All(GetWorld());
         if (A.Num() < 2) Cars = Current ? TArray<ADestructVehicle*>{Current} : TArray<ADestructVehicle*>{};
         for (const ADestructVehicle* V : Cars) UE_LOG(LogDestructScript, Log, TEXT("DcScript: car: %s"), *V->Describe());
@@ -855,6 +857,12 @@ bool ADestructGameMode::RunUi(const TArray<FString>& A) {
     FString Why;
     if (Sub == TEXT("state")) {
         UE_LOG(LogDestructScript, Log, TEXT("DcUI: %s"), *H->Describe());
+    } else if (Sub == TEXT("hint")) {  // the HUD's hint line, and the view mode (F1-F5 mustn't change it)
+        const UGameViewportClient* VC = GetWorld()->GetGameViewport();
+        const int32 Mode = VC ? VC->ViewModeIndex : -1;
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: hint \"%s\", view mode %s"), *H->HudText().Hint,
+               Mode == VMI_Lit ? TEXT("lit") : Mode == VMI_Wireframe || Mode == VMI_BrushWireframe ? TEXT("wireframe")
+                                                                                           : *FString::FromInt(Mode));
     } else if (Sub == TEXT("menu") && A.Num() == 3) {
         EDestructScreen S;
         if (!ADestructHUD::ScreenFromName(A[2], S)) return Fail(FString::Printf(TEXT("no screen called %s"), *A[2]));
