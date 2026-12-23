@@ -89,6 +89,39 @@ TEST(the_crane_drives_steers_right_and_brakes) {
     CHECK(finite(c));
 }
 
+// A city's streets are triangles: the crane stands and drives on them as on a box.
+TEST(the_crane_drives_on_mesh_ground) {
+    double on[2] = {0, 0};
+    for (int mesh = 0; mesh < 2; ++mesh) {
+        DebrisWorld w(settings());
+        if (mesh) {
+            std::vector<Eigen::Vector3f> v;
+            std::vector<std::uint32_t> i;
+            const int n = 80;
+            for (int y = 0; y <= n; ++y)
+                for (int x = 0; x <= n; ++x) v.push_back(Eigen::Vector3f(3.f * float(x - n / 2), 3.f * float(y - n / 2), 0));
+            const auto at = [&](int x, int y) { return std::uint32_t(y * (n + 1) + x); };
+            for (int y = 0; y < n; ++y)
+                for (int x = 0; x < n; ++x)
+                    for (const std::uint32_t k : {at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y), at(x + 1, y + 1), at(x, y + 1)}) i.push_back(k);
+            CHECK(w.addMeshSolid(v, i) != UINT32_MAX);
+        } else {
+            ground(w);
+        }
+        Crane c(w, Vector3d(0, 0, 0), 0.0);
+        run(w, c, 2.0);
+        CHECK(c.wheelsOnGround() == 6);
+        CraneControls k;
+        k.throttle = 1;
+        c.setControls(k);
+        run(w, c, 8.0);
+        on[mesh] = c.carrierPose().p.x();
+    }
+    std::printf("    8 s at full throttle: %.2f m on a box, %.2f m on a mesh\n", on[0], on[1]);
+    CHECK(on[0] > 15);
+    CHECK_NEAR(on[1], on[0], 0.03 * on[0]);
+}
+
 TEST(the_outriggers_lift_the_crane_off_its_wheels) {
     DebrisWorld w(settings());
     ground(w);

@@ -27,6 +27,7 @@ THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/TransformedShape.h>
@@ -62,7 +63,7 @@ namespace {
 // how many doubles, then those. Costs an append to a buffer, so it doesn't disturb the run it records.
 enum class Op : std::uint8_t {
     Settings, AddPiece, RemovePiece, Blast, AddSolid, AddCapsule, AddSphere, MoveSolid, TeleportSolid, RemoveSolid,
-    PushLimit, BearOn, Optimize, Threads, Advance, Blow, ThawNear
+    PushLimit, BearOn, Optimize, Threads, Advance, Blow, ThawNear, AddMesh
 };
 struct Journal {
     FILE* f = nullptr;
@@ -71,9 +72,11 @@ struct Journal {
     Journal& operator=(const Journal&) = delete;
     ~Journal() { if (f) std::fclose(f); }
     void open() {
-        static std::atomic<int> worlds{0};
+        static std::mutex mtx;
+        static std::map<std::string, int> worlds;
         if (const char* path = std::getenv("DC_DEBRIS_JOURNAL")) {
-            const int n = worlds++;  // (each world its own file: PATH, PATH.1, ...)
+            const std::lock_guard<std::mutex> l(mtx);
+            const int n = worlds[path]++;  // (each world its own file: PATH, PATH.1, ...)
             f = std::fopen(n ? (std::string(path) + "." + std::to_string(n)).c_str() : path, "wb");
         }
     }
@@ -83,6 +86,10 @@ struct Journal {
         std::fwrite(head, 1, 3, f);
         if (ints.size()) std::fwrite(ints.begin(), sizeof(std::uint32_t), ints.size(), f);
         if (nums.size()) std::fwrite(nums.begin(), sizeof(double), nums.size(), f);
+    }
+    // What a record's 255 numbers can't hold (a mesh) follows it, its size among the record's whole numbers.
+    void raw(const void* data, std::size_t bytes) {
+        if (f && bytes) std::fwrite(data, 1, bytes, f);
     }
 };
 
@@ -245,6 +252,14 @@ struct DebrisWorld::Impl {
     std::vector<std::uint32_t> pinches;
     // Diagnostics: the fastest any piece has gone (at the end of an advance), and where and when.
     float fastestEver = 0;
+    // Mesh solids have no thickness: a piece whose centre has got through one is behind its triangles, which then let it
+    // go (a thin plate landing on its edge or spinning gets there, in spite of the continuous collision). So while there
+    // are meshes, a line is drawn from where each awake piece's centre last was, and one that went through a triangle
+    // from its front is put back in front, without the speed into it; its contacts do the rest.
+    std::uint32_t meshes = 0;
+    std::uint64_t heldUp = 0;
+    std::vector<Eigen::Vector3f> over;  // per slot: that centre
+    void holdInFront(std::uint32_t slot, JPH::BodyID id, JPH::BodyInterface& bi);
     double groundBottom = std::numeric_limits<double>::infinity();  // the lowest ground's lowest point (z)
     std::uint64_t fellOut = 0;
     // Pieces whose pose a step made non-finite (NaN or infinite). Each is put back where it was before that step
@@ -266,6 +281,7 @@ struct DebrisWorld::Impl {
         JPH::BodyID body;
         SolidKind kind = SolidKind::Structure;
         bool pending = false;
+        bool fixed = false;  // a mesh: static, never moved
         JPH::RVec3 target;
         JPH::Quat targetRot;
         std::uint32_t movedAt = 0;  // diagnostics: the advance that last moved it, and how far, m
@@ -550,7 +566,7 @@ struct DebrisWorld::Impl {
     JPH::AABox bounds(JPH::BodyID id) const { return sys.GetBodyInterfaceNoLock().GetTransformedShape(id).GetWorldSpaceBounds(); }
     void computeLoads(int steps);
     std::uint32_t addSolidShape(const JPH::RefConst<JPH::Shape>& shape, const Eigen::Vector3d& centre,
-                                const Eigen::Quaterniond& rot, SolidKind kind);
+                                const Eigen::Quaterniond& rot, SolidKind kind, bool fixed = false);
     void dropClearIgnores();
     // Diagnostics (DC_DEBRIS_KICKS): pieces that just went past 25 m/s, with what they touch.
     std::vector<float> kickSpeed;
@@ -602,9 +618,10 @@ struct DebrisWorld::Impl {
 };
 
 std::uint32_t DebrisWorld::Impl::addSolidShape(const JPH::RefConst<JPH::Shape>& shape, const Eigen::Vector3d& centre,
-                                               const Eigen::Quaterniond& rot, SolidKind kind) {
+                                               const Eigen::Quaterniond& rot, SolidKind kind, bool fixed) {
     if (solids >= s.maxSolids) return kNone;
-    JPH::BodyCreationSettings bs(shape, toR(centre), toJ(rot), JPH::EMotionType::Kinematic, kSolid);
+    JPH::BodyCreationSettings bs(shape, toR(centre), toJ(rot), fixed ? JPH::EMotionType::Static : JPH::EMotionType::Kinematic,
+                                 kSolid);
     bs.mFriction = float(s.friction);
     bs.mRestitution = float(s.restitution);
     JPH::BodyInterface& bi = sys.GetBodyInterface();
@@ -624,12 +641,42 @@ std::uint32_t DebrisWorld::Impl::addSolidShape(const JPH::RefConst<JPH::Shape>& 
     solid[id] = Solid{};
     solid[id].body = b->GetID();
     solid[id].kind = kind;
+    solid[id].fixed = fixed;
     bi.AddBody(b->GetID(), JPH::EActivation::DontActivate);
     solid[id].anchor = bounds(b->GetID());
     if (kind == SolidKind::Ground) groundBottom = std::min(groundBottom, double(solid[id].anchor.mMin.GetZ()));
     thawInBox(solid[id].anchor);  // frozen pieces don't collide with it (kinematic both): what it appears in thaws
     ++solids;
+    if (fixed && meshes++ == 0)
+        for (std::size_t k = 0; k < piece.size(); ++k) over[k] = cur[k].p;  // (not kept while there were none)
     return id;
+}
+
+void DebrisWorld::Impl::holdInFront(std::uint32_t slot, JPH::BodyID id, JPH::BodyInterface& bi) {
+    const Eigen::Vector3f from = over[slot], to = cur[slot].p, d = to - from;
+    const float thin = born[slot].half.minCoeff();
+    if (d.squaredNorm() < 0.0625f * thin * thin) return;  // (a quarter of its thinnest half: it adds up until it matters)
+    over[slot] = to;
+    struct OnlyMeshes : JPH::BodyFilter {
+        bool ShouldCollideLocked(const JPH::Body& b) const override { return b.IsStatic(); }
+    } filter;
+    const JPH::RRayCast ray{JPH::RVec3(from.x(), from.y(), from.z()), JPH::Vec3(d.x(), d.y(), d.z())};
+    JPH::RayCastResult hit;
+    if (!sys.GetNarrowPhaseQueryNoLock().CastRay(ray, hit, JPH::SpecifiedBroadPhaseLayerFilter(kBpSolid),
+                                                 JPH::SpecifiedObjectLayerFilter(kSolid), filter))
+        return;
+    const JPH::Body* b = sys.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID);
+    if (!b) return;
+    const JPH::RVec3 p = ray.GetPointOnRay(hit.mFraction);
+    const JPH::Vec3 nj = b->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, p);
+    const Eigen::Vector3f n(nj.GetX(), nj.GetY(), nj.GetZ()), at(float(p.GetX()), float(p.GetY()), float(p.GetZ()));
+    if (d.dot(n) >= 0) return;  // out through its back
+    const Eigen::Vector3f back = to + (thin - (to - at).dot(n)) * n;
+    bi.SetPosition(id, JPH::RVec3(back.x(), back.y(), back.z()), JPH::EActivation::DontActivate);
+    const JPH::Vec3 v = bi.GetLinearVelocity(id);
+    if (const float in = v.Dot(nj); in < 0) bi.SetLinearVelocity(id, v - in * nj);
+    cur[slot].p = over[slot] = back;
+    ++heldUp;
 }
 
 void DebrisWorld::Impl::reportKicks() {
@@ -1208,9 +1255,11 @@ std::uint32_t DebrisWorld::addPiece(const Eigen::Vector3d& centre, const Eigen::
         m->anchor.emplace_back();
         m->awakeMark.push_back(0);
         m->born.emplace_back();
+        m->over.emplace_back();
     }
     b->SetUserData(slot);
     m->born[slot] = {centre.cast<float>(), half.cast<float>(), velocity.cast<float>(), float(massKg), m->advanceNo};
+    m->over[slot] = centre.cast<float>();
     m->frozen[slot] = 0;
     m->stillTime[slot] = 0;
     m->vel[slot] = velocity.cast<float>();
@@ -1350,9 +1399,36 @@ std::uint32_t DebrisWorld::addSphereSolid(const Eigen::Vector3d& centre, double 
     return m->addSolidShape(made.Get(), centre, Eigen::Quaterniond::Identity(), SolidKind::Body);
 }
 
+std::uint32_t DebrisWorld::addMeshSolid(const std::vector<Eigen::Vector3f>& vertices, const std::vector<std::uint32_t>& indices,
+                                        SolidKind kind) {
+    if (vertices.size() < 3 || indices.size() < 3 || indices.size() % 3 != 0) return kNone;
+    for (const Eigen::Vector3f& v : vertices)
+        if (!v.allFinite()) return kNone;
+    for (const std::uint32_t i : indices)
+        if (i >= vertices.size()) return kNone;
+    m->journal.put(Op::AddMesh, {std::uint32_t(kind), std::uint32_t(vertices.size()), std::uint32_t(indices.size())}, {});
+    m->journal.raw(vertices.data(), vertices.size() * sizeof(Eigen::Vector3f));
+    m->journal.raw(indices.data(), indices.size() * sizeof(std::uint32_t));
+    // Built about its middle, so a tile a kilometre from the world's origin keeps its precision.
+    Eigen::Vector3f lo = vertices[0], hi = vertices[0];
+    for (const Eigen::Vector3f& v : vertices) lo = lo.cwiseMin(v), hi = hi.cwiseMax(v);
+    const Eigen::Vector3f mid = 0.5f * (lo + hi);
+    JPH::VertexList vs;
+    vs.reserve(JPH::uint(vertices.size()));
+    for (const Eigen::Vector3f& v : vertices) vs.push_back(JPH::Float3(v.x() - mid.x(), v.y() - mid.y(), v.z() - mid.z()));
+    JPH::IndexedTriangleList ts;
+    ts.reserve(JPH::uint(indices.size() / 3));
+    for (std::size_t i = 0; i < indices.size(); i += 3) ts.push_back(JPH::IndexedTriangle(indices[i], indices[i + 1], indices[i + 2], 0));
+    // (The settings weld nothing but drop triangles without area; one left with none is an error.)
+    JPH::MeshShapeSettings ms(std::move(vs), std::move(ts));
+    JPH::Shape::ShapeResult made = ms.Create();
+    if (made.HasError()) return kNone;
+    return m->addSolidShape(made.Get(), mid.cast<double>(), Eigen::Quaterniond::Identity(), kind, true);
+}
+
 void DebrisWorld::moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot) {
     m->journal.put(Op::MoveSolid, {id}, {centre.x(), centre.y(), centre.z(), rot.w(), rot.x(), rot.y(), rot.z()});
-    if (id >= m->solid.size() || m->solid[id].body.IsInvalid()) return;
+    if (id >= m->solid.size() || m->solid[id].body.IsInvalid() || m->solid[id].fixed) return;
     Impl::Solid& sd = m->solid[id];
     if (!sd.pending) m->pendingSolids.push_back(id);
     sd.pending = true;
@@ -1363,7 +1439,7 @@ void DebrisWorld::moveSolid(std::uint32_t id, const Eigen::Vector3d& centre, con
 void DebrisWorld::teleportSolid(std::uint32_t id, const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot) {
     m->journal.put(Op::TeleportSolid, {id},
                    {centre.x(), centre.y(), centre.z(), rot.w(), rot.x(), rot.y(), rot.z()});
-    if (id >= m->solid.size() || m->solid[id].body.IsInvalid()) return;
+    if (id >= m->solid.size() || m->solid[id].body.IsInvalid() || m->solid[id].fixed) return;
     Impl::Solid& sd = m->solid[id];
     JPH::BodyInterface& bi = m->sys.GetBodyInterface();
     m->wakeAround(sd.body);  // what rested on it falls
@@ -1412,6 +1488,7 @@ void DebrisWorld::removeSolid(std::uint32_t id) {
     m->wakeAround(m->solid[id].body);
     bi.RemoveBody(m->solid[id].body);
     bi.DestroyBody(m->solid[id].body);
+    if (m->solid[id].fixed) --m->meshes;
     m->solid[id] = Impl::Solid{};
     m->freeSolids.push_back(id);
     --m->solids;
@@ -1552,6 +1629,7 @@ int DebrisWorld::advance(double dt) {
                 m->cur[slot] = m->prev[slot];
                 continue;
             }
+            if (m->meshes) m->holdInFront(std::uint32_t(slot), id, bi);
             ++m->awake;
             if (i == steps - 1) m->awakeSlots.push_back(std::uint32_t(slot));
             if (m->stamp[slot] != m->advanceNo) {
@@ -1862,6 +1940,15 @@ bool DebrisWorld::replayJournal(const std::string& path, const std::function<voi
                 break;
             case Op::Blow: w->addBlow(n.at(0), v(0), v(3)); break;
             case Op::ThawNear: w->thawNear(v(0), q(3), v(7)); break;
+            case Op::AddMesh: {
+                std::vector<Eigen::Vector3f> vs(n.at(1));
+                std::vector<std::uint32_t> is(n.at(2));
+                if (std::fread(vs.data(), sizeof(Eigen::Vector3f), vs.size(), f.get()) != vs.size() ||
+                    std::fread(is.data(), sizeof(std::uint32_t), is.size(), f.get()) != is.size())
+                    return true;  // (cut off)
+                w->addMeshSolid(vs, is, SolidKind(n.at(0)));
+                break;
+            }
         }
     }
     return w != nullptr;
