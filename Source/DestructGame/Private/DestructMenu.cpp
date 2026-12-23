@@ -203,7 +203,7 @@ TSharedRef<SWidget> SDestructMenu::Build() {
 
 TSharedRef<SWidget> SDestructMenu::BuildMain() {
     const TWeakObjectPtr<ADestructGameMode> GM(GameMode());
-    TSharedRef<SWidget> Title = Text(TEXT("DESTRUCTINATOR"), 46, "Bold", AccentColour);
+    TSharedRef<SWidget> Title = Text(TEXT("DESTRUCTINATOR"), 40, "Bold", AccentColour);
     TSharedRef<SWidget> Tagline = Text(TEXT("Buildings that stand, and fall, by their physics."), 16, "Regular", DimColour, true);
     TSharedRef<SVerticalBox> Buttons = SNew(SVerticalBox);
     auto Add = [this, &Buttons](const FString& Label, TFunction<void()> Run) {
@@ -237,7 +237,7 @@ TSharedRef<SWidget> SDestructMenu::BuildMain() {
         DimColour)];
     return SNew(SOverlay) +
            SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Fill)
-               [SNew(SBox).WidthOverride(540)[SNew(SBorder).BorderImage(Brush(EBrush::Panel)).Padding(FMargin(60, 0, 44, 36))
+               [SNew(SBox).WidthOverride(600)[SNew(SBorder).BorderImage(Brush(EBrush::Panel)).Padding(FMargin(56, 0, 40, 36))
                                                   [SNew(SVerticalBox) + SVerticalBox::Slot().FillHeight(0.3f)[SNew(SSpacer)] +
                                                    SVerticalBox::Slot().AutoHeight()[Title] +
                                                    SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 40)[Tagline] +

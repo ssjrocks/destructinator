@@ -160,7 +160,13 @@ double UDestructUserSettings::GetValue(const FString& Key) const {
     const FDestructSettingInfo* Info = FindInfo(Key);
     if (!Info) return 0;
     const FString& K = Info->Key;
-    if (K == TEXT("Quality")) return GetOverallScalabilityLevel();  // -1: the groups differ
+    if (K == TEXT("Quality")) {  // the groups the screen shows, all at one level; -1 when they differ
+        const Scalability::FQualityLevels& Q = ScalabilityQuality;
+        for (const int32 V : {Q.ShadowQuality, Q.GlobalIlluminationQuality, Q.ReflectionQuality, Q.PostProcessQuality,
+                              Q.TextureQuality, Q.EffectsQuality, Q.FoliageQuality, Q.ShadingQuality})
+            if (V != Q.ViewDistanceQuality) return -1;
+        return Q.ViewDistanceQuality;
+    }
     if (K == TEXT("GlobalIllumination")) return GetGlobalIlluminationQuality();
     if (K == TEXT("Reflections")) return GetReflectionQuality();
     if (K == TEXT("Shadows")) return GetShadowQuality();
@@ -212,7 +218,12 @@ bool UDestructUserSettings::SetValue(const FString& Key, double V, UWorld* World
     const FString& K = Info->Key;
     const int32 Level = FMath::Clamp(FMath::RoundToInt32(V), 0, 4);
     bool bEngine = false, bResolution = false;
-    if (K == TEXT("Quality")) SetOverallScalabilityLevel(Level), bEngine = true;
+    if (K == TEXT("Quality")) {  // the render scale is a setting of its own: the overall level leaves it alone
+        const float Scale = ScalabilityQuality.ResolutionQuality;
+        SetOverallScalabilityLevel(Level);
+        ScalabilityQuality.ResolutionQuality = Scale;
+        bEngine = true;
+    }
     else if (K == TEXT("GlobalIllumination")) SetGlobalIlluminationQuality(Level), bEngine = true;
     else if (K == TEXT("Reflections")) SetReflectionQuality(Level), bEngine = true;
     else if (K == TEXT("Shadows")) SetShadowQuality(Level), bEngine = true;

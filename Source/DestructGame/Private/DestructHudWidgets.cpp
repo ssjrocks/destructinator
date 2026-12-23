@@ -144,13 +144,14 @@ void SDestructHudOverlay::Construct(const FArguments& InArgs) {
                                              .Justification(ETextJustify::Right)
                                              .Text_Lambda([H] { return T(Read(H).Stats); })];
 
-    TSharedRef<SWidget> Hint = SNew(SBox).MaxDesiredWidth(1000.f)[SNew(STextBlock)
+    TSharedRef<SWidget> Hint = SNew(SBorder).BorderImage(Brush(EBrush::Chip)).Padding(FMargin(10, 5))
+        [SNew(SBox).MaxDesiredWidth(1000.f)[SNew(STextBlock)
                                                                       .Font(Font(12))
                                                                       .ColorAndOpacity(DimColour)
                                                                       .AutoWrapText(true)
                                                                       .ShadowOffset(FVector2D(1, 1))
                                                                       .ShadowColorAndOpacity(kShadow)
-                                                                      .Text_Lambda([H] { return T(Read(H).Hint); })];
+                                                                      .Text_Lambda([H] { return T(Read(H).Hint); })]];
 
     TSharedRef<SWidget> Version =
         SNew(SVerticalBox) +

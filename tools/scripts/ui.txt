@@ -8,6 +8,7 @@ ui click Choose a map
 wait 1
 shot ui_maps
 ui click Back
+wait 0.5
 ui press Settings
 wait 1
 shot ui_settings_graphics
@@ -27,10 +28,12 @@ ui press Simulation
 wait 0.5
 shot ui_settings_simulation
 ui press Back
+wait 0.5
 ui click Credits
 wait 1
 shot ui_credits
 ui press Back
+wait 0.5
 ui click Play
 # The HUD: the tool, the inspect readout on a column with its colour key, slow motion.
 cam -30 -30 6 -5 45
@@ -60,6 +63,7 @@ ui press Report a problem
 wait 1
 shot ui_report
 report 0
+wait 0.5
 ui click Resume
 wait 1
 quit
