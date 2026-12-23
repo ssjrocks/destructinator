@@ -165,8 +165,13 @@ public:
     // count, with their weight. A pile shares its load among the solids it touches, by contact.
     const std::vector<SolidLoad>& solidLoads() const;
     // A blow given a solid by something stepped outside Jolt (a soft-body vehicle): its impulse (N s) and where (world,
-    // metres). It comes out in the next advance's loads, as a Jolt vehicle's blows do. Call it between advances.
+    // metres). It comes out in the next advance's loads, as a Jolt vehicle's blows do; like those, only structure
+    // (SolidKind::Structure) takes it. Call it between advances.
     void addBlow(std::uint32_t solid, const Eigen::Vector3d& impulse, const Eigen::Vector3d& point);
+    // Thaws the frozen pieces whose bounds meet this box's (world: centre, rotation, half extents; metres), as Jolt's
+    // own bodies do by touching them, for something stepped outside Jolt (a soft-body vehicle) that is about to push
+    // into a settled pile. Call it between advances.
+    void thawNear(const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot, const Eigen::Vector3d& half);
     double lastAdvanceSeconds() const;
     // Lowest and highest piece centre (z) and the fastest piece's speed (m/s); all 0 without pieces.
     void stats(float& minZ, float& maxZ, float& maxSpeed) const;

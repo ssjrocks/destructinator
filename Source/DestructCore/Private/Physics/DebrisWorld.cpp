@@ -1556,8 +1556,15 @@ void DebrisWorld::takeFrozenChanges(std::vector<FrozenBox>& frozenNow, std::vect
 }
 const std::vector<SolidLoad>& DebrisWorld::solidLoads() const { return m->loads; }
 void DebrisWorld::addBlow(std::uint32_t solid, const Eigen::Vector3d& impulse, const Eigen::Vector3d& point) {
+    if (solid >= m->solid.size() || m->solid[solid].kind != SolidKind::Structure) return;
     std::lock_guard<std::mutex> l(m->overflowMtx);
     m->vehicleBlows.push_back({solid, impulse, point});
+}
+void DebrisWorld::thawNear(const Eigen::Vector3d& centre, const Eigen::Quaterniond& rot, const Eigen::Vector3d& half) {
+    const Eigen::Vector3d reach = rot.toRotationMatrix().cwiseAbs() * half.cwiseAbs();  // its bounds' half extents
+    const Eigen::Vector3d lo = centre - reach, hi = centre + reach;
+    m->thawInBox(JPH::AABox(JPH::Vec3(float(lo.x()), float(lo.y()), float(lo.z())),
+                            JPH::Vec3(float(hi.x()), float(hi.y()), float(hi.z()))));
 }
 double DebrisWorld::lastAdvanceSeconds() const { return m->lastSeconds; }
 double DebrisWorld::lastAdvanceMs() const { return m->lastMs; }

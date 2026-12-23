@@ -607,3 +607,28 @@ TEST(debris_a_blow_from_outside_jolt_reaches_the_solid_once) {
     CHECK_NEAR((first - Vector3d(1200, 0, -300)).norm(), 0.0, 1e-9);
     CHECK_NEAR(later.norm(), 0.0, 1e-9);
 }
+
+TEST(debris_a_blow_from_outside_jolt_on_the_ground_goes_nowhere) {
+    // Only structure takes blows: one given the ground (addBlow from a soft-body vehicle) is dropped.
+    DebrisWorld w(settings());
+    const std::uint32_t g = ground(w);
+    w.addBlow(g, Vector3d(0, 0, -5000), Vector3d(0, 0, 0));
+    CHECK_NEAR(runLoad(w, g, 0.5).norm(), 0.0, 1e-9);
+}
+
+TEST(debris_thaw_near_wakes_the_frozen_pieces_in_a_box) {
+    // Something stepped outside Jolt (a soft-body vehicle) thaws the frozen rubble just ahead of it: a box beside a
+    // frozen piece leaves it frozen, a turned box reaching it thaws it.
+    DebrisWorld w(sleepless());
+    ground(w);
+    w.addPiece(Vector3d(1, 2, 0.5), Quaterniond::Identity(), kPieceHalf, 100);
+    run(w, 4.0);
+    CHECK(w.frozenPieces() == 1);
+    w.thawNear(Vector3d(4, 2, 0.5), Quaterniond::Identity(), Vector3d(1, 1, 1));
+    CHECK(w.frozenPieces() == 1);
+    // 3 m long along x, turned 90 degrees about z: along y from 1.7 to 4.7 m, over the piece at (1, 2). (Unturned it
+    // would lie along x at y 3.1-3.3, clear of it.)
+    w.thawNear(Vector3d(1, 3.2, 0.5), Quaterniond(Eigen::AngleAxisd(0.5 * 3.14159265358979323846, Vector3d::UnitZ())),
+               Vector3d(1.5, 0.1, 0.5));
+    CHECK(w.frozenPieces() == 0);
+}
