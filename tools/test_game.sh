@@ -89,8 +89,9 @@ errors
 
 # Building 0, the 10-storey steel tower (40 m): tools/scripts/side_cut.txt cuts its two lines of ground columns nearest
 # +X, tools/scripts/notch.txt cuts a felling notch on that side. "spread 0:" lines: where its mass is, off its centre
-# (m), before, 8 s and 40 s after the cut. 4 runs each, 2026-12-23: the side cut brings all of it down to 7.3 m, its
-# mass 0.3-0.5 m toward the cut; the notch, down to 4.2-4.7 m, its mass 2.2-2.3 m toward the cut.
+# (m), before, 8 s after the cut and at rest. 2026-12-23, 0.7.1 (this suite's runs and the same cuts run on their own,
+# 4 side cuts and 5 notches): the side cut brings all of it down to 4.6-7.4 m, its mass 0.4 m toward the cut; the
+# notch, down to 6.9-8.0 m, its mass 2.3-2.7 m toward the cut.
 side() {  # side NAME: the last spread's "X Y" and the last highest point of building 0, and debris on the others
     sp=$(grep -oE 'spread 0: .*all [0-9]+ t at \(-?[0-9.]+, -?[0-9.]+, -?[0-9.]+\) m' "$log" | tail -1 |
          sed -E 's/.*all [0-9]+ t at \((-?[0-9.]+), (-?[0-9.]+), -?[0-9.]+\) m/\1 \2/')

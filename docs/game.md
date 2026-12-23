@@ -28,7 +28,7 @@ any one ground column, their floors sagging about 0.8 m over it, and the concret
 ground columns gone along one side, the line of frame over them comes down, swinging in under the floors behind it,
 and the rest stands; with two lines gone the next line of columns can't carry the part hanging on it, and the whole
 tower comes down in its own footprint (`tools/scripts/side_cut.txt`); with a felling notch on that side (the outer
-line cut on three storeys, the next on two, the next on one) it comes down toward the cut, its mass ending 2.4-2.9 m
+line cut on three storeys, the next on two, the next on one) it comes down toward the cut, its mass ending 2.3-2.7 m
 that way (`tools/scripts/notch.txt`). Each pile comes to rest: the side cut's 27-43 s after the cut, the notch's
 31-95 s after.
 
