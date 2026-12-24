@@ -5,7 +5,8 @@
 # checks by effect, from the log, that each tool did what it should and the frame settled afterwards; then
 # tools/scripts/push_debris.txt, that the player shoves light debris aside and is stopped, carried and pushed by heavy debris; then tools/scripts/concrete.txt,
 # that the steel tower's floors hang on round a cut interior column, and that the concrete tower loses only the bays
-# round a cut edge column, and both come to rest; then tools/scripts/side_cut.txt and notch.txt, that the steel tower cut
+# round a cut edge column, and both come to rest; then tools/scripts/slabs.txt, that a slab without two of its beams
+# hangs on its deck, is drawn so and holds debris there, and falls without the beams its ribs rest on; then tools/scripts/side_cut.txt and notch.txt, that the steel tower cut
 # along one side comes down whole, in its footprint, and felled with a notch comes down whole toward the cut, and
 # each pile comes to rest; then tools/scripts/walkup.txt,
 # that the brick walk-up arches over a cut pier, and after a long cut in a party wall loses the floors on that
@@ -169,6 +170,19 @@ pieces=$(grep -oE 'DcScript: [0-9]+ debris pieces' "$log" | tail -1 | grep -oE '
 check2 "nothing is thrown above its roof"       "$(echo "$high" | awk '$1 > 41 {f=1} END {print 1 - f}')" "highest: $(echo $high)"
 check2 "the rest of its frame stands"           "$(echo "$high" | tail -1 | awk '{print ($1 >= 39.9)}')" "highest: $(echo $high)"
 check2 "only the bays round the column fall"    "$([ "${pieces:-0}" -gt 60 ] && [ "${pieces:-0}" -lt 250 ] && echo 1 || echo 0)" "$pieces debris pieces"
+errors
+
+# "slabs 0: N of 160 slabs up, S sagging (H hang), D drawn so; deepest: slab P, X m, drawn Y m", three of them. The core
+# test has the slab hanging 0.221 m down. A flat slab's top is at 12.39 m there and the piece's middle 0.15 m over it.
+run slabs "$@" || { echo "test_game: the slabs run failed" >&2; exit 1; }
+expect "slabs script ran to the end"           'DcScript: quit'
+slab() { grep -oE 'slabs 0: .*' "$log" | sed -n "$1p"; }
+check2 "every slab is up and flat at the start" "$(slab 1 | grep -qE '160 of 160 slabs up, 0 sagging' && echo 1 || echo 0)" "$(slab 1)"
+check2 "a slab without two beams hangs on its deck" "$(slab 2 | sed -E 's/.*deepest: slab [0-9]+, ([0-9.]+) m.*/\1/' | awk '{print ($1 >= 0.14 && $1 <= 0.3)}')" "$(slab 2)"
+check2 "it is drawn as it hangs"               "$(slab 2 | sed -E 's/.*slab [0-9]+, ([0-9.]+) m, drawn ([0-9.]+) m/\1 \2/' | awk '{d = $1 - $2; print ($1 > 0 && d < 0.02 && d > -0.02)}')" "$(slab 2)"
+lies=$(grep -oE 'debris pieces, 0 moving, centres at [0-9.]+ to [0-9.]+' "$log" | head -1 | grep -oE '[0-9.]+$')
+check2 "debris lies as low as it hangs"        "$(echo "${lies:-0}" | awk '{print ($1 > 12.2 && $1 < 12.45)}')" "the piece's middle at ${lies:-?} m (12.54 on a flat slab)"
+check2 "slabs whose ribs' beams go fall"       "$(slab 3 | sed -E 's/slabs 0: ([0-9]+) of.*/\1/' | awk '{print ($1 >= 155 && $1 <= 159)}')" "$(slab 3)"
 errors
 
 # Building 0, the 10-storey steel tower (40 m): tools/scripts/side_cut.txt cuts its two lines of ground columns nearest

@@ -352,7 +352,8 @@ into a lost column stretch and carry it as cables (catenary action).
   In the steel tower (9 m bays, 5.25 kPa) a slab whose beam along the ribs is cut stays up flat; without both of those
   it hangs 0.22 m down on its deck; without the beam the ribs rest on, it has only its light mesh, and falls. The
   concrete tower's, with 0.18 % of bars each way, stays up without one beam and hangs 0.48 m down without two.
-  The game draws it flat still.
+  The game draws it as flat plates down to its lowest line, with debris solids to match (two to each side, the pair
+  toward an edge it still has less deep); torn, it falls in those pieces (`tools/scripts/slabs.txt`).
 
 Results, `dc_collapse 8 i j [options]`, at the towers' own loads (D + 0.5 L):
 
@@ -660,8 +661,8 @@ use, fitted to the footprint and designed by analysis in `FrameSolver` (docs/arc
   once tilted; one that has lost an edge bends and hangs (above). No slab acts with its beams as a composite section,
   and the struts have the mesh's strength alone, without a composite deck's sheet. In NIST's column-loss studies a
   composite floor adds markedly to what its frame carries, so a lost column is on the safe side here.
-- A sagging slab's pull isn't felt by the beams it hangs from, what lies on it doesn't add to its load, nodes meet it
-  as if it were flat, and the filler beams a steel floor has between its main ones aren't there to help it.
+- A sagging slab's pull isn't felt by the beams it hangs from, debris on it doesn't add to its load, frame nodes meet it
+  as if it were flat, one with a hole blown in it is drawn flat again, and the filler beams a steel floor has between its main ones aren't there to help it.
 - Members don't collide with each other, only nodes with slabs, the ground and frozen rubble: a falling beam
   passes through a column, and debris lands on the nodes it hits, not along its whole length. Rubble still
   moving (not frozen) doesn't hold nodes up: they sink through it until it freezes.
