@@ -1,0 +1,81 @@
+# The flamethrower and thermite in use (docs/fire.md, docs/tools.md), screenshots firetools_*: the flamethrower along the
+# street with the pool it leaves, on a ground-floor window of the 30-storey tower before and after its glass goes, and on
+# the steel tower's corner column; the thermite's three sizes in the hand, 0.75 kg burning on that column from 1.5 and
+# 6 m, 5 kg under a beam, and the notches they leave; the tool wheel and the key list with both.
+waitshaders 600
+wait 2
+cam -30 40 1.6 3 180
+tool 10
+wait 0.5
+shot firetools_flamethrower_rest
+hold 1
+wait 1.6
+shot firetools_stream_level
+firefx
+wait 1.4
+shot firetools_stream_pool
+hold 0
+wait 10
+firewindow 1 0 3 6
+wait 0.3
+hold 1
+wait 2
+shot firetools_window_closed
+wait 2.5
+shot firetools_window_in
+hold 0
+wait 12
+fireprotect 0 0
+cam -21 -20 1.6 -8 45
+aim 0 0 4 0
+toolset 1
+wait 0.3
+hold 1
+wait 1.5
+shot firetools_column_light
+hold 0
+cam -19.1 18 1.0 0 0
+aim 0 0 0 0
+tool 11
+toolset 1
+wait 0.5
+shot firetools_thermite_075
+toolset 2
+wait 0.5
+shot firetools_thermite_2
+toolset 3
+wait 0.5
+shot firetools_thermite_5
+toolset 1
+wait 0.3
+use 0.1
+wait 6
+shot firetools_burning_near
+cam -23.5 14 1.6 -5 42
+wait 0.5
+shot firetools_burning_far
+toolset 3
+cam -15 18 2.9 85 0
+wait 0.3
+use 0.1
+cam -18 18 1.6 25 0
+wait 6
+shot firetools_beam
+ui wheel open
+ui wheel aim -2.16 -3.36
+wait 0.5
+shot firetools_wheel
+ui wheel close
+slomo 4
+wait 22
+slomo 1
+wait 0.5
+shot firetools_beam_after
+cam -19.1 18 1.0 0 0
+aim 0 0 0 0
+wait 0.5
+shot firetools_column_after
+ui key F1
+wait 1
+shot firetools_keys
+quit
