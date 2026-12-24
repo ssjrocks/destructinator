@@ -95,6 +95,11 @@ fragilities; the pressures the range of breakage pressures for annealed and heat
 (ASTM E1300, F2248) and of the hazard levels of the GSA / ISC window criteria, with reflection as UFC 3-340-02's
 low-pressure limit. A blast's wave reaches a pane r m off r / 340 s after the charge, so far panes go later.
 
+Fire (docs/fire.md) breaks windows in its own model (`BuildingFire::breakWindow`, from heat and blast) and opens
+them as vents. The facade's panes don't follow it yet: a window the fire breaks stays drawn whole, and a blast breaks
+the fire's windows and the facade's panes each by its own rule. Joining them (the fire's broken windows shatter the
+matching panes, one blast rule for both) is still to do.
+
 Glass falls as `GlassShard` debris, by the camera's distance (what can be seen breaking): six shards a pane within
 15 m, two within 40 m, one within 100 m, none further. A blast throws them by its impulse over the pane's mass per
 area. Within 30 m frames and bars fall in lengths up to 2.5 m and cladding in pieces of about 0.8 m (stone and
