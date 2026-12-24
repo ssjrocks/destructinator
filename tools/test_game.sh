@@ -53,7 +53,6 @@ ahead=
 start_ahead() {  # start_ahead JOBS [game.sh arguments]: every "run NAME" line of this file
     local jobs=$1 line name
     shift
-    rm -f "$root"/build/logs/test_*.status
     while read -r line; do
         name=$(echo "$line" | cut -d' ' -f2)
         while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
@@ -81,6 +80,7 @@ run() {
     return "$(cat "$status")"
 }
 if [ "${SUITE_JOBS:-1}" -gt 1 ]; then
+    rm -f "$root"/build/logs/test_*.status  # (here, not in the background: `run` would find the last suite's first)
     start_ahead "$SUITE_JOBS" --mem 14G "$@" &
     ahead=$!
 fi
