@@ -635,6 +635,47 @@ else
     check2 "the player starts on the sidewalk"   "$(echo "$first" | awk '{print ($4 >= 0.1 && $4 <= 0.2 && $3 <= 0.05 && $5 == "Walking")}')" "x y, m over the floor, floor over the terrain, movement: $first"
     check2 "and walks 10 m along it"             "$(echo "$first $last" | awk '{print (sqrt(($6 - $1)^2 + ($7 - $2)^2) >= 10 && $9 >= 0.1 && $9 <= 0.2 && $10 == "Walking")}')" "from $first to $last"
     errors
+
+    # Breakable city buildings (docs/maps.md, "Breakable buildings"): tools/scripts/city_break.txt has the 6-storey
+    # building of 1930 south of 42nd Street (building 267) and its neighbours made breakable as the player stands by
+    # them, cuts its two lowest storeys, and checks that it comes down, that its neighbours stand and that its pile
+    # comes to rest on the street and the ground round it, mostly on its own site.
+    run city_break "$@" --map "/Engine/Maps/Entry?DcMap=bryant-park" || { echo "test_game: the city break run failed" >&2; exit 1; }
+    expect "city break script ran to the end"     'DcScript: quit'
+    expect "the building goes live"               'city: building 267 \(record 267, .*\) live: designed in'
+    lives=$(grep -cE 'city: building [0-9]+ \(record [0-9]+, .*\) live: designed in' "$log")
+    check2 "and its neighbours round the player"  "$(echo "$lives" | awk '{print ($1 >= 4)}')" "buildings gone live: $lives"
+    cut=$(grep -oE 'city building 267: [0-9]+ columns and walls cut' "$log" | grep -oE '[0-9]+ columns' | grep -oE '^[0-9]+')
+    # The sedan on West 40th Street (carinfo's numbers, as for the vehicle run): standing on the street's mesh ground,
+    # whose cross slope there is 5 degrees, and after 4 s flat out along it.
+    ccars=$(grep -A1 'DcScript: carinfo' "$log" | grep -E 'DcScript: car: [a-z]+ ' | sed -E 's/.*DcScript: car: [a-z]+ //' |
+            while read -r l; do echo "$l" | grep -oE -- '-?[0-9]+(\.[0-9]+)?' | head -20 | tr '\n' ' '; echo; done)
+    ccar() { echo "$ccars" | sed -n "$1p"; }
+    check2 "a car stands on the city's street"    "$(ccar 1 | awk '{print ($5 == 4 && $16 < 8 && $1 < 0.5 && $1 > -0.5 && $14 > -1.0)}')" "$(ccar 1)"
+    check2 "and drives off along it"              "$(echo "$(ccar 1) | $(ccar 2)" | awk -F'|' '{split($1, a, " "); split($2, b, " "); print (b[1] >= 30 && b[5] == 4 && sqrt((b[12] - a[12]) ^ 2 + (b[13] - a[13]) ^ 2) >= 15 && b[14] - a[14] > -1 && b[14] - a[14] < 1)}')" "$(ccar 2)"
+    # The thermal lance from the street on its nearest ground-storey column ("target": member M of B, D m), then its
+    # second cityinfo line: members damaged.
+    tgt=$(sed -n '/city building 267: aiming at column/,$p' "$log" | grep -m1 -oE 'member -?[0-9]+ of [A-Za-z_0-9]+, [0-9.]+ m' |
+          sed -E 's/member (-?[0-9]+) of ([A-Za-z_0-9]+), ([0-9.]+) m/\1 \2 \3/')
+    check2 "the player aims at one of its columns"   "$(echo "${tgt:--1 none 99}" | awk '{print ($1 >= 0 && $2 != "none" && $3 <= 1.5)}')" "target: ${tgt:-?}"
+    lanced=$(grep -oE 'DcScript: city building 267 \(.*\): (at rest|moving), [0-9]+ of' "$log" | sed -n 2p | grep -oE '[0-9]+ of$' | grep -oE '^[0-9]+')
+    check2 "the thermal lance burns into it"      "$(echo "${lanced:-0}" | awk '{print ($1 >= 1)}')" "members damaged after 3 s of the lance: ${lanced:-?}"
+    check2 "its two lowest storeys are cut"       "$(echo "${cut:-0}" | awk '{print ($1 >= 10)}')" "members cut: ${cut:-?}"
+    # The last cityinfo: each live building's mass centre against where it was when it went live, m.
+    blk=$(awk '/DcScript: city breakable buildings:/ {b = ""} /DcScript: city building [0-9]+ \(record/ {b = b $0 "\n"} END {printf "%s", b}' "$log")
+    drop=$(echo "$blk" | grep 'city building 267 (' | grep -oE '[-+][0-9.]+ m\)$' | grep -oE '[-+][0-9.]+')
+    check2 "it comes down"                        "$(echo "${drop:-0}" | awk '{print ($1 <= -5)}')" "its mass centre moved ${drop:-?} m"
+    others=$(echo "$blk" | grep -v 'city building 267 (' | grep -oE '[-+][0-9.]+ m\)$' | grep -oE '[-+][0-9.]+')
+    check2 "its neighbours stand"                 "$(echo "$others" | awk 'NF {n++; if ($1 < -0.5 || $1 > 0.5) f = 1} END {print (n >= 3 && !f)}')" "their mass centres moved (m): $(echo $others)"
+    expect "it comes to rest"                     'DcScript: all buildings at rest'
+    pile=$(grep -oE 'DcScript: [0-9]+ debris pieces, [0-9]+ moving, centres at -?[0-9.]+ to -?[0-9.]+ m, fastest [0-9.]+' "$log" | tail -1)
+    lowv=$(echo "$pile" | sed -E 's/.*centres at (-?[0-9.]+) to .*fastest ([0-9.]+)$/\1 \2/')
+    # (The street there is 1.6 m below the map's origin height, world z = 0.)
+    check2 "its pile rests on the street"         "$(echo "${lowv:--99 99}" | awk '{print ($1 >= -4 && $2 <= 0.5)}')" "${pile:-no debrisinfo}"
+    near=$(grep -oE 'city debris within 40 m .*' "$log" | tail -1 | sed -E 's/.*: ([0-9]+) of ([0-9]+) pieces, ([0-9]+) of ([0-9]+) t$/\3 \4/')
+    check2 "mostly on its own site"               "$(echo "${near:-0 0}" | awk '{print ($2 > 0 && $1 >= 0.8 * $2)}')" "t within 40 m, of all: ${near:-?}"
+    expect "and nothing goes through the ground"  "city debris under -20\.0 m: 0 pieces"
+    errors
 fi
 
 # What stands in the test block when it is played: all of it placed, nothing leaking, and the player can drive the sedan.
@@ -688,14 +729,15 @@ expect "the basin is no place for a car"          "can't spawn sedan: that's the
 errors
 
 # The spawn menu on Bryant Park, tools/scripts/ui_spawn_city.txt: a sedan on West 42nd Street, 2.8 m below the map's
-# origin, stands on the road (the debris world's ground tiles follow the city's) and drives along it; a storage tank
-# stands there too; no boat on a city map.
+# origin, stands on the road (the debris world's ground is the city's streets, as mesh solids) and drives along it; a
+# storage tank stands there too; no boat on a city map.
 if [[ " $* " == *" --packaged "* && ! -f $root/build/package/Linux/Destructinator/maps/bryant-park.dcmap ]]; then
     echo "skip the city spawn: the package has no maps/"
 else
     run ui_spawn_city "$@" --map "/Engine/Maps/Entry?DcMap=bryant-park" || { echo "test_game: the city spawn run failed" >&2; exit 1; }
     expect "city spawn script ran to the end"     'DcScript: quit'
-    expect "the city's ground replaces the flat slab" 'DcDebris: ground: 0 boxes, a floor at -100\.0 m \(the flat slab taken away\)'
+    expect "no flat slab, a floor 100 m down"     'DcDebris: ground: 0 boxes, a floor at -100\.0 m$'
+    expect "the city's streets are the debris world's ground" 'city: ground tile [0-9]+ in the debris world \([0-9]+ triangles'
     gz=$(grep -oE 'DcSpawn: sedan at \([-0-9.]+, [-0-9.]+, [-0-9.]+\)' "$log" | head -1 | grep -oE '[-0-9.]+\)$' | tr -d ')')
     cz=$(grep -oE 'car: sedan .*' "$log" | head -1)
     check2 "the sedan stands on the street, not on the old slab" "$(echo "$cz" | grep -qE '4 of 4 wheels down' && echo "$cz ${gz:-0}" | sed -E 's/.* at \([-0-9.]+, [-0-9.]+, ([-0-9.]+)\) m heading.* ([-0-9.]+)$/\1 \2/' | awk '{print ($2 < -2.4 && $2 > -3.2 && $1 - $2 > 0.3 && $1 - $2 < 0.7)}' || echo 0)" "ground ${gz:-?}; ${cz:0:200}"

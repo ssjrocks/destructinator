@@ -63,15 +63,17 @@ public:
     // at z = 0. SetGround puts these boxes in its place (World as for AddPiece), with a slab 20 km across under them
     // whose top is at FloorZ (cm), to catch what gets past them; the basin's hole (ADestructWater) is made so.
     void SetGround(TArrayView<const FTransform> Boxes, double FloorZ);
-    // On a city map (ADestructCity) the ground follows its terrain: tiles 4 m square, each fitted to the ground drawn
-    // at its corners (sidewalks and kerbs too), laid round At (cm) out to RadiusCm where there are none yet. The tick
-    // lays them round the player and each vehicle as they move; far ones go when there are many. No-op elsewhere.
+    // On a city map (ADestructCity) the ground is the city's own streets, terrain and kerbs, as mesh solids by 250 m
+    // tile (ADestructCity::CoverDebrisGround), put in round At (cm) out to RadiusCm where they aren't yet, over a slab
+    // 100 m down to catch what gets past them. The tick does it round the player and each vehicle as they move.
+    // No-op elsewhere.
     void CoverGround(const FVector& At, double RadiusCm);
-    int32 GroundTiles() const { return Tiles.Num(); }
     // An explosion of KgTnt of TNT at a world location (cm): pieces in reach are thrown (DestructCore's
     // DebrisWorld::applyBlast), except the slots in Skip. Returns how many moved.
     int32 ApplyBlast(const FVector& WorldLocation, double KgTnt, TArray<uint32> Skip = {});
     FString DescribeAwake(int32 N) const;  // up to N awake pieces, one per line (diagnostics)
+    // The pieces whose centre is under world height ZCm: how many, their mass, and up to N of them (where, how big).
+    FString DescribeBelow(double ZCm, int32 N) const;
     FString DescribeSolid(int32 Id) const;  // the pieces touching a solid (diagnostics)
     FString DescribeFar(const FVector& Centre, double RadiusM, int32 N) const;  // pieces far from Centre (cm)
     // Pieces within RadiusM across the ground from Centre (cm): how many, their mass and its centre (cm).
@@ -84,6 +86,10 @@ public:
     void MoveSolid(int32 Id, const FTransform& World);
     // A ball that pushes debris aside (a wrecking ball), centre and radius in cm; moved with MoveSolid.
     int32 AddBallSolid(const FVector& Centre, double RadiusCm);
+    // A fixed triangle mesh the debris lands on (a city's streets and buildings, ADestructCity): world positions (cm)
+    // and three indices a triangle, each solid on the side (b - a) x (c - a) points to (DebrisWorld::addMeshSolid;
+    // neighbours should share their edges' vertices). INDEX_NONE if it couldn't be made.
+    int32 AddMeshSolid(const TArray<FVector>& World, const TArray<int32>& Triangles);
     void RemoveSolid(int32 Id);
     // The nearest member or slab of a building on the line from Start to End (cm), as the debris world has it: what
     // the player aims at (the buildings' meshes have no collision of their own).
@@ -164,12 +170,9 @@ private:
     int32 FlatGround = INDEX_NONE;   // the test block's slab while it's there
     TArray<int32> GroundSolids;      // SetGround's boxes and its floor
     bool bCityGround = false;
-    TMap<FIntPoint, int32> Tiles;    // city ground tiles, by cell (4 m), and their solids
-    TMap<FIntPoint, float> Corners;  // the drawn ground's height at cell corners, cm
-    TMap<TWeakObjectPtr<AActor>, FVector> Followed;  // where the tick last laid tiles round each
+    TMap<TWeakObjectPtr<AActor>, FVector> Followed;  // where the tick last covered the ground round each
     void FollowGround();
     int32 AddGround(const FTransform& World);  // a box of ground: its solid, or INDEX_NONE when full
-    double DrawnGroundZ(double X, double Y) const;  // cm, under a world point on the city
 
     // Shared pointer: it destroys the world with its full type known, wherever the last reference goes.
     TSharedPtr<dc::physics::DebrisWorld> Sim;

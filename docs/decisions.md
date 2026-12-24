@@ -2,6 +2,29 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-24: city buildings are massing until wanted, designed on threads, on levelled ground
+
+A city map's buildings (397 on Bryant Park, 3574 in Midtown) are massing until the player has business with one
+(docs/maps.md, "Breakable buildings"); then its structure is designed from its record and an `ADestructBuilding` takes
+its place.
+
+- **On demand, not at load.** Designs take 0.02-1 s for most buildings and 10-40 s for the biggest towers, and a live
+  frame holds thousands of members. So a building goes live when the player comes within 60 m, aims at it, or a
+  collapse may reach it, up to 8 at once, and goes back to massing (keeping its design) 5 s after nothing wants it.
+- **Everything slow on a worker.** The design thread also sets up the frame as `BeginPlay` would (its static
+  equilibrium and 0.2 s settled): spawning a brick building took 90-140 ms on the game thread before, 1-11 ms after.
+- **The footprint is levelled.** A frame stands on level ground at its record's ground height, the lowest round it;
+  the terrain under it follows the slope. With the terrain left as it was, the wreck of Bryant Park's 6-storey
+  building lay under the debris world's ground, up to 1.9 m of it at the back, and the debris on top kept waking it:
+  in 2 of 3 runs it was still moving 2 minutes after the cut. With the footprint levelled, as a ground floor is cut
+  into a slope, 4 of 4 came to rest within 34 s. The ground round it is levelled too, out to 1.5 m: the members on the
+  outline are centred on it, and a corner column, cut free, lay 1.4 m into the hillside behind the mesh's one-sided
+  faces and fell through it (3 of 3 runs); with the margin, none of 3. The grid's triangles the footprint's edge crosses are split to 25 cm
+  rather than cut out, so the mesh stays closed: a hole with a separate floor would leave seams and gaps debris
+  catches on or falls through.
+- **Ground work on workers.** Levelling a tile and welding its debris mesh took 13-63 ms of a go-live on the game
+  thread; on a worker, with its two results put in in later frames, a go-live takes 1-7 ms.
+
 ## 2026-12-24: the spawn menu places on the ground in view, and a city's ground goes into the debris world as tiles
 
 The spawn menu (docs/ui.md) puts vehicles and tanks where the player looks, or says why it can't.
@@ -14,8 +37,10 @@ The spawn menu (docs/ui.md) puts vehicles and tanks where the player looks, or s
   the debris world, whose ground was the test block's flat slab: on a city map they stood up to 23 m off the drawn
   street. Boxes fitted to the drawn ground (sidewalks and kerbs included) need only `addSolid`, cost a few cm where a
   tile crosses a kerb, and are laid on demand, so a 2 km map never needs its 270 000 tiles at once. They were written
-  before `addMeshSolid` ("a city's ground in the debris world is one-sided meshes") landed; the city's own triangles through it are exact and cover the whole
-  map, and should replace the tiles when the city's meshes go into the debris world.
+  before `addMeshSolid` ("a city's ground in the debris world is one-sided meshes") landed. **Replaced the same day**
+  by the city's own meshes ("city buildings are massing until wanted", above): the city's triangles are exact, and
+  with both the ground was doubled, the boxes a few cm off the mesh making bumps. `CoverGround` now puts the city's
+  mesh tiles in round the player, the vehicles and what is placed; the 100 m-deep floor stays.
 
 ## 2026-12-24: tools have settings, from makers' figures, and the defaults stay as they were
 
