@@ -1,0 +1,13 @@
+# Dust video (docs/effects.md): the 10-storey steel tower of the test block felled with the notch of notch.txt, seen
+# from 170 m in front, its dust cloud rising, spreading over the block and drifting off in the 3 m/s wind. 30 s of
+# frames at 30 fps (game time steps 1/30 s per frame however long rendering takes); tools/video.sh turns them into
+# an MP4: tools/video.sh tools/scripts/dust_video.txt build/dust.mp4
+waitshaders 600
+wait 2
+cam 20 -170 25 -4 90
+wait 1
+cutrange 0 4 4 0 4 0 2
+cutrange 0 3 3 0 4 0 1
+cutrange 0 2 2 0 4 0 0
+record 30 30
+quit

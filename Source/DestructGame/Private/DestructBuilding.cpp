@@ -5,6 +5,7 @@
 #include "DcConvert.h"
 #include "DestructCrane.h"
 #include "DestructDebris.h"
+#include "DestructEffects.h"
 #include "DestructFire.h"
 #include "HAL/IConsoleManager.h"
 #include "Map/BuildingRecord.h"
@@ -905,6 +906,9 @@ int32 ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, con
                TEXT("%s: a debris piece made moving %.1f m/s (%.1f, %.1f, %.1f) at (%.2f, %.2f, %.2f) m, %.2f x %.2f x %.2f m, %.0f kg"),
                *GetName(), V.Size(), V.X, V.Y, V.Z, P.X, P.Y, P.Z, S.X, S.Y, S.Z, MassKg);
     }
+    if (ADestructEffects* FX = ADestructEffects::Get(GetWorld()))  // dust and grit off the fracture
+        FX->Broke(World.GetLocation(), Velocity, MassKg, MaterialColour(Material),
+                  Material == EDestructMaterial::Concrete || Material == EDestructMaterial::Masonry, 100.f * float(World.GetScale3D().GetMax()));
     return D->AddPiece(World, MassKg, Velocity, MakeArrayView(Look, kCustomFloats), Spin);
 }
 
@@ -1322,6 +1326,7 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     const double T1 = FPlatformTime::Seconds();
     LastSimMs = (T1 - T0) * 1e3;
     const int32 Pieces = HandleEvents();
+    if (ADestructEffects* FX = ADestructEffects::Get(GetWorld())) FX->BuildingStepped(*this);  // dust of its blows
     const double T2 = FPlatformTime::Seconds();
     TraceStep();
     SyncInstances(false);

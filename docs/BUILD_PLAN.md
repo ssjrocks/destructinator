@@ -36,7 +36,11 @@ The core loop: walk up to a building, damage its structure, watch it respond.
       *All four buildings in the test block (docs/game.md); the walk-up's masonry and timber in
       docs/structure-solver.md.*
 - [ ] Modular Nanite kit for members, slabs, facades and glass; fracture patterns per member type.
-- [ ] Debris: rigid chunks, rubble particles, dust volume.
+- [x] Debris: rigid chunks, rubble particles, dust volume.
+      *Rigid chunks are the debris world's. Rubble and dust in docs/effects.md: rubble as instanced particles, dust
+      as coarse simulated air per falling building (heat, wind, two sizes of dust, settling), ray-marched; checked
+      headless and on screen, about 0.5 ms GPU for three collapses at once. Not yet: dust through standing
+      buildings, shadows on and from the dust.*
 - [x] First-person player; tools: hammer, sledgehammer, jackhammer, angle grinder, oxy-fuel torch, thermal
       lance, C4 with detonator, wrecking ball on a crane.
       *Done (docs/game.md). The crane is a drivable truck crane in Jolt (docs/crane.md): it drives, sets
