@@ -666,6 +666,18 @@ else
     expect "the building goes live"               'city: building 267 \(record 267, .*\) live: designed in'
     lives=$(grep -cE 'city: building [0-9]+ \(record [0-9]+, .*\) live: designed in' "$log")
     check2 "and its neighbours round the player"  "$(echo "$lives" | awk '{print ($1 >= 4)}')" "buildings gone live: $lives"
+    # Their facades (docs/kit.md, "City buildings"), from cityinfo: "city building N (built Y) has a facade S: P panels,
+    # G without glass, X gone; A of B parts", as "N Y S P G X A B" lines: the first cityinfo's, then the last one's.
+    fronts() { grep -oE 'DcScript: (city breakable buildings:|city building [0-9]+ \(built .*)' "$log" |
+               sed -E 's/.*city building ([0-9]+) \(built (-?[0-9]+)\) has a facade ([A-Za-z0-9]+): ([0-9]+) panels, ([0-9]+) without glass, ([0-9]+) gone; ([0-9]+) of ([0-9]+) parts.*/\1 \2 \3 \4 \5 \6 \7 \8/; s/.*city building ([0-9]+) \(built (-?[0-9]+)\) has a no facade.*/\1 \2 none 0 0 0 0 0/' |
+               awk -v which="$1" '/breakable buildings:/ {if (which == "first" && n) exit; n++; b = ""; next} {b = b $0 "\n"} END {printf "%s", b}'; }
+    first=$(fronts first) last=$(fronts last)
+    check2 "they have fronts of their time"       "$(echo "$first" | awk 'NF {n++; if ($2 < 1945 && $3 != "Masonry1930s" && $3 != "Tenement1900") f = 1; if ($4 < 1 || $8 < 10) f = 1} END {print (n >= 4 && !f)}')" "building, year, facade: $(echo "$first" | awk '{printf "%s %s %s; ", $1, $2, $3}')"
+    check2 "whole, with their glass"              "$(echo "$first" | awk 'NF {n++; if ($5 > 0 || $6 > 0 || $7 != $8) f = 1} END {print (n >= 4 && !f)}')" "panels, without glass, gone, parts left, of: $(echo "$first" | awk '{printf "%s %s %s %s %s; ", $4, $5, $6, $7, $8}')"
+    outside=$(grep -oE 'its face -?[0-9.]+ m outside the footprint' "$log" | grep -oE -- '-?[0-9.]+' | sort -g | tail -1)
+    check2 "in line with the massing's walls"     "$(echo "${outside:-9}" | awk '{print ($1 <= 0.25)}')" "furthest out past its footprint, m: ${outside:-?}"
+    here=$(grep -E 'DestructBuilding_[0-9]+: facade [A-Za-z0-9]+, [0-9]+ panels' "$log" | grep -cv 'on a worker')
+    check2 "laid out off the game thread"         "$(echo "$here $(grep -cE 'facade [A-Za-z0-9]+, .* on a worker' "$log")" | awk '{print ($1 == 0 && $2 >= 4)}')" "facades laid out on the game thread: $here"
     cut=$(grep -oE 'city building 267: [0-9]+ columns and walls cut' "$log" | grep -oE '[0-9]+ columns' | grep -oE '^[0-9]+')
     # The sedan on West 40th Street (carinfo's numbers, as for the vehicle run): standing on the street's mesh ground,
     # whose cross slope there is 5 degrees, and after 4 s flat out along it.
@@ -689,6 +701,10 @@ else
     others=$(echo "$blk" | grep -v 'city building 267 (' | grep -oE '[-+][0-9.]+ m\)$' | grep -oE '[-+][0-9.]+')
     check2 "its neighbours stand"                 "$(echo "$others" | awk 'NF {n++; if ($1 < -0.5 || $1 > 0.5) f = 1} END {print (n >= 3 && !f)}')" "their mass centres moved (m): $(echo $others)"
     expect "it comes to rest"                     'DcScript: all buildings at rest'
+    check2 "its front comes off with it"          "$(echo "$last" | awk '$1 == 267 {print ($4 > 0 && $6 >= 0.8 * $4 && $7 <= 0.2 * $8)}' | grep . || echo 0)" "$(echo "$last" | awk '$1 == 267 {print $6 " of " $4 " panels gone, " $7 " of " $8 " parts left"}')"
+    check2 "its neighbours keep theirs"           "$(echo "$last" | awk 'NF && $1 != 267 {n++; p += $4; x += $6; a += $7; b += $8} END {print (n >= 3 && x <= 0.05 * p && a >= 0.9 * b)}')" "$(echo "$last" | awk 'NF && $1 != 267 {p += $4; x += $6; a += $7; b += $8} END {print x + 0 " of " p + 0 " panels gone, " a + 0 " of " b + 0 " parts left"}')"
+    shed=$(grep -oE 'DcScript: [0-9]+ debris pieces, [0-9]+ moving.*and [0-9]+ of facades' "$log" | tail -1 | sed -E 's/.* ([0-9]+) moving.*and ([0-9]+) of facades/\1 \2/')
+    check2 "which lies in the pile, still"        "$(echo "${shed:-9 0}" | awk '{print ($1 == 0 && $2 >= 50)}')" "pieces moving, pieces of facades: ${shed:-?}"
     pile=$(grep -oE 'DcScript: [0-9]+ debris pieces, [0-9]+ moving, centres at -?[0-9.]+ to -?[0-9.]+ m, fastest [0-9.]+' "$log" | tail -1)
     lowv=$(echo "$pile" | sed -E 's/.*centres at (-?[0-9.]+) to .*fastest ([0-9.]+)$/\1 \2/')
     # (The street there is 1.6 m below the map's origin height, world z = 0.)

@@ -205,12 +205,13 @@ Script commands (map metres): `citybuilding X Y` makes the building at that poin
 the player on the ground 1.2 m outside its nearest standing column of storey S and aims at it, `citydebris X Y R [Z]`
 logs the debris within R m against all of it and what lies under world height Z m (20 m below the map's origin unless
 given, which only what went through the ground reaches), `cityinfo` each live building's state (at rest, members damaged or gone, the
-frame's mass and how far its centre has moved since it went live) and the swap counts and times, and `citywait S`
+frame's mass and how far its centre has moved since it went live, its facade and how much of it is left) and the swap counts and times, and `citywait S`
 waits until the designs asked for are live and their ground is made. `tools/scripts/city_break.txt` (in
 `tools/test_game.sh`) first has a sedan stand on West 40th Street on Bryant Park and drive off along it on the mesh
 ground. Then the player burns into a ground-storey column of the 6-storey building of 1930 on the south side of that
 street with the thermal lance for 3 s, from the sidewalk 1.0 m away (one member damaged), and the building is brought
-down by cutting its two lowest storeys; the test checks that it falls, that its neighbours stand and that its pile
+down by cutting its two lowest storeys; the test checks that the live buildings have fronts of their time, whole, that
+it falls and its front with it, that its neighbours stand and keep theirs, and that its pile
 comes to rest on the street and its own site, none of it through the ground. `bench_city_live.txt` measures Midtown's frame time with buildings live round the player.
 
 Measured on Bryant Park (headless, from the script's start on the park side of West 40th Street): 8 buildings go
@@ -251,9 +252,12 @@ were still settling, up to 23 ms of simulation a frame, from a gap in `citywait`
 6 s for most buildings and 74-139 s for the biggest towers round Fifth Avenue under that load (a 36-storey tower of
 2002 with 9864 members took 105 s in a quieter run); until its design is done a tower stays massing.
 
+A live building has the front of its time, and its massing the same front drawn flat on its walls: the same wall, bays,
+storeys and windows (docs/kit.md, "City buildings"), so little changes when one takes the other's place.
+
 Not yet: the structure is the archetype's, a rectangular grid fitted to the footprint's main axis, so a building with
-setbacks or an odd footprint changes shape when it goes live, and live buildings look like the test block's frames
-until the era facades of the building look (PR #9) are on them. Designs are made on demand, and a big tower's takes
+setbacks or an odd footprint still changes shape when it goes live, and its parapet (0.9-1.3 m) comes up over the
+massing's flat roof. Designs are made on demand, and a big tower's takes
 minutes; storing them with the map (which needs a way to save archetype models) would make towers ready at once.
 Jolt builds each ground tile's mesh solid on the game thread (3-18 ms a tile); building it on a worker would take the
 last hitch out of going live. `car spawn` puts a car's wheels at world height 0, which on a city map can be under the

@@ -1,0 +1,42 @@
+# Bryant Park: city buildings' fronts (docs/kit.md, "City buildings"). The same views of West 40th Street with every
+# building massing, then with those round the player live; up close; then the 6-storey building of 1930 (as in
+# city_break.txt) coming down, and its pile.
+#   tools/game.sh --map "/Engine/Maps/Entry?DcMap=bryant-park" -DcScriptFile=$PWD/tools/scripts/city_fronts_shots.txt
+exec dc.City.Breakable 0
+waitshaders 900
+cam -34.5 50 1.7 12 90
+wait 3
+shot fronts_facing_massing
+cam 12 40 1.5 9 151
+wait 2
+shot fronts_street_massing
+exec dc.City.Breakable 1
+cam -34.5 63.3 1.7 5 90
+citybuilding -35.9 -97.6
+citywait 120
+waitrest 60
+cam -34.5 50 1.7 12 90
+wait 3
+cityinfo
+shot fronts_facing_live
+cam 12 40 1.5 9 151
+wait 2
+shot fronts_street_live
+cam -34.5 69 1.7 10 70
+wait 2
+shot fronts_close
+cam -20 45 1.7 10 110
+wait 2
+citycut -35.9 -97.6 0 1
+wait 0.6
+shot fronts_fall_1
+wait 0.2
+shot fronts_fall_2
+wait 1
+shot fronts_fall_3
+waitrest 120
+shot fronts_pile
+cam -34.5 60 1.7 -4 90
+wait 1
+shot fronts_pile_close
+quit

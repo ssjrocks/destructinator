@@ -1,0 +1,31 @@
+# Midtown: city buildings' fronts (docs/kit.md, "City buildings"): 42nd Street and Fifth Avenue with every building
+# massing, then with those within 60 m live, from the same places.
+#   tools/game.sh --map "/Engine/Maps/Entry?DcMap=midtown" -DcScriptFile=$PWD/tools/scripts/city_fronts_midtown_shots.txt
+exec dc.City.Breakable 0
+waitshaders 900
+cam 66.3 310.2 4.5 12 29
+wait 3
+shot midtown_42nd_massing
+cam 66.3 310.2 60 0 29
+wait 3
+shot midtown_up_massing
+cam 219.4 -97.3 0.7 12 -61
+wait 3
+shot midtown_fifth_massing
+cam 66.3 310.2 4.5 12 29
+exec dc.City.Breakable 1
+wait 1
+citywait 60
+waitrest 30
+cityinfo
+shot midtown_42nd_live
+cam 66.3 310.2 60 0 29
+wait 1
+shot midtown_up_live
+cam 219.4 -97.3 0.7 12 -61
+wait 1
+citywait 60
+waitrest 30
+cityinfo
+shot midtown_fifth_live
+quit

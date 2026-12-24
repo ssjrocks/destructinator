@@ -69,6 +69,7 @@ space in a pixel shader is the component's, not the instance's.
 | steel tower, under 20 floors | `CurtainWall1960s` | a stick curtain wall on a 1.5 m module: bronze mullions and transoms, bronze-tinted glass, opaque spandrel glass |
 | concrete frame | `GlassModern` | white slab-edge bands and floor-to-ceiling low-e glass with slim aluminium mullions |
 | block of flats (`BlockSpec`) | `Precast1970s` | bronze-anodised aluminium windows in the openings, sill flashings, precast copings; the facade walls drawn as precast |
+| a map building (an archetype design) | by its record: see "City buildings" below | the same kinds in the building's own wall, and two more: `Postwar1950s`, wide aluminium windows in brick, or narrow ones in a precast grid, over a granite plinth; `Sheeting`, a brick dwarf wall, ribbed sheets and a strip of windows under the eaves |
 
 `None` leaves the frame bare. The facade is laid out in panels, a bay of a storey each, hung on the four frame
 nodes at the panel's corners: its parts follow them bilinearly, so a racked storey leans its windows with it.
@@ -77,6 +78,43 @@ consecutive instances (`BatchUpdateInstancesTransforms`, no render-state rebuild
 
 The glass is a one-faced pane: from inside, its back is culled and the player sees out. It casts no shadow and is
 in neither Lumen's scene nor the ray tracing scene, so the rooms behind keep their daylight.
+
+### City buildings (`DestructFront.*`)
+
+A map building's front goes by the system the designer chose for its record (docs/archetypes.md), its year, use and
+height (`DestructFront::Of`):
+
+| System | Front | Wall |
+|---|---|---|
+| brick walls and joists | `Tenement1900` | brownstone or red brick before 1900; limestone, red or buff brick after |
+| riveted steel | `Masonry1930s` | the same up to 40 m; limestone or buff brick above |
+| steel office, from 1955 and 45 m | `CurtainWall1960s`, from 1980 `GlassModern` | blue or green glass |
+| steel office, earlier or lower | `Postwar1950s` | white brick or precast |
+| supertall | `GlassModern` | blue or green glass |
+| concrete flat slab | `Postwar1950s`; from 1985 and 45 m `GlassModern` with its slabs' white edges | homes white, buff or red brick; others white brick or precast |
+| portal frame | `Sheeting` | grey or white sheets |
+
+Where a kind has several walls, a hash of the building's city number (BIN) picks one, so it is the same every time.
+
+- **Its faces** are the edges between bays that are built and bays that aren't, joined into straight runs, so an
+  L-shaped or notched plan gets its inner corners too. Each run hangs on its outer columns (or a brick building's
+  piers and bearing walls); one of two faces wraps each outer corner. A bearing wall is the frame's own brick, drawn
+  in the front's colour, with windows set on it: they are drawn, the wall behind them is whole.
+- **Against a neighbour** (its roof higher than the panel's middle, within 10 m and right in front of it) a panel is a
+  plain wall of common brick without windows, as a lot-line wall is.
+- **In line with the massing.** The city's designs set their outer columns back from the footprint's outline by half a
+  column and the cladding (`ArchetypeOptions::insetEdge`), so the front stands on the outline, where the massing's wall
+  was: within 3 cm on 18 of 20 buildings checked, 10 cm for the brick ones (their sills and cornices).
+- **On a worker.** `FDestructFacadeLayout` works the panels and parts out on the city's design thread
+  (`ADestructBuilding::PrepareFacade`: 0.1-2.4 ms for up to 4 800 parts); the game thread only makes the instances.
+- `dc.City.Facades 0` leaves the frames bare.
+
+**The massing has the same windows.** `M_CityFront` (`tools/editor/make_city_front.py`, code in
+`city_front_material.hlsl`) draws the front's piers, windows, spandrels and mullions on the massing's plain walls, in
+the bays and storeys the building will have when it goes live: the designer's grid alone (`ArchetypeOptions::layoutOnly`)
+takes 4 ms for all of Bryant Park's 397 buildings and 6 ms for Midtown's 3574 as the map loads. No triangles but a cut at
+the first floor, no textures: four UV sets carry the bay, the storey and the kind. Windows smaller than a pixel fade to
+their average. `dc.City.Windows 0`, set before the map loads, draws the walls plain.
 
 ### When it breaks
 
@@ -171,10 +209,5 @@ simulated:
 
 The looks the facades use (`kLimestone`, `kBuffBrick`, `kTerracotta`, ...) are at the top of `DestructFacade.cpp`.
 
-The city maps (`ADestructCity`, landed alongside this kit) still draw their unsimulated buildings as extruded
-footprints in one procedural mesh (`UDestructCityMesh`), coloured by `FacadeLook` in `DestructCity.cpp`. Dressing
-them means mapping each `FacadeLook` look to a kit surface and `FKitLook`, and drawing walls, window bands and
-cornices as kit instances along each footprint edge, per the rules above. A building the player can break from its
-record (`ADestructBuilding::SetBuildingRecord`, an archetype design) gets no facade yet: `FDestructFacade::Create`
-builds its faces from the tower, walk-up and block layouts only, so an archetype needs its faces (the perimeter
-column lines, bottom node first, and the way out) built the same way from its model.
+The city maps do both ("City buildings", above): a building the player can break has the kit's facade, and the massing
+of the others has its windows drawn by a material on plain walls.

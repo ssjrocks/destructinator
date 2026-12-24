@@ -52,6 +52,12 @@ divide each side equally at a target bay of the system:
 A bay is part of the building if at least half its area is inside the polygon (clipped, less holes), so L-shapes,
 courts and odd lots get a frame of whole bays.
 
+The outer grid lines lie on the rectangle's sides. With `ArchetypeOptions::insetEdge`, which the city maps use, they
+stand back from them by half a column and the cladding (0.2 m for brick walls, 0.35 m for a portal, 0.6-1.1 m for
+frames, more for taller ones), so that the building with its front on (docs/kit.md) fills its footprint and no more.
+`ArchetypeOptions::layoutOnly` stops after the grid, bays and storeys (microseconds), for drawing a building that isn't
+designed yet.
+
 The core is a block of up to 3 x 3 bays wholly inside, with a ring of bays round it, as near the centroid and the
 wanted share of the floor as there is (office 15 %, supertall 25 %). Offices get one from 6 storeys and flat slabs
 from 12. A floor too narrow for a ring (Lever House's two bays) gets none and relies on its frame.

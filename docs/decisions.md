@@ -2,6 +2,22 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-24: city buildings have fronts by their record, and the massing wears them as a material
+
+A building that goes live gets the kit's facade, chosen by its record; the buildings that aren't live show the same
+front drawn on their massing (docs/kit.md, "City buildings").
+
+- **One rule for both.** `DestructFront` picks the kind, the wall and the windows a bay; the facade and the massing's
+  material both ask it, on the grid the designer will use. So the swap from one to the other keeps colours, bays,
+  storeys and windows, without storing anything with the map.
+- **A material, not kit instances, on the massing.** Midtown's 3574 buildings would take millions of parts. The
+  pattern costs no triangles and no memory but four UV sets, and 6 ms at load.
+- **The frame stands back, not the front out.** The facade hangs outside the columns, so with columns on the outline
+  the front stood up to a metre over the sidewalk and in the neighbours' walls. The city's designs set the outer lines
+  back instead; the test block's and the archetype tests' stay as they were (`insetEdge` is off by default).
+- **Lot-line walls are blank.** Where a neighbour stands against a wall the live building has common brick and no
+  windows, as real ones do.
+
 ## 2026-12-24: city buildings are massing until wanted, designed on threads, on levelled ground
 
 A city map's buildings (397 on Bryant Park, 3574 in Midtown) are massing until the player has business with one

@@ -1024,8 +1024,9 @@ bool ADestructCity::AddMassing(int32 I, TMap<int32, FCityBuf>& Out) const {
                     const Eigen::Vector2d P = Ring[K % NK], Q = Ring[(K + 1) % NK];
                     const double L = (Q - P).norm();
                     if (L < 1e-3) continue;
-                    // The ground storey is another height: its windows in a piece of their own.
-                    if (Win.Bays > 0 && Z0 < ZSplit - 0.01 && Z1 > ZSplit + 0.01) {
+                    // The ground storey is another height: its windows in a piece of their own (on every side, so that
+                    // the pieces' corners meet).
+                    if (Code != 0 && Z0 < ZSplit - 0.01 && Z1 > ZSplit + 0.01) {
                         Quad(P, Q, Z0, ZSplit, T, T + L, Win, Pat.Ground);
                         Quad(P, Q, ZSplit, Z1, T, T + L, Win, Pat.Typical);
                     } else {
