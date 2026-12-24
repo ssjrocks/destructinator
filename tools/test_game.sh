@@ -344,10 +344,10 @@ check2 "the sledge swings through its stroke"   "$(hrow 4 | awk '{print ($2 <= 1
 check2 "the jackhammer leans in and shakes"     "$(echo "$(hrow 5) $(hrow 6)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 5) / $(hrow 6)"
 check2 "the grinder's disc spins up"            "$(echo "$(hrow 7) $(hrow 8)" | awk '{print ($4 == 0 && $12 >= 30)}')" "$(hrow 7) / $(hrow 8)"
 check2 "the torch's jet burns"                  "$(echo "$(hrow 9) $(hrow 10)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 9) / $(hrow 10)"
-check2 "the lance burns"                        "$(echo "$(hrow 11) $(hrow 12)" | awk '{print ($5 == 0 && $13 >= 0.9)}')"
+check2 "the lance burns"                        "$(echo "$(hrow 11) $(hrow 12)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 11) / $(hrow 12)"
 # On screen as the camera draws it (DestructHeldTool::Measure): at least half of each tool's parts in view all through
 # its motion, and none cut away by the near clip plane (which hid the remote and the torch's handle before 0.5.0).
-check2 "every tool stays in view, none cut away" "$(echo "$hd" | awk '$8 == 0 && 2 * $6 >= $1 {n++} END {print (n == 13)}')" "$(echo "$hd" | awk '{printf "%s/%s in view, %s cut; ", $6, $1, $8}')" "$(hrow 11) / $(hrow 12)"
+check2 "every tool stays in view, none cut away" "$(echo "$hd" | awk '$8 == 0 && 2 * $6 >= $1 {n++} END {print (n == 13)}')" "$(echo "$hd" | awk '{printf "%s/%s in view, %s cut; ", $6, $1, $8}')"
 # The grinder is the first tool to bite the steel column (the hammers and the breaker don't): its kerf is the notch.
 expect "the grinder notches the steel column"   'member [0-9]+ notched [0-9]+ % along it, worked from \(-?[0-9.]+ -?[0-9.]+\) across it, 1\.0 cm wide'
 blast=$(grep -oE 'Blast of 1\.14 kg of C4 at .*: [0-9]+ fragments thrown from a [0-9.]+ m breach, [0-9]+ debris' "$log" |
