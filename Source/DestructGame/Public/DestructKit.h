@@ -67,6 +67,14 @@ struct FKitLook {
 };
 
 namespace DestructKit {
+// Breaks into dust and grit (masonry, concrete, stone and the like), not glass, metal or timber.
+inline bool IsBrittle(EKitSurface S) {
+    switch (S) {
+        case EKitSurface::Concrete: case EKitSurface::Brick: case EKitSurface::Stone: case EKitSurface::Terracotta:
+        case EKitSurface::Precast: case EKitSurface::BrickUnit: case EKitSurface::Render: case EKitSurface::Granite: return true;
+        default: return false;
+    }
+}
 // The kit's mesh (loaded on first use), or the engine's cube if the kit hasn't been made.
 UStaticMesh* Mesh(EKitMesh Kind);
 // M_Kit, or the engine's basic shape material if it hasn't been made.

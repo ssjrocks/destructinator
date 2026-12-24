@@ -7,6 +7,7 @@
 #include "DestructDebris.h"
 #include "DestructFacade.h"
 #include "DestructKit.h"
+#include "DestructEffects.h"
 #include "HAL/IConsoleManager.h"
 #include "Map/BuildingRecord.h"
 #include "Physics/DebrisWorld.h"
@@ -981,6 +982,9 @@ int32 ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, con
                TEXT("%s: a debris piece made moving %.1f m/s (%.1f, %.1f, %.1f) at (%.2f, %.2f, %.2f) m, %.2f x %.2f x %.2f m, %.0f kg"),
                *GetName(), V.Size(), V.X, V.Y, V.Z, P.X, P.Y, P.Z, S.X, S.Y, S.Z, MassKg);
     }
+    if (ADestructEffects* FX = ADestructEffects::Get(GetWorld()))  // dust and grit off the fracture
+        FX->Broke(World.GetLocation(), Velocity, MassKg, FLinearColor(Look.R, Look.G, Look.B), DestructKit::IsBrittle(Look.Surface),
+                  100.f * float(World.GetScale3D().GetMax()));
     float Data[kCustomFloats];
     Look.Write(Data);
     return D->AddPiece(World, MassKg, Velocity, MakeArrayView(Data, kCustomFloats), Spin, static_cast<int32>(Shape));
@@ -989,6 +993,11 @@ int32 ADestructBuilding::SpawnDebris(const FTransform& World, double MassKg, con
 void ADestructBuilding::SpawnDebrisLater(const FTransform& World, double MassKg, const FVector& Velocity, const FKitLook& Look,
                                          EKitMesh Shape, const FVector& Spin, float LifeS) {
     if (ADestructDebris* D = Debris()) {
+        // Cladding breaking off puffs dust as members do; glass and metal frames don't.
+        if (DestructKit::IsBrittle(Look.Surface))
+            if (ADestructEffects* FX = ADestructEffects::Get(GetWorld()))
+                FX->Broke(World.GetLocation(), Velocity, MassKg, FLinearColor(Look.R, Look.G, Look.B), true,
+                          100.f * float(World.GetScale3D().GetMax()));
         float Data[kCustomFloats];
         Look.Write(Data);
         D->AddPieceLater(World, MassKg, Velocity, MakeArrayView(Data, kCustomFloats), Spin, static_cast<int32>(Shape), LifeS);
@@ -1454,6 +1463,7 @@ void ADestructBuilding::Tick(float DeltaSeconds) {
     const double T1 = FPlatformTime::Seconds();
     LastSimMs = (T1 - T0) * 1e3;
     const int32 Pieces = HandleEvents();
+    if (ADestructEffects* FX = ADestructEffects::Get(GetWorld())) FX->BuildingStepped(*this);  // dust of its blows
     const double T2 = FPlatformTime::Seconds();
     TraceStep();
     SyncInstances(false);

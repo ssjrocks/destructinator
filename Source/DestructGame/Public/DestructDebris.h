@@ -117,6 +117,19 @@ private:
     void Redraw();
     void DispatchLoads();
     void SyncPlayer();
+    // Blows and the air that debris drags along, for the effects (ADestructEffects: dust and rubble): each moving
+    // piece's drawn position and velocity over the last two redraws, its mass and look.
+    void ReportMotion();
+    struct FMotion {
+        FVector3f P = FVector3f::ZeroVector, V = FVector3f::ZeroVector;  // cm, cm/s
+        uint32 Seen = 0;  // the redraw it was last drawn moving in
+        bool bV = false;  // V is from two redraws in a row
+    };
+    TArray<FMotion> Motion;     // per slot
+    TArray<float> SlotMass;     // kg, per slot
+    TArray<FColor> SlotColour;  // per slot: RGB, and A 255 for brittle material (concrete, brick), 0 for steel
+    uint32 Redraws = 0;
+    int32 AdvancedSteps = 0;  // the steps the world took before this redraw
 
     struct FOwner {
         TWeakObjectPtr<ADestructBuilding> Building;

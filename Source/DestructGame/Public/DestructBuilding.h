@@ -61,6 +61,7 @@ enum class EDestructFacade : uint8 {
 UCLASS()
 class DESTRUCTGAME_API ADestructBuilding : public AActor {
     GENERATED_BODY()
+    friend class ADestructEffects;  // reads the frame's nodes for the dust of its blows (DestructDust.cpp)
 
 public:
     ADestructBuilding();

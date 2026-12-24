@@ -3,6 +3,7 @@
 
 #include "DestructBuilding.h"
 #include "DestructKit.h"
+#include "DestructEffects.h"
 #include "DestructPlayerDebris.h"
 
 #include "Physics/DebrisWorld.h"
@@ -126,6 +127,7 @@ void ADestructDebris::FinishStep() {
     const double T0 = FPlatformTime::Seconds();
     if (AsyncSteps > 0) DispatchLoads();
     const double T1 = FPlatformTime::Seconds();
+    AdvancedSteps = AsyncSteps;
     Redraw();
     const double T2 = FPlatformTime::Seconds();
     // Hitch hunting, as in the tick: the step's own time (on the worker) and what the game thread waited for it.
@@ -267,6 +269,12 @@ int32 ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FV
     FKitLook().Write(Data);
     for (int32 K = 0; K < FMath::Min(Look.Num(), kCustomFloats); ++K) Data[K] = Look[K];
     Drawn->SetCustomData(SlotInst[S], MakeArrayView(Data, kCustomFloats), false);
+    if (SlotMass.Num() <= S) SlotMass.SetNum(S + 1), SlotColour.SetNum(S + 1);
+    SlotMass[S] = float(MassKg);
+    SlotColour[S] = Look.Num() >= 4 ? FColor(uint8(FMath::Clamp(Look[0], 0.f, 1.f) * 255), uint8(FMath::Clamp(Look[1], 0.f, 1.f) * 255),
+                                             uint8(FMath::Clamp(Look[2], 0.f, 1.f) * 255), Look[3] < 0.3f ? 255 : 0)
+                                      : FColor(128, 128, 128, 255);
+    if (Motion.IsValidIndex(S)) Motion[S] = FMotion();
     Order.Add(Slot);
     Changed.Add(S);
     return S;
@@ -476,6 +484,7 @@ void ADestructDebris::Tick(float DeltaSeconds) {
     const double T1 = FPlatformTime::Seconds();
     if (Steps > 0) DispatchLoads();
     const double T2 = FPlatformTime::Seconds();
+    AdvancedSteps = Steps;
     Redraw();
     const double T3 = FPlatformTime::Seconds();
     // Hitch hunting, as the buildings do: where the time went whenever a tick costs more than a 120 fps frame.
@@ -568,6 +577,7 @@ void ADestructDebris::SyncPlayer() {
 void ADestructDebris::Redraw() {
     // Every piece that moved in the last step is drawn between its last two poses (they change every frame
     // until it stops), plus pieces added or removed since the last frame: each in its shape's mesh.
+    ReportMotion();
     const std::vector<uint32>& Moved = W().movedSlots();
     if (Moved.empty() && Changed.IsEmpty()) return;
     auto Xf = [this](int32 S) {
@@ -606,4 +616,49 @@ void ADestructDebris::Redraw() {
     // (Without making the render state again: the instance changes are sent at the end of the frame by themselves,
     // and a new render state each frame redoes the whole mesh's scene, ray-tracing and draw-command data.)
     Changed.Reset();
+}
+
+void ADestructDebris::ReportMotion() {
+    // Velocities from the drawn positions (the world's own velocity() takes a body lock per piece): a piece that lost
+    // over 4 m/s between two redraws struck something, with half its mass times the speed it lost (squared) of
+    // energy; one moving faster than 3 m/s drags the air along with it.
+    ADestructEffects* FX = Sim ? ADestructEffects::Get(GetWorld()) : nullptr;
+    // Over the steps the world took since the last redraw, not the frame's time: a frame can take none (above the
+    // step rate) or many (after a hitch, a screenshot say), and a move divided by the wrong time reads as a blow.
+    if (!FX || AdvancedSteps <= 0) return;
+    ++Redraws;
+    const float Dt = float(AdvancedSteps * Sim->stepSeconds());
+    for (const uint32 Slot : Sim->movedSlots()) {
+        const int32 S = int32(Slot);
+        if (!Sim->hasPiece(Slot) || !SlotMass.IsValidIndex(S) || !SlotSize.IsValidIndex(S)) continue;
+        if (Motion.Num() <= S) Motion.SetNum(S + 1);
+        FMotion& M = Motion[S];
+        const dc::physics::Pose Pose = Sim->pose(Slot);
+        const FVector3f P = FVector3f(Pose.p.x(), Pose.p.y(), Pose.p.z()) * 100.f;
+        if (M.Seen + 1 == Redraws) {
+            const FVector3f V = (P - M.P) / Dt;
+            if (M.bV) {
+                const float Lost = M.V.SizeSquared() - V.SizeSquared();
+                if (Lost > 0 && (V - M.V).Size() > 400.f) {
+                    const FColor C = SlotColour[S];
+                    FX->Impact(FVector(P), FVector(M.V), 0.5 * SlotMass[S] * Lost * 1e-4,
+                               FLinearColor(C.R / 255.f, C.G / 255.f, C.B / 255.f), C.A == 255, 100.f * SlotSize[S].GetMax());
+                }
+            }
+            // Drag, 1/2 rho Cd A v^2 (Cd about 1 for a tumbling block), on its mean face area, over the frame.
+            const float Speed = V.Size();
+            const FVector3f Sz = SlotSize[S];
+            const float Area = (Sz.X * Sz.Y + Sz.Y * Sz.Z + Sz.Z * Sz.X) / 3.f;
+            if (Speed > 300.f && Area > 0.2f && FX->StirsAir(FVector(P))) {
+                const float Ms = Speed / 100.f;
+                FX->DragAir(FVector(P), FVector(V / Speed * (0.5f * 1.2f * Area * Ms * Ms * Dt)), FVector(V));
+            }
+            M.V = V;
+            M.bV = true;
+        } else {
+            M.bV = false;
+        }
+        M.P = P;
+        M.Seen = Redraws;
+    }
 }

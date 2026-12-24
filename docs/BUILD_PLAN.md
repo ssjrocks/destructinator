@@ -42,8 +42,12 @@ The core loop: walk up to a building, damage its structure, watch it respond.
       modern glass, 1970s precast), hung on the frame's nodes. Glass breaks on racking, twist or blast pressure and
       falls as shards; concrete breaks into lengths with rebar, brick into clusters, steel I and box sections torn,
       timber splintered, slabs with broken edges. Frame time measured before and after (docs/kit.md). Not done:
-      the 1930s cladding's weight in the tower designer's loads; rubble particles and dust are the next item's.*
-- [ ] Debris: rigid chunks, rubble particles, dust volume.
+      the 1930s cladding's weight in the tower designer's loads.*
+- [x] Debris: rigid chunks, rubble particles, dust volume.
+      *Rigid chunks are the debris world's. Rubble and dust in docs/effects.md: rubble as instanced particles, dust
+      as coarse simulated air per falling building (heat, wind, two sizes of dust, settling), ray-marched; checked
+      headless and on screen, about 0.5 ms GPU for three collapses at once. Not yet: dust through standing
+      buildings, shadows on and from the dust.*
 - [x] First-person player; tools: hammer, sledgehammer, jackhammer, angle grinder, oxy-fuel torch, thermal
       lance, C4 with detonator, wrecking ball on a crane.
       *Done (docs/game.md). The crane is a drivable truck crane in Jolt (docs/crane.md): it drives, sets
