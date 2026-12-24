@@ -179,33 +179,73 @@ sends the untouched ones back).
 
 On a city map the debris world has no flat ground. The ground tiles round the player and round each live building
 (each 250 m tile's terrain, streets, sidewalks and kerbs as one fixed triangle mesh) and the massing of every
-building within reach of a live one go into it as mesh solids (`ADestructDebris::AddMeshSolid`), so rubble lands on
-the street, the terrain and the buildings next door; a building going live takes its massing's solid out and one
-going back puts it in again. A destroyed `ADestructBuilding` takes its boxes out of the debris world with it.
+building within reach of a live one go into it as mesh solids (`ADestructDebris::AddMeshSolid`,
+`DebrisWorld::addMeshSolid`), so rubble lands on the street, the terrain and the buildings next door; a building going
+live takes its massing's solid out and one going back puts it in again. A mesh solid is solid from one side only, so
+each triangle is turned to face the way its normals do, and vertices within 1 mm are made one so that neighbouring
+triangles share their edges (debris catches on a seam). A destroyed `ADestructBuilding` takes its boxes out of the
+debris world with it.
+
+A live building's frame stands on level ground at its record's ground height, the lowest ground round it, while the
+terrain under its footprint follows the slope (on Bryant Park up to 1.9 m higher at the back of the 6-storey
+building). So when a building goes live its footprint is levelled in its tiles' terrain, as a real building's ground
+floor is cut into a slope: the grid's triangles that the footprint's edge crosses are split down to 25 cm and every
+vertex inside it is set to the floor, which keeps the mesh closed, with a steep band 25 cm wide for the cut. The tile's
+terrain section and its debris solid are made again on a worker thread, and the old ones stay until the new are in.
+The footprint stays levelled after the building goes back to massing.
 
 Script commands (map metres): `citybuilding X Y` makes the building at that point live and keeps it so,
 `citycut X Y S0 S1` cuts every column and wall of its storeys S0 to S1 (0 the ground storey), `citydebris X Y R` logs
 the debris within R m against all of it, `cityinfo` each live building's state (at rest, members damaged or gone, the
 frame's mass and how far its centre has moved since it went live) and the swap counts and times, and `citywait S`
-waits until the designs asked for are live. `tools/scripts/city_break.txt` (in `tools/test_game.sh`) brings down the
-6-storey building of 1930 south of 42nd Street on Bryant Park by cutting its two lowest storeys, and checks that it
-falls, that its neighbours stand and that its pile comes to rest on the street. `bench_city_live.txt` measures
-Midtown's frame time with buildings live round the player.
+waits until the designs asked for are live and their ground is made. `tools/scripts/city_break.txt` (in
+`tools/test_game.sh`) first has a sedan stand on West 40th Street on Bryant Park and drive off along it on the mesh
+ground, then brings down the 6-storey building of 1930 on the south side of that street by cutting its two lowest
+storeys, and checks that it falls, that its neighbours stand and that its pile comes to rest on the street and its
+own site. `bench_city_live.txt` measures Midtown's frame time with buildings live round the player.
 
-Measured on Bryant Park (headless, from the map's start on 42nd Street): 8 buildings go live round the player, each
+Measured on Bryant Park (headless, from the script's start on the park side of West 40th Street): 8 buildings go
+live round the player, each
 designed in 0.03-0.9 s (a 4-storey brick building 0.13 s, the 23-storey hotel 0.9 s, a 33-storey flat slab of 2018
 8.7 s). The design thread also sets up the building's frame as `ADestructBuilding::BeginPlay` would
 (`PrepareFrame`: its static equilibrium, then 0.2 s settled), which was most of the spawn: before, spawning took
 6-40 ms for steel frames (half the static solve, half the 0.2 s) and 90-140 ms for brick buildings (80-130 ms of it
-the 0.2 s, whose stiff walls take small steps); now 1-11 ms. Rebuilding a tile's massing and the debris solids
-takes 1-6 ms more. Cut through its two lowest storeys, the 6-storey building's frame comes down 13 m, its 8
-neighbours stand untouched, and 140 of its 152 t of debris lies within 40 m of it. A live building at rest costs no
-simulation time (0.00 ms a frame for all 8).
+the 0.2 s, whose stiff walls take small steps); now 1-11 ms. Rebuilding a tile's massing and the massing's debris
+solids takes 1-2 ms more (up to 6.5 ms in Midtown). Levelling a footprint is the slow part, so it waits: the tile's
+terrain and its welded debris mesh are made on a worker (4-9 ms; Midtown's tiles of up to 30 000 triangles, up to
+21 ms), and in later frames its terrain section goes in (2-3 ms) and then its debris solid (3-7 ms; up to 18 ms in
+Midtown with the PC's other jobs running, as Jolt builds the mesh on the game thread). Cut through its two lowest storeys, the 6-storey building's frame comes down 13 m and its 8
+neighbours stand untouched, in each of the runs below. In 4 runs with its footprint levelled, its 113-150 t of debris
+(177-199 pieces) all lay within 40 m of it on the street and its site, and everything was at rest 23-34 s after the
+cut; before the footprint was levelled, in 2 of 3 runs the wreck was still moving 2 minutes after the cut, waking
+under the debris on the sloping ground above it. The sedan on the street's mesh stands with its wheels down (tilted
+5.7 degrees, as the street's cross slope there is 5.2) and reaches 47 km/h in 4 s flat out, 28 m along the street.
+A live building at rest costs no simulation time (0.00 ms a frame for all 8).
+
+Measured on Midtown (`bench_city_live.txt`, offscreen at 1920x1080 on the RTX 5080, 2026-12-24), 8 s each with every
+building massing, then with the buildings round the player live and at rest, then massing again:
+
+| Where | Live | GPU ms, massing / live / massing again | Frame ms p50, the same |
+|---|---|---|---|
+| 42nd Street at Fifth Avenue, looking east | 8 | 11.9 / 5.5 / 12.0 | 12.2 / 11.7 / 15.1 |
+| Fifth Avenue, looking north | 7 | 11.4 / 6.8 / 12.0 | 39.3 / 7.7 / 12.7 |
+
+The GPU draws the live buildings faster than their massing: their frames have no walls yet, which is probably most
+of it (not checked), and will change with the era facades. The frame times, set by the game and render threads,
+went with the PC's other jobs (its load average rose from 16 to 44 on 24 threads during the run; the first Fifth
+Avenue bench came at the worst of it), so they show no cost of their own for the live buildings; with all 7 at rest
+on Fifth Avenue their simulation took 0.00 ms a frame. (On 42nd Street two of the 8 went live during the bench and
+were still settling, up to 23 ms of simulation a frame, from a gap in `citywait` since closed.) Designs took up to
+6 s for most buildings and 74-139 s for the biggest towers round Fifth Avenue under that load (a 36-storey tower of
+2002 with 9864 members took 105 s in a quieter run); until its design is done a tower stays massing.
 
 Not yet: the structure is the archetype's, a rectangular grid fitted to the footprint's main axis, so a building with
 setbacks or an odd footprint changes shape when it goes live, and live buildings look like the test block's frames
-until the era facades of the building look (PR #9) are on them. Designs are made on demand; storing them with the map
-(which needs a way to save archetype models) would make big towers ready at once.
+until the era facades of the building look (PR #9) are on them. Designs are made on demand, and a big tower's takes
+minutes; storing them with the map (which needs a way to save archetype models) would make towers ready at once.
+Jolt builds each ground tile's mesh solid on the game thread (3-18 ms a tile); building it on a worker would take the
+last hitch out of going live. `car spawn` puts a car's wheels at world height 0, which on a city map can be under the
+street (West 40th Street is at -0.66 m, so the test's car drops 0.7 m onto it).
 
 ## Licence
 

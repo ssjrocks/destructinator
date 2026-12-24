@@ -93,7 +93,19 @@ The core loop: walk up to a building, damage its structure, watch it respond.
   *From the map file (docs/maps.md, "In the game"): roads, paint, sidewalks on kerbs draped on street-level terrain,
   parks; trees, lamps, signals, hydrants, benches, bins, bollards and parked cars as instanced props, the solid parts
   with collision. Midtown (Penn Station to Central Park South, 3574 buildings, 81 000 prop instances) loads in
-  1.5 s and draws in 11-12 ms at street level on the RTX 5080. The buildings are massing only, without structure.*
+  1.5 s and draws in 11-12 ms at street level on the RTX 5080. The buildings are massing until the player has
+  business with one (next item).*
+- [x] Breakable city buildings.
+  *2026-12-24 (docs/maps.md, "Breakable buildings"; docs/decisions.md): a building the player comes within 60 m of,
+  aims at, or that a collapse may reach is designed from its record on a worker (`designArchetype`, its frame set up
+  there too) and swapped in for its massing as an `ADestructBuilding`, up to 8 at once; untouched ones go back to
+  massing. The debris world's ground on a city map is the streets, terrain and nearby massing as one-sided mesh
+  solids, and a live building's footprint is levelled to its ground floor. On Bryant Park
+  (tools/scripts/city_break.txt, in tools/test_game.sh) a sedan drives along West 40th Street, and the 6-storey
+  building of 1930 there, cut through its two lowest storeys, comes down 13 m while its neighbours stand, and its
+  pile comes to rest on the street and its own site. In Midtown, 7-8 live buildings at rest cost no simulation time
+  and less GPU time than their massing. Not yet: the era facades (PR #9) on them, stored designs (a big tower takes
+  minutes), shapes beyond the archetype's grid.*
 - [ ] Map streaming and simulation sleep at city scale; benchmark the whole map.
 - [x] Map picker, credits screen. *2026-12-23: Slate menus built in code (docs/ui.md): a main menu over a slow orbit of
   the map, the map picker (the test block, then whatever city maps the registry lists, docs/maps.md), credits from
