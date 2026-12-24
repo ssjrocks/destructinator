@@ -105,7 +105,9 @@ ADestructFuel* ADestructFuel::Get(UWorld* World, bool bSpawn) {
     if (!bSpawn) return nullptr;
     FActorSpawnParameters P;
     P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    return World->SpawnActor<ADestructFuel>(FVector::ZeroVector, FRotator::ZeroRotator, P);
+    ADestructFuel* Fuel = World->SpawnActor<ADestructFuel>(FVector::ZeroVector, FRotator::ZeroRotator, P);
+    if (Fuel) Fuel->FollowWind();  // the world's wind from the start
+    return Fuel;
 }
 
 bool ADestructFuel::ParseProduct(const FString& Name, ProductId& Out) {
@@ -138,10 +140,14 @@ Eigen::Vector3d ADestructFuel::WindCore() const {
     return DirToCore(FRotator(0, WindYaw, 0).Vector()) * FMath::Max(0.0, WindSpeed);
 }
 
-void ADestructFuel::SetWind(double SpeedMs, double TowardYawDeg) {
+void ADestructFuel::SetWorldWind(double SpeedMs, double TowardYawDeg) {
     // One wind for the world: dc.Wind.Speed and dc.Wind.Direction (DestructDust.cpp), which the dust and smoke follow too.
     if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("dc.Wind.Speed"))) V->Set(float(SpeedMs), ECVF_SetByConsole);
     if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("dc.Wind.Direction"))) V->Set(float(TowardYawDeg), ECVF_SetByConsole);
+}
+
+void ADestructFuel::SetWind(double SpeedMs, double TowardYawDeg) {
+    SetWorldWind(SpeedMs, TowardYawDeg);
     FollowWind();
 }
 

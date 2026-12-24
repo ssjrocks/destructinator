@@ -66,6 +66,7 @@ public:
     void Watch(ADestructBuilding* Building, int32 Member);
     // The world's wind, which the dust and smoke follow too (dc.Wind.Speed, dc.Wind.Direction): m/s, toward degrees.
     void SetWind(double SpeedMs, double TowardYawDeg);
+    static void SetWorldWind(double SpeedMs, double TowardYawDeg);  // the same, without a fuel world (it follows when made)
     double GroundZ(const FVector& At) const;  // the ground's height under a world point (cm), by a trace down
     FString Describe() const;
 
