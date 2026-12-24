@@ -1,0 +1,22 @@
+# Slabs that have lost beams (docs/structure-solver.md, panelSag), on the 10-storey steel tower (building 0). Third floor:
+# both beams along the deck's ribs under one inside slab cut, it sags and hangs on its deck, and a piece of debris dropped
+# on it lies as low as it hangs. Then, on the fifth floor, both the beams the ribs of another rest on: it falls, with
+# the slab beyond each.
+wait 1
+slabs 0
+cutbeam 0 1 1 3 i
+cutbeam 0 1 2 3 i
+wait 3
+waitrest 60
+slabs 0
+debrisat 1 -4.5 4.5 13.2
+wait 4
+waitrest 60
+debrisinfo
+cutbeam 0 2 2 5 j
+cutbeam 0 3 2 5 j
+wait 4
+waitrest 60
+slabs 0
+debrisinfo
+quit

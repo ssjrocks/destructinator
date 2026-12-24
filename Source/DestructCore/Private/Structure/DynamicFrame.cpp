@@ -244,6 +244,7 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
         for (const auto& run : panelEdges_[p])
             for (const std::uint32_t mi : run) ++braced_[mi];
     panelLoads_.assign(nP, {});
+    sagAt_.assign(nP, -1);
     for (std::size_t p = 0; p < nP; ++p)
         for (int k = 0; k < 4; ++k)
             for (const std::uint32_t mi : panelEdges_[p][k])
@@ -397,8 +398,8 @@ void DynamicFrame::updatePanels() {
                 for (int k = 0; k < 4; ++k)
                     if (!edge[k]) freeEdges |= std::uint8_t(1u << k);
                 if (freeEdges) {
-                    const auto it = std::find_if(sagging_.begin(), sagging_.end(), [p](const PanelSag& s) { return s.panel == p; });
-                    PanelSag& s = it == sagging_.end() ? sagging_.emplace_back() : *it;
+                    if (sagAt_[p] < 0) sagAt_[p] = std::int32_t(sagging_.size()), sagging_.emplace_back();
+                    PanelSag& s = sagging_[std::size_t(sagAt_[p])];
                     s.panel = std::uint32_t(p), s.freeEdges = freeEdges;
                 }
             }
@@ -428,9 +429,7 @@ void DynamicFrame::updatePanels() {
 }
 
 const DynamicFrame::PanelSag* DynamicFrame::panelSag(std::size_t p) const {
-    for (const PanelSag& s : sagging_)
-        if (s.panel == p) return panelActive_[p] ? &s : nullptr;
-    return nullptr;
+    return p < sagAt_.size() && sagAt_[p] >= 0 && panelActive_[p] ? &sagging_[std::size_t(sagAt_[p])] : nullptr;
 }
 
 void DynamicFrame::advanceSag(double dt) {
@@ -452,6 +451,8 @@ void DynamicFrame::advanceSag(double dt) {
         const std::size_t p = s.panel;
         if (!panelActive_[p]) {
             s = sagging_.back();
+            sagAt_[s.panel] = std::int32_t(i);
+            sagAt_[p] = -1;
             sagging_.pop_back();
             continue;
         }
@@ -494,7 +495,7 @@ void DynamicFrame::advanceSag(double dt) {
                 if (work / v < best) best = work / v, y = yj, volume = v, bend = work;
             }
         }
-        s.load = q, s.holds = bend / volume;
+        s.load = q, s.holds = bend / volume, s.reach = y;
         const double mass = mu * (a * y / 6 + a * (b - y) / 3);  // the mass, by the square of its share of the sag
         double hold = bend;
         if (s.hangs) {

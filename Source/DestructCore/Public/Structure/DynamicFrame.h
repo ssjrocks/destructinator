@@ -439,6 +439,7 @@ public:
         double depth = 0, speed = 0;
         double load = 0, holds = 0;  // N/m^2 on it, and what it carries by bending alone
         bool hangs = false;          // held at both ends by the slabs beyond: it can hang on its steel
+        double reach = 0;            // m from the whole far edge to where the sag is full (0: none left, full all along)
         double corners = 0, falling = 0;  // its corners' mean speed down, m/s, and that speed's rate, m/s^2, averaged
         bool started = false;
     };
@@ -664,6 +665,7 @@ private:
     std::vector<std::vector<EdgeLoad>> panelLoads_;
     void dropPanelLoad(std::size_t p);
     std::vector<PanelSag> sagging_;  // the active panels that have lost an edge
+    std::vector<std::int32_t> sagAt_;  // per panel: its place there, or -1
     void advanceSag(double dt);
     void breakSqueezedSlabs(double dt);
     double shapeTime_ = 0;  // s since it last looked

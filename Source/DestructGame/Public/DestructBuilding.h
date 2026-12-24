@@ -157,6 +157,9 @@ public:
     // Column (i, j) of storey s (0 = ground storey), or INDEX_NONE. In a walk-up: wall i (0 front, 1 right, 2 rear,
     // 3 left), pier or strip j.
     int32 Column(int32 I, int32 J, int32 Storey) const;
+    // The beam of a tower from grid point (i, j) at floor `Level` (1: the first above the ground) to (i + 1, j), or with
+    // bAlongJ to (i, j + 1), or INDEX_NONE.
+    int32 Beam(int32 I, int32 J, int32 Level, bool bAlongJ) const;
     FVector MemberCentre(int32 Member) const;  // world, cm
     // A member's ends (world, cm) and its section's local y axis (world, unit; MemberDepth is along it): for the heat a
     // fire sends it (fuel and fire streams). False if there is no such member.
@@ -226,6 +229,7 @@ public:
     bool WantsRubble() const { return EventCount > 0; }
     bool HasRubble() const { return bRubble; }
     void SetRubble(const std::vector<dc::physics::FrozenBox>& Frozen, const std::vector<uint32>& Gone, bool bAll);
+    FString DescribeSlabs() const;   // how many stand, how many sag and how far, and that they are drawn so: for logs
     FString DescribeMotion() const;  // fastest node, top, debris load: for logs
 
 protected:
@@ -352,9 +356,12 @@ private:
     // Holes blown through slab panels (BreachSlab): the hole in the panel's own axes (m from its centre), and the four
     // strips round it, drawn as Slabs instances from the panels' count on (four a panel, from First) with solids of
     // their own; the panel's own instance and solid go when it is first holed.
+    // Or, without a hole, the quarters of a slab that has lost an edge and sags (DynamicFrame::panelSag), as last drawn.
     struct FSlabHole {
         FBox2D Hole = FBox2D(ForceInit);
         int32 First = INDEX_NONE;
+        double Depth = 0, Speed = 0, Reach = 0;  // m, m/s, m
+        uint8 FreeEdges = 0;
     };
     TMap<int32, FSlabHole> SlabHoles;
     TArray<int32> StripPanel;  // per strip instance (from the panels' count on): its panel
@@ -362,6 +369,8 @@ private:
     // The panel an instance of Slabs draws (a strip's panel), or INDEX_NONE.
     int32 PanelOfInstance(int32 Instance) const;
     void StripTransforms(const FTransform& Panel, const FBox2D& Hole, FTransform Out[4]) const;
+    void SagTransforms(int32 Panel, const FTransform& T, const FSlabHole& Sag, FTransform Out[4]) const;
+    void AddStrips(int32 Panel, const FTransform& T, FSlabHole& H);  // their instances, in place of the panel's own
     void DrawStrips(int32 Panel, const FTransform& T);
     TArray<uint32> DebrisNodes;  // nodes carrying debris as added mass
     double DebrisMass = 0;       // kg, all of it
