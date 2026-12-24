@@ -3,6 +3,7 @@
 #include "DestructCity.h"
 #include "DestructGameMode.h"
 #include "DestructProps.h"
+#include "DestructSpawn.h"
 #include "DestructUserSettings.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/Images/SImage.h"
@@ -40,6 +41,7 @@ void SDestructMenu::Back() {
         case EDestructScreen::Credits: H->ShowScreen(H->PausedByMenu() ? EDestructScreen::Pause : EDestructScreen::Main); break;
         case EDestructScreen::Pause:
         case EDestructScreen::Spawn: H->ShowScreen(EDestructScreen::None); break;
+        case EDestructScreen::Keys: H->ToggleKeys(); break;
         default: break;  // nothing is behind the main menu
     }
 }
@@ -71,6 +73,10 @@ TSharedRef<SWidget> SDestructMenu::FocusTarget() {
 }
 
 FReply SDestructMenu::HandleKey(const FKey& Key) {
+    if (Key == EKeys::F1) {
+        if (ADestructHUD* H = Hud.Get()) H->ToggleKeys();
+        return FReply::Handled();
+    }
     if (Key == EKeys::Escape || Key == EKeys::Gamepad_FaceButton_Right ||
         (Key == EKeys::B && Screen == EDestructScreen::Spawn)) {
         Back();
@@ -197,6 +203,7 @@ TSharedRef<SWidget> SDestructMenu::Build() {
         case EDestructScreen::Credits: return BuildCredits();
         case EDestructScreen::Pause: return BuildPause();
         case EDestructScreen::Spawn: return BuildSpawn();
+        case EDestructScreen::Keys: return BuildKeys();
         default: return SNullWidget::NullWidget;
     }
 }
@@ -341,23 +348,7 @@ TSharedRef<SWidget> SDestructMenu::BuildSettings() {
     TextLines.Add(FString::Printf(TEXT("tab %s"), *SettingsTab));
     TSharedRef<SScrollBox> Rows = SNew(SScrollBox);
     if (SettingsTab == TEXT("Keys")) {
-        Rows->AddSlot().Padding(0, 0, 0, 12)[Text(TEXT("The keys can't be changed yet; this is the game's layout."), 13,
-                                                   "Regular", DimColour, true)];
-        if (const ADestructHUD* H = Hud.Get())
-            for (const TPair<FString, FString>& R : H->KeyRows()) {
-                TextLines.Add(FString::Printf(TEXT("%s: %s"), *R.Key, *R.Value));
-                Rows->AddSlot().Padding(0, 0, 0, 6)
-                    [SNew(SBorder).BorderImage(Brush(EBrush::Card)).Padding(FMargin(16, 8))
-                         [SNew(SHorizontalBox) +
-                          SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
-                              [SNew(STextBlock).Text(FText::FromString(R.Key)).Font(Font(15)).ColorAndOpacity(TextColour)] +
-                          SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                              [SNew(SBox).WidthOverride(330)[SNew(STextBlock)
-                                                                 .Text(FText::FromString(R.Value))
-                                                                 .Font(Font(15, "Bold"))
-                                                                 .ColorAndOpacity(AccentColour)
-                                                                 .AutoWrapText(true)]]]];
-            }
+        AddKeyRows(Rows);
     } else {
         for (const FDestructSettingInfo& Info : UDestructUserSettings::Infos())
             if (Info.Section == SettingsTab) Rows->AddSlot().Padding(0, 0, 0, 6)[SettingRow(Info)];
@@ -439,35 +430,94 @@ TSharedRef<SWidget> SDestructMenu::BuildPause() {
     return Panel(460, 0, TEXT("Paused"), Buttons, Text(TEXT("Esc resumes."), 12, "Regular", DimColour));
 }
 
+void SDestructMenu::AddKeyRows(TSharedRef<SScrollBox> Rows) {
+    Rows->AddSlot().Padding(0, 0, 0, 12)[Text(TEXT("The keys can't be changed yet; this is the game's layout."), 13,
+                                               "Regular", DimColour, true)];
+    if (const ADestructHUD* H = Hud.Get())
+        for (const TPair<FString, FString>& R : H->KeyRows()) {
+            TextLines.Add(FString::Printf(TEXT("%s: %s"), *R.Key, *R.Value));
+            Rows->AddSlot().Padding(0, 0, 0, 6)
+                [SNew(SBorder).BorderImage(Brush(EBrush::Card)).Padding(FMargin(16, 8))
+                     [SNew(SHorizontalBox) +
+                      SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center).Padding(0, 0, 16, 0)
+                          [SNew(STextBlock).Text(FText::FromString(R.Key)).Font(Font(15)).ColorAndOpacity(TextColour).AutoWrapText(true)] +
+                      SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+                          [SNew(SBox).WidthOverride(330)[SNew(STextBlock)
+                                                             .Text(FText::FromString(R.Value))
+                                                             .Font(Font(15, "Bold"))
+                                                             .ColorAndOpacity(AccentColour)
+                                                             .AutoWrapText(true)]]]];
+        }
+}
+
+TSharedRef<SWidget> SDestructMenu::BuildKeys() {
+    TSharedRef<SScrollBox> Rows = SNew(SScrollBox);
+    AddKeyRows(Rows);
+    return Panel(880, 660, TEXT("Keys"), Rows, BackRow(TEXT("F1 or Esc closes. Settings has them too (Keys)."), TEXT("Close")));
+}
+
 TSharedRef<SWidget> SDestructMenu::BuildSpawn() {
-    const TWeakObjectPtr<ADestructGameMode> GM(GameMode());
     const TWeakObjectPtr<ADestructHUD> H = Hud;
+    UDestructSpawner* Spawner = UDestructSpawner::Get(World());
+    const TWeakObjectPtr<UDestructSpawner> Sp(Spawner);
     TSharedRef<SHorizontalBox> Tabs = SNew(SHorizontalBox);
-    Tabs->AddSlot().AutoWidth().Padding(0, 0, 8, 0)[Button(TEXT("Props"), [] {}, EButton::TabOn)];
-    for (const TCHAR* Later : {TEXT("Vehicles"), TEXT("Ships"), TEXT("Aircraft"), TEXT("People")})
+    for (const TCHAR* Tab : {TEXT("Props"), TEXT("Vehicles"), TEXT("Fuel"), TEXT("Ships")}) {
+        const FString Name = Tab;
+        Tabs->AddSlot().AutoWidth().Padding(0, 0, 8, 0)[Button(
+            Name,
+            [this, Name] {
+                SpawnTab = Name;
+                Refresh();
+            },
+            Name == SpawnTab ? EButton::TabOn : EButton::Tab)];
+    }
+    for (const TCHAR* Later : {TEXT("Aircraft"), TEXT("People")})
         Tabs->AddSlot().AutoWidth().Padding(0, 0, 8, 0)[Button(Later, [] {}, EButton::Tab, false,
                                                                FString::Printf(TEXT("%s (later)"), Later))];
+    TextLines.Add(FString::Printf(TEXT("tab %s"), *SpawnTab));
     TSharedRef<SScrollBox> List = SNew(SScrollBox);
-    const TConstArrayView<FDestructProp> Props = DestructProps();
-    for (int32 I = 0; I < Props.Num(); ++I) {
-        const FDestructProp& P = Props[I];
-        const FString Detail = FString::Printf(TEXT("%.2f x %.2f x %.2f m, %.0f kg. %s"), P.SizeM.X, P.SizeM.Y, P.SizeM.Z,
-                                               P.MassKg, *P.Note.ToString());
-        List->AddSlot().Padding(0, 0, 0, 10)[Card(P.Name.ToString(), Detail, [GM, H, I] {
-            ADestructGameMode* Mode = GM.Get();
+    for (const FDestructSpawnEntry& E : UDestructSpawner::Catalog()) {
+        if (E.Tab != SpawnTab) continue;
+        const FString Not = Spawner ? Spawner->Unavailable(E.Id) : FString(TEXT("not in a game"));
+        const FString Id = E.Id;
+        List->AddSlot().Padding(0, 0, 0, 10)[Card(E.Name, Not.IsEmpty() ? E.Detail : E.Detail + TEXT(" Not here: ") + Not + TEXT("."),
+                                                  [Sp, H, Id] {
+            UDestructSpawner* S = Sp.Get();
             ADestructHUD* Hd = H.Get();
-            if (!Mode || !Hd) return;
+            if (!S || !Hd) return;
             FString What;
-            if (Mode->SpawnProp(I, What)) {
+            if (S->Spawn(Id, What)) {
                 Hd->ShowScreen(EDestructScreen::None);
-                Hd->Notice(FString::Printf(TEXT("Spawned: %s"), *What));
+                Hd->Notice(Id == TEXT("boat") ? What : FString::Printf(TEXT("Spawned: %s"), *What));
             } else {
-                Hd->Notice(FString::Printf(TEXT("Can't spawn that: %s"), *What));
+                Hd->Notice(FString::Printf(TEXT("Can't put that there: %s."), *What));
             }
-        })];
+        }, Not.IsEmpty())];
     }
+    const int32 Count = Spawner ? Spawner->NumSpawned() : 0;
+    TextLines.Add(FString::Printf(TEXT("spawned %d"), Count));
+    auto Remove = [Sp, H, this](bool bAll) {
+        UDestructSpawner* S = Sp.Get();
+        if (!S) return;
+        FString What;
+        if (bAll) S->RemoveAll(What);
+        else S->RemoveLast(What);
+        if (!What.IsEmpty()) What[0] = FChar::ToUpper(What[0]);
+        if (ADestructHUD* Hd = H.Get()) Hd->Notice(What + TEXT("."));
+        Refresh();
+    };
+    const FString Note = SpawnTab == TEXT("Ships")     ? TEXT("The workboat is in the test block's basin. B or Esc closes.")
+                         : SpawnTab == TEXT("Props") ? TEXT("It lands where you're looking, as loose debris. B or Esc closes.")
+                                                     : TEXT("It stands where you're looking, side on to you. B or Esc closes.");
+    TSharedRef<SWidget> Footer =
+        SNew(SHorizontalBox) + SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)[Text(Note, 12, "Regular", DimColour, true)] +
+        SHorizontalBox::Slot().AutoWidth().Padding(16, 0, 0, 0)[Button(TEXT("Remove last"), [Remove] { Remove(false); },
+                                                                       EButton::Small, Count > 0)] +
+        SHorizontalBox::Slot().AutoWidth().Padding(8, 0, 0, 0)[Button(TEXT("Remove all"), [Remove] { Remove(true); },
+                                                                      EButton::Small, Count > 0,
+                                                                      FString::Printf(TEXT("Remove all (%d)"), Count))] +
+        SHorizontalBox::Slot().AutoWidth().Padding(8, 0, 0, 0)[Button(TEXT("Close"), [this] { Back(); }, EButton::Small)];
     TSharedRef<SWidget> Body = SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 16)[Tabs] +
                                SVerticalBox::Slot().FillHeight(1)[List];
-    return Panel(880, 660, TEXT("Spawn"), Body,
-                 BackRow(TEXT("It lands where you're looking, as loose debris. B or Esc closes."), TEXT("Close")));
+    return Panel(880, 660, TEXT("Spawn"), Body, Footer);
 }

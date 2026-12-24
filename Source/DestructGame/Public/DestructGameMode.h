@@ -84,7 +84,6 @@ public:
     void PlayMap(const FString& Id);  // a map picker card
     void BackToMenu();
     void QuitGame();
-    bool SpawnProp(int32 Index, FString& What);  // a DestructProps() prop where the player looks, as loose debris
     bool IsReportOpen() const { return ReportDialog.IsValid(); }
 
 protected:

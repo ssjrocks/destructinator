@@ -678,6 +678,18 @@ void ADestructFuel::StepTanks(double Dt) {
         if (T.bVehicle && !T.bGone) SendPayload(T);
 }
 
+bool ADestructFuel::RemoveTank(int32 I) {
+    if (TankGone(I)) return false;
+    FTank& T = Tanks[I];
+    T.bGone = true;
+    if (T.Instance != INDEX_NONE)
+        TankMesh->UpdateInstanceTransform(T.Instance, FTransform(FRotator::ZeroRotator, T.Base, FVector(1e-3)), true, true);
+    if (ADestructVehicle* V = T.Vehicle.Get())
+        for (const int32 Group : T.Groups) V->SetPayload(Group, 0.0);
+    UE_LOG(LogDestructFuel, Log, TEXT("DcFuel: tank %d removed"), I);
+    return true;
+}
+
 void ADestructFuel::Rupture(FTank& T) {
     const PressureTank& G = *T.Gas;
     const BleveOutcome O = G.outcome();

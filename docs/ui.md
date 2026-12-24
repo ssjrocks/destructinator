@@ -9,13 +9,14 @@ menu; the HUD in inspect mode with slow motion, the tool wheel, the spawn menu](
 | File | What it holds |
 |---|---|
 | `Source/DestructGame/Public/DestructHUD.h`, `Private/DestructHUD.cpp` | the screen manager: which menu is open, pausing, input mode, notices, the tool wheel's state, what the HUD shows (`HudText`), and the hooks tests drive the UI with |
-| `Private/DestructMenu.*` | `SDestructMenu`: one widget, rebuilt for each screen (main, map picker, settings, credits, pause, spawn) |
+| `Private/DestructMenu.*` | `SDestructMenu`: one widget, rebuilt for each screen (main, map picker, settings, credits, pause, spawn, keys) |
 | `Private/DestructHudWidgets.*` | `SDestructHudOverlay` (the HUD while playing) and `SDestructToolWheel` |
 | `Private/DestructUIStyle.*` | colours, fonts, brushes and button styles |
 | `Public/DestructUserSettings.h`, `Private/DestructUserSettings.cpp` | the settings: what each is, its choices, applying it, saving it |
 | `Public/DestructProps.h`, `Private/DestructProps.cpp` | the props the spawn menu offers |
+| `Public/DestructSpawn.h`, `Private/DestructSpawn.cpp` | `UDestructSpawner`: what the spawn menu offers, putting it where the player looks or saying why not, what the player has spawned and taking it away |
 | `Public/DestructCity.h`, `Private/DestructCity.cpp` | the map registry's interface (`ListMaps`, `OpenMap`, `Get`), owned by the city-maps work (docs/maps.md); a stub with the same names until that lands |
-| `Private/DestructGameMode.cpp` | the menu flow: start at the menu or in play, play a map, back to the menu, quit; spawning a prop; the `ui` script commands |
+| `Private/DestructGameMode.cpp` | the menu flow: start at the menu or in play, play a map, back to the menu, quit; the `ui` script commands |
 
 ## The flow
 
@@ -34,7 +35,8 @@ playing ── Esc ──► PAUSE MENU (the world stops)
                  ├─ Report a problem
                  ├─ Back to the menu ─► opens the test block again, at the main menu
                  └─ Quit
-playing ── B ────► SPAWN MENU (the world runs): a prop card drops it where you look; B or Esc closes
+playing ── B ────► SPAWN MENU (the world runs): a card puts it where you look; Remove last / all; B or Esc closes
+playing ── F1 ───► KEYS (the world runs; from the pause menu, still paused): F1 or Esc goes back
 playing ── T or middle mouse, held ──► TOOL WHEEL: point with the mouse, let go to take the tool
 ```
 
@@ -126,19 +128,73 @@ Data, USGS and the rest, docs/maps.md) are listed under Map data.
 
 ## Spawn menu
 
-Props, with real dimensions and masses (`DestructProps.cpp` gives the sources): a 1 m concrete block (2400 kg), a
-precast floor slab (3 x 1.2 x 0.2 m, 1800 kg), a steel plate (2.4 x 1.2 m x 25 mm, 565 kg), a timber beam
-(4.8 m of 200 x 200 mm softwood, 81 kg) and a pallet of bricks (500 bricks, 1175 kg). A card drops the prop where the
-player looks, within 8 m, clear of what the view meets, as a loose debris piece (`ADestructDebris::AddPiece`): it
-falls, lands, piles and loads floors as debris does. The tabs for vehicles, ships, aircraft and people are there,
-greyed out, until those arrive (DESIGN.md section 11).
+![The Vehicles tab; a vehicle of each kind and the tanks put down in the test block; a sedan put down on West 42nd
+Street, Bryant Park; the key list (F1)](images/spawn-menu.jpg)
+
+B opens it; four tabs, each a list of cards with real sizes, and Remove last and Remove all (`UDestructSpawner`):
+
+- **Props**, with real dimensions and masses (`DestructProps.cpp` gives the sources): a 1 m concrete block (2400 kg),
+  a precast floor slab (3 x 1.2 x 0.2 m, 1800 kg), a steel plate (2.4 x 1.2 m x 25 mm, 565 kg), a timber beam (4.8 m
+  of 200 x 200 mm softwood, 81 kg) and a pallet of bricks (500 bricks, 1175 kg). A card drops the prop where the
+  player looks, within 8 m, clear of what the view meets, as a loose debris piece (`ADestructDebris::AddPiece`): it
+  falls, lands, piles and loads floors as debris does.
+- **Vehicles** (docs/vehicles.md): the sedan, the box truck, the city bus, the gasoline tanker (its four compartments
+  90 % full, 17.8 m3) and the LPG truck (propane, 80 % full).
+- **Fuel** (docs/fuel.md): a vertical storage tank 6 m across and 6 m high, 80 % full (136 m3), of each liquid product
+  (gasoline, diesel, Jet A, kerosene, crude oil, heptane), and pressure tanks (bullets 11 m long, 2.5 m across, on
+  saddles 0.6 m high, 80 % full) of propane (LPG) and butane.
+- **Ships**: the workboat in the test basin. Its card takes the player to the quay on the start's side, looking at it,
+  and says what can be done to it (cut or blow holes in the hull below the waterline; they flood its compartments).
+  On a city map it's greyed, with the reason: no water there.
+
+Aircraft and People are greyed out until they arrive (DESIGN.md section 11).
+
+A vehicle or tank goes where the player looks, up to 60 m away, on the ground there, side on to the player (a
+vehicle's left, the driver's door, toward them) with its near side 1.5 m from them at least; looking at a wall puts it
+in front of the wall. It doesn't go, and the notice says why, when:
+
+- nothing is in reach ("look at the ground");
+- any of its corners is over the basin ("vehicles and tanks stand on dry ground");
+- the ground under its corners rises more than 0.4 m from its low side to its high side (a kerb under one side is
+  fine), or 0.25 m for a tank, whose floor or saddles stand flat;
+- something is in a box round it from 10 cm above the ground to its height: another vehicle, a tank, the boat, the
+  crane, a city building (Unreal's collision), a building's members and slabs (a grid of lines 25 cm apart through the
+  box in the debris world, which is all a building has), or over 200 kg of debris.
+
+The notice after a vehicle says how to drive it: walk up to it and press G (within 5 m of its middle), W drives, S
+brakes and then reverses, A and D steer, Space is the hand brake, G gets out. Within 5 m of a vehicle the HUD's hint
+line starts with "G get in the sedan"; in one, the hint is the driving keys. The key list (F1, and Settings' Keys tab)
+says the same.
+
+Remove last takes away the last thing spawned that is still there (a prop that the debris world has since recycled,
+or a tank that has burst, is skipped); Remove all takes away everything spawned. A vehicle goes with its load, and the
+player is put out of it first. What a tank has spilt and what burns stay.
+
+**City maps.** The debris world, where props, debris and the vehicles are, had only the test block's flat slab at
+z = 0, while a city's streets lie metres above or below it (Bryant Park's terrain runs from 12 m below the origin to
+4 m above it, Midtown's from 23 m below to 7 m above). On a city map that slab gives way to ground tiles 4 m square,
+each a box fitted to the ground the city draws at its corners (traced against the city's meshes from 60 cm above the
+terrain, so sidewalks and kerbs count), laid within 48 m of the player and 32 m of each vehicle as they move and
+before anything is placed; past 24 000 tiles, those over 250 m from all of them go. A floor 100 m down catches what
+gets past them. The test block's basin does the same with its own parts (its ground round the hole, quay walls, floor
+and slipway), so what goes in sinks to the bed.
+
+## Keys
+
+F1 opens the key list over whatever is showing, and F1 or Esc goes back to it (from the pause menu it stays paused).
+Development builds of Unreal bind F1 to F5 to view modes (F1 wireframe, F2 unlit, F3 lit, F4 detail lighting, F5
+shader complexity, `DebugExecBindings` in the engine's BaseInput.ini); the character takes those five away from the
+player's input when it sets up its keys.
 
 ## Testing
 
 The `ui` script commands (listed in `DestructGameMode.h`) drive the screens as a player does and log what is on them
 (`DcUI:` lines): `ui state`, `ui lines`, `ui press LABEL` (runs a button), `ui click LABEL` (a mouse click through
 Slate's hit testing; needs a rendered frame), `ui key KEY` (`Shift+KEY`, `Ctrl+KEY` with that key held), `ui wheel open | aim DX DY | close`, `ui set KEY VALUE`,
-`ui reset`, `ui settings`, `ui look DX DY` and `ui turned`, `ui notice TEXT`, `ui spawn N`.
+`ui reset`, `ui settings`, `ui look DX DY` and `ui turned`, `ui notice TEXT`, `ui hint` (the hint line and the view
+mode), `ui spawn ID` (a card's id: `prop0`-`prop4`, `sedan`, `truck`, `bus`, `tanker`, `lpgtruck`, `tank-gasoline` and
+the other products, `lpgtank-propane`, `lpgtank-butane`, `boat`; a number is a prop), `ui spawnfail ID` (that it
+can't, and why), `ui remove last|all`.
 
 - `tools/scripts/ui_flow.txt` (run with `-DcMenu`): the game starts at the main menu; the map picker plays the test
   block without loading it again; Esc pauses and resumes; the wheel picks tools by direction and keeps the tool when
@@ -149,11 +205,25 @@ Slate's hit testing; needs a rendered frame), `ui key KEY` (`Shift+KEY`, `Ctrl+K
 - `tools/scripts/ui_settings_save.txt`, then `ui_settings_load.txt` in a new game: settings take effect at once
   (the engine's and the game's values are logged) and again after the restart; mouse sensitivity 2.5 turns the view
   2.5 times as far; at tool power 10 the grinder takes 7.8 % of the column's section in 3 s, ten times its 0.8 %.
-- `tools/test_game.sh` runs all three and checks them by effect; `tools/scripts/ui.txt` takes a screenshot of every
+- `tools/scripts/ui_spawn.txt`: F1 opens and closes the key list, and the view stays lit (no wireframe); the
+  Vehicles tab's sedan stands on its four wheels where the camera looks, side on; beside it the hint says G gets in;
+  G gets in, it drives off (35 m, 43 km/h in 3 s of full throttle) and G gets out; the Fuel tab's gasoline and LPG
+  tanks and the two tankers hold their fuel (136 m3, 23.4 t of propane, the compartments, 6.2 t); all five vehicles
+  stand; a diesel tank won't go round the tower's corner column, nor at the sky, nor onto the truck, and say so;
+  Remove last takes the truck, Remove all the other six; Ships takes the player to the workboat's quay, and a car
+  won't go in the basin.
+- `tools/scripts/ui_spawn_city.txt` (Bryant Park): a sedan on West 42nd Street, 2.8 m below the origin, stands on the
+  road (its cabin 0.45 m over it, as on the test block) and drives 33 m down it; a gasoline tank stands there; there's
+  no boat.
+- `tools/test_game.sh` runs them all and checks them by effect; `tools/scripts/ui.txt` takes a screenshot of every
   screen, offscreen (`tools/game.sh -DcMenu -DcScriptFile=$PWD/tools/scripts/ui.txt`).
 
 ## Not yet
 
 - Keys can't be rebound (the list is read from the input mapping, so rebinding is a screen on top of it).
 - No gamepad layout beyond Slate's own focus moves.
-- The spawn menu has props only; vehicles, ships and the rest come with their streams.
+- The spawn menu has no aircraft or people yet, and only the one workboat (no boats to launch).
+- Props are placed by the old rule (in front of what the view meets, within 8 m), not by the vehicles' and tanks':
+  they don't refuse the basin or a spot inside a building.
+- A tank stands level on the highest of its corners' ground: on a slope up to 0.25 m its low side stands a little
+  off the ground.

@@ -48,6 +48,8 @@ private:
     TSharedRef<SWidget> BuildCredits();
     TSharedRef<SWidget> BuildPause();
     TSharedRef<SWidget> BuildSpawn();
+    TSharedRef<SWidget> BuildKeys();
+    void AddKeyRows(TSharedRef<class SScrollBox> Rows);  // the key list (KeyRows), as Settings' Keys tab and F1 show it
 
     // A centred panel over a dimmed screen: title, body (fills), footer. Height 0: as tall as its content.
     TSharedRef<SWidget> Panel(float Width, float Height, const FString& Title, TSharedRef<SWidget> Body,
@@ -69,6 +71,7 @@ private:
     TWeakObjectPtr<ADestructHUD> Hud;
     EDestructScreen Screen = EDestructScreen::None;
     FString SettingsTab = TEXT("Graphics");
+    FString SpawnTab = TEXT("Props");
     bool bDragging = false;  // a slider held: its setting is saved when it's let go
     TArray<FEntry> Entries;
     TArray<FString> TextLines;

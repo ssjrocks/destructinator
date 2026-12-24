@@ -46,6 +46,21 @@ public:
     // Returns its slot, or INDEX_NONE.
     int32 AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
                    const FVector& SpinRadS = FVector::ZeroVector);
+    // Each AddPiece numbers its piece: a slot's serial tells it from a later piece put in the same slot.
+    uint32 PieceSerial(int32 Slot) const { return Serials.IsValidIndex(Slot) ? Serials[Slot] : 0; }
+    // Takes away the piece AddPiece put in Slot with that serial; false if it's gone (or the slot holds another).
+    bool RemovePiece(int32 Slot, uint32 Serial);
+    bool HasPiece(int32 Slot, uint32 Serial) const;
+
+    // The ground the debris (and the vehicles in its world) lands on. The test block's is one 2 km slab with its top
+    // at z = 0. SetGround puts these boxes in its place (World as for AddPiece), with a slab 20 km across under them
+    // whose top is at FloorZ (cm), to catch what gets past them; the basin's hole (ADestructWater) is made so.
+    void SetGround(TArrayView<const FTransform> Boxes, double FloorZ);
+    // On a city map (ADestructCity) the ground follows its terrain: tiles 4 m square, each fitted to the ground drawn
+    // at its corners (sidewalks and kerbs too), laid round At (cm) out to RadiusCm where there are none yet. The tick
+    // lays them round the player and each vehicle as they move; far ones go when there are many. No-op elsewhere.
+    void CoverGround(const FVector& At, double RadiusCm);
+    int32 GroundTiles() const { return Tiles.Num(); }
     // An explosion of KgTnt of TNT at a world location (cm): pieces in reach are thrown (DestructCore's
     // DebrisWorld::applyBlast), except the slots in Skip. Returns how many moved.
     int32 ApplyBlast(const FVector& WorldLocation, double KgTnt, TArray<uint32> Skip = {});
@@ -135,6 +150,19 @@ private:
     void DispatchRubble();
     int32 PlayerSolid = INDEX_NONE;
     FVector PlayerAt = FVector::ZeroVector;
+    TArray<uint32> Serials;  // per slot, the serial of its last AddPiece
+    uint32 NextSerial = 0;
+
+    // Ground (SetGround, CoverGround).
+    int32 FlatGround = INDEX_NONE;   // the test block's slab while it's there
+    TArray<int32> GroundSolids;      // SetGround's boxes and its floor
+    bool bCityGround = false;
+    TMap<FIntPoint, int32> Tiles;    // city ground tiles, by cell (4 m), and their solids
+    TMap<FIntPoint, float> Corners;  // the drawn ground's height at cell corners, cm
+    TMap<TWeakObjectPtr<AActor>, FVector> Followed;  // where the tick last laid tiles round each
+    void FollowGround();
+    int32 AddGround(const FTransform& World);  // a box of ground: its solid, or INDEX_NONE when full
+    double DrawnGroundZ(double X, double Y) const;  // cm, under a world point on the city
 
     // Shared pointer: it destroys the world with its full type known, wherever the last reference goes.
     TSharedPtr<dc::physics::DebrisWorld> Sim;
