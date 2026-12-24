@@ -104,7 +104,9 @@ and 0.6 x 0.3 m across (one piece, drawn as a frame: a thousand separate 4-9 m b
 from ever coming to rest). A building's facade
 throws at most 120 shards and 60 pieces a frame (the rest wait for the next) and 800 shards and 1000 pieces in all.
 The pieces are added at the end of the frame (`ADestructDebris::AddPieceLater`), so breaking never makes the
-buildings wait for the debris step running alongside them. A shard shatters at the first thing it hits into fragments too
+buildings wait for the debris step running alongside them. Cladding of brick, stone, terracotta, precast or render
+puffs dust as it breaks off, as members do (`ADestructEffects::Broke`, docs/effects.md); glass and metal frames
+don't. A shard shatters at the first thing it hits into fragments too
 small to keep: the debris world drops it as soon as its velocity changes by more than falling does (over 1 m/s
 sideways or 0.5 m/s upward), or once it has had time to fall to the ground and 1.5 s more at the latest. Kept as
 rigid glass plates until they reached the ground, they knocked the collapsing frame about and left piles that took
