@@ -3,16 +3,23 @@
 #
 # Exit 1 (and say which) if a game seems to be running on the GPU: any Windows program (.exe, whatever its
 # size: a game can hold only 2 GB), a native game or emulator (RetroArch held 422 MiB), or any other process
-# holding over 4 GiB of video memory, except our own Unreal processes. Reads nvidia-smi's full process table, which also lists graphics-only (G) processes that
-# --query-compute-apps leaves out. Exit 0 if the GPU is free for a test run.
+# holding over 4 GiB of video memory, except our own Unreal processes. The installed Destructinator (tools/install/) counts
+# as a game: tests run the editor or build/package, so that copy is someone playing. Reads nvidia-smi's full process
+# table, which also lists graphics-only (G) processes that --query-compute-apps leaves out. Exit 0 if the GPU is free
+# for a test run.
 set -uo pipefail
 command -v nvidia-smi >/dev/null || exit 0
+installed=/.local/opt/destructinator/
 own='UnrealEditor|Destructinator|ShaderCompileWorker|UnrealTraceServer|xvfb-run|Xvfb'
 games='retroarch|dolphin-emu|pcsx2|rpcs3|duckstation|ppsspp|ryujinx|yuzu|citra|lime3ds|azahar|cemu|xemu|xenia|mame|mednafen|mgba|melonds|flycast|shadps4|steamapps/common|/Games/|gamescope'
 busy=""
 while read -r pid mib; do
     cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-400)
     [[ -z $cmd ]] && continue
+    if [[ $cmd == *"$installed"* ]]; then
+        busy="pid $pid, ${mib} MiB: the installed Destructinator"
+        break
+    fi
     [[ $cmd =~ $own ]] && continue
     shopt -s nocasematch
     if [[ $cmd =~ \.exe || $cmd =~ $games ]] || (( mib > 4096 )); then
