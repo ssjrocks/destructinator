@@ -1,0 +1,40 @@
+# Frame time on the Midtown map with breakable buildings live round the player (docs/maps.md, "Breakable buildings"),
+# uncapped:
+#   tools/game.sh --fps 0 --no-present --map "/Engine/Maps/Entry?DcMap=midtown" -DcScriptFile=$PWD/tools/scripts/bench_city_live.txt
+# 8 s each on 42nd Street at Fifth Avenue looking east (as bench_city.txt): with every building as massing
+# (dc.City.Breakable 0), then with those within 60 m live and at rest, then as massing again (the first may still be
+# warming up); then the same on Fifth Avenue looking north.
+exec dc.City.Breakable 0
+waitshaders 900
+cam 66.3 310.2 4.5 0 29
+wait 10
+exec csvprofile start
+wait 0.5
+bench 8 city_42nd_massing
+exec dc.City.Breakable 1
+wait 1
+citywait 300
+waitrest 60
+wait 3
+cityinfo
+bench 8 city_42nd_live
+exec dc.City.Breakable 0
+wait 3
+cityinfo
+bench 8 city_42nd_massing_again
+cam 219.4 -97.3 0.7 0 -61
+wait 5
+bench 8 city_fifth_massing
+exec dc.City.Breakable 1
+wait 1
+citywait 300
+waitrest 60
+wait 3
+cityinfo
+bench 8 city_fifth_live
+exec dc.City.Breakable 0
+wait 3
+bench 8 city_fifth_massing_again
+exec csvprofile stop
+wait 2
+quit

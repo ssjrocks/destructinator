@@ -93,6 +93,8 @@ struct VentState {
     double neutralPlane = 0;         // m, absolute height at which the flow turns round
     double flameHrr = 0;             // W burning outside the opening: flames out of a window
     double flameLength = 0;          // m above the soffit (EN 1991-1-2 B.4.1, no forced draught)
+    double flameOut = 0;             // m from the facade to the flame's axis (B.4.1's L_H, a wall above the window)
+    double flameDepth = 0;           // m from its near side to its far one (2/3 of the window's height); as wide as the window
     double flameT = kAmbient;        // K at the opening, theta_w
     double paneT = kAmbient;         // Window: the glass, K
 };

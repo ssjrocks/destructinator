@@ -268,6 +268,10 @@ void ADestructGameMode::RunCommands() {
                 if (GIsDumpingMovie > 0) return;
                 FApp::SetUseFixedTimeStep(false);
                 UE_LOG(LogDestructScript, Log, TEXT("DcScript: recording done"));
+            } else if (WaitFor == EWait::City) {
+                const ADestructCity* City = ADestructCity::Get(GetWorld());
+                if (City && City->IsDesigning()) return;
+                UE_LOG(LogDestructScript, Log, TEXT("DcScript: city buildings designed; %d live"), City ? City->LiveCount() : 0);
             } else if (WaitFor == EWait::Shaders) {
                 if (GShaderCompilingManager && GShaderCompilingManager->GetNumRemainingJobs() > 0) return;
                 UE_LOG(LogDestructScript, Log, TEXT("DcScript: shaders compiled"));
@@ -304,6 +308,9 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("waitrest") && A.Num() == 2) {
         WaitUntil = Now + F(1);
         WaitFor = EWait::Rest;
+    } else if (Cmd == TEXT("citywait") && A.Num() == 2) {  // until the city's breakable buildings wanted are live
+        WaitUntil = Now + F(1);
+        WaitFor = EWait::City;
     } else if (Cmd == TEXT("waitshaders") && A.Num() == 2) {
         WaitUntil = Now + F(1);
         WaitFor = EWait::Shaders;
@@ -328,6 +335,18 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         const int32 M = Bs[BI]->Column(FCString::Atoi(*A[2]), FCString::Atoi(*A[3]), FCString::Atoi(*A[4]));
         if (M == INDEX_NONE) return false;
         Bs[BI]->SetMemberRemaining(M, 0.0);
+    } else if (Cmd == TEXT("cutbeam") && A.Num() == 6) {
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        const int32 BI = FCString::Atoi(*A[1]);
+        if (!Bs.IsValidIndex(BI)) return false;
+        const int32 M = Bs[BI]->Beam(FCString::Atoi(*A[2]), FCString::Atoi(*A[3]), FCString::Atoi(*A[4]), A[5] == TEXT("j"));
+        if (M == INDEX_NONE) return false;
+        Bs[BI]->SetMemberRemaining(M, 0.0);
+    } else if (Cmd == TEXT("slabs") && A.Num() == 2) {
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        const int32 BI = FCString::Atoi(*A[1]);
+        if (!Bs.IsValidIndex(BI)) return false;
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: slabs %d: %s"), BI, *Bs[BI]->DescribeSlabs());
     } else if (Cmd == TEXT("cutrange") && A.Num() == 8) {
         // cutrange B I0 I1 J0 J1 S0 S1: cut every member Column(I, J, S) finds, I0 <= I <= I1 and so on.
         const TArray<ADestructBuilding*> Bs = Buildings();
@@ -613,6 +632,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         return RunUi(A);
     } else if (Cmd.StartsWith(TEXT("archetype"))) {  // buildings from map records (DestructBuilding.h)
         if (!ADestructBuilding::RunCommand(GetWorld(), A)) return false;
+    } else if (Cmd.StartsWith(TEXT("city")) && Cmd != TEXT("city")) {  // breakable city buildings (DestructCity.h)
+        if (!ADestructCity::RunCommand(GetWorld(), A)) return false;
     } else if (Cmd == TEXT("city")) {
         const ADestructCity* City = ADestructCity::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), City ? *City->Describe(Player) : TEXT("city none"));

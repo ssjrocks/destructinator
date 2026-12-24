@@ -64,8 +64,8 @@ to the game.
 
 The tool wheel opens while its key is held. Mouse movement then aims the wheel instead of the view: it adds up from
 the wheel's centre, held within 6 look units (about 85 mouse counts; look input is 0.07 a count, BaseInput.ini), and
-within 2 (about 30 counts) of the centre it points at nothing, so letting go there keeps the tool in hand. The eight
-tools sit clockwise from the top in their number order, each with its setting; letting go picks the one pointed at. 1-8
+within 2 (about 30 counts) of the centre it points at nothing, so letting go there keeps the tool in hand. The nine
+tools sit clockwise from the top in their number order, each with its setting; letting go picks the one pointed at. 1-9
 and the mouse wheel still pick tools directly. Shift and the mouse wheel change the setting of the tool in hand, Ctrl
 and the wheel C4's detonator delay (docs/tools.md).
 
@@ -172,11 +172,11 @@ player is put out of it first. What a tank has spilt and what burns stay.
 
 **City maps.** The debris world, where props, debris and the vehicles are, had only the test block's flat slab at
 z = 0, while a city's streets lie metres above or below it (Bryant Park's terrain runs from 12 m below the origin to
-4 m above it, Midtown's from 23 m below to 7 m above). On a city map that slab gives way to ground tiles 4 m square,
-each a box fitted to the ground the city draws at its corners (traced against the city's meshes from 60 cm above the
-terrain, so sidewalks and kerbs count), laid within 48 m of the player and 32 m of each vehicle as they move and
-before anything is placed; past 24 000 tiles, those over 250 m from all of them go. A floor 100 m down catches what
-gets past them. The test block's basin does the same with its own parts (its ground round the hole, quay walls, floor
+4 m above it, Midtown's from 23 m below to 7 m above). On a city map there is no slab: the city's own streets,
+sidewalks, kerbs and terrain go into the debris world as mesh solids, one per 250 m tile (docs/maps.md, "Breakable
+buildings"), put in within 48 m of the player and 32 m of each vehicle as they move and before anything is placed
+(`ADestructDebris::CoverGround`, `ADestructCity::CoverDebrisGround`). A floor 100 m down catches what gets past
+them. The test block's basin does the same with its own parts (its ground round the hole, quay walls, floor
 and slipway), so what goes in sinks to the bed.
 
 ## Keys

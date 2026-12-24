@@ -257,7 +257,7 @@ ADestructHUD::FHudText ADestructHUD::MakeHudText() const {
         T.Hint = P->bInVehicle ? TEXT("W drive   S brake, reverse   AD steer   Space hand brake   G get out   F1 keys   Esc menu")
                  : P->bInCrane ? TEXT("WS drive   AD steer   Space hand brake   O outriggers   Q/E slew   R/F boom   "
                                     "Shift/Ctrl hoist   LMB drag line   RMB drop   G get out   Esc menu")
-                             : TEXT("Esc menu   F1 keys   T or middle mouse: tool wheel   1-8, wheel: tools   Shift+wheel: setting   "
+                             : TEXT("Esc menu   F1 keys   T or middle mouse: tool wheel   1-9, wheel: tools   Shift+wheel: setting   "
                                     "LMB use   RMB detonate / crane away   "
                                     "I inspect   B spawn   F fly   G car or crane   , . / time   P freeze");
         // Beside a vehicle: how to get in.

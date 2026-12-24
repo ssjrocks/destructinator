@@ -1093,6 +1093,40 @@ TEST(a_slab_without_two_opposite_beams_hangs_on_its_deck_between_the_other_two) 
     CHECK(!f.panelActive(ms.panel));
 }
 
+TEST(no_slab_of_a_falling_tower_is_squeezed_between_its_beams) {
+    // A tower felled by its front rows: the beams a slab still lies on close up as the bays fold. Squeezed to
+    // 60 % between two corners it falls; kept until its beams broke, it went down to a few per cent while its plate spun.
+    TowerSpec spec;
+    spec.baysX = spec.baysY = 4;
+    spec.floors = 10;
+    const Tower t = designSteelTower(spec);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    ds.detachLoosePieces = true;
+    DynamicFrame f(t.model, ds);
+    f.startFromStatic(solveStatic(t.model));
+    f.advance(0.2);
+    for (int j = 0; j < 3; ++j)
+        for (int s = 0; s < 3 - j; ++s)
+            for (int i = 0; i <= 4; ++i) f.setMemberRemaining(t.column(i, j, s), 0.0);
+    double least = 1;
+    std::size_t fell = 0;
+    for (int k = 0; k < 4 * 60; ++k) {
+        f.advance(1.0 / 60);
+        for (std::size_t p = 0; p < t.model.panels.size(); ++p) {
+            if (!f.panelActive(p)) continue;
+            const auto& c = t.model.panels[p];
+            for (int j = 1; j < 4; ++j)
+                for (int i = 0; i < j; ++i)
+                    least = std::min(least, (f.position(c[j]) - f.position(c[i])).norm() / (t.model.nodes[c[j]].pos - t.model.nodes[c[i]].pos).norm());
+        }
+    }
+    for (std::size_t p = 0; p < t.model.panels.size(); ++p) fell += !f.panelActive(p);
+    std::printf("    %zu of %zu slabs fell; the shortest side or diagonal of a standing one, %.0f %% of its length\n", fell, t.model.panels.size(), 100 * least);
+    CHECK(fell > 10 && fell < t.model.panels.size());
+    CHECK(least > 0.55);  // (it looks 120 times a second)
+}
+
 TEST(a_slab_stays_up_on_its_deck_or_bars_and_falls_on_its_mesh_alone) {
     // Beams cut from round the middle slab of nine. One along the deck's ribs: they still run from beam to beam, and it
     // stays up. One that the ribs rest on: only the light mesh runs between the edges left, and it tears and falls. A

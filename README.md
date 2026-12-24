@@ -11,7 +11,7 @@ tower's column and its floors hang on the frame round it; cut its columns along 
 down with them, or cut a felling notch there and it falls that way; cut away the front of the block of flats and the
 whole block falls over that way. Cars, tankers and fuel tanks stand
 there to drive, cut open and burn, and a workboat floats in a dock; Bryant Park and Midtown Manhattan can be walked
-round, though nothing there breaks yet. A first-person player has eight tools in many sizes, held and worked in
+round, though nothing there breaks yet. A first-person player has nine tools in many sizes, held and worked in
 view: hammer, sledge, jackhammer, angle grinder, cutting torch, thermal lance, C4 that breaches brick and concrete and blows holes in floors
 and blasts what is near, and a wrecking ball on a truck crane; with an inspect mode and time controls, all
 checked in scripted offscreen runs. In the packaged game (1080p, Lumen with hardware ray tracing, RTX 5080) the
