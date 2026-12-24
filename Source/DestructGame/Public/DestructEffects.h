@@ -8,7 +8,10 @@
 //   falling, bouncing and lying where they land, drawn as instances in the structure's material;
 // - dust clouds: boxes of DestructCore's dust field (Effects/DustField.h), the air's motion and the dust in it, put
 //   in by breaks, blows and falling debris, stepped on a worker and drawn by ray marching each box's dust as a volume
-//   texture (M_DustVolume, tools/editor/make_effects.py).
+//   texture (M_DustVolume, tools/editor/make_effects.py);
+// - fires (DestructFireFX.cpp): flames from the fuel's pool fires, fireballs and flash fires and the buildings'
+//   window flames, ray marched in boxes of their own (M_FlameVolume); their smoke as plumes (Effects/Plume.h) drawn in
+//   boxes by the dust's material with soot's albedo; and their light.
 // They are looks: nothing here pushes on the simulation.
 #pragma once
 
@@ -27,6 +30,7 @@ class UStaticMeshComponent;
 class UVolumeTexture;
 namespace dc::effects {
 class DustField;
+class SmokePlume;
 }
 
 UCLASS()
@@ -71,6 +75,13 @@ public:
     int32 NumRubble() const { return RubbleLive; }
     int32 NumDustBoxes() const { return Regions.Num(); }
     double DustAirborneKg() const;
+
+    // The fires drawn (DestructFireFX.cpp): a line for the flames and lights, one a smoke plume.
+    FString DescribeFires() const;
+    // Whether fires' flames are drawn here (dc.FireFX on and M_FlameVolume made): stand-in flames can step aside.
+    bool DrawsFires() const;
+    int32 NumFlames() const { return LastFlames.Num(); }
+    int32 NumSmokePlumes() const { return SmokeSites.Num(); }
 
     virtual void Tick(float DeltaSeconds) override;
 
@@ -184,4 +195,66 @@ private:
     UPROPERTY() TArray<TObjectPtr<UVolumeTexture>> DustTextures;            // per region
     UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> DustMaterials;  // per region
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> DustBoxes;          // per region
+
+    // Fires (DestructFireFX.cpp).
+    struct FFlameDraw {
+        FVector Base = FVector::ZeroVector;  // cm: the middle of the flame's base (a fireball's centre)
+        FVector2D Axis = FVector2D(1, 0);    // along its width
+        FVector2D Lean = FVector2D::ZeroVector;  // how far its axis leans, per unit of height
+        float HalfW = 0, HalfD = 0, Length = 0;  // cm (a fireball: its radius, and its diameter)
+        float Kelvin = 1250;  // its clear soot's mean temperature
+        float Clear = 1;      // share of its surface not shrouded in smoke
+        float Kappa = 2;      // absorption, 1/m
+        float PuffHz = 0.5f;
+        int32 Kind = 0;  // 0 a flame, 1 a fireball
+        float Seed = 0;
+        double Power = 0;  // W, to choose which to draw when there are too many
+        const TCHAR* What = TEXT("");
+    };
+    struct FFireSmoke {  // what a fire gives its plume
+        FVector Top = FVector::ZeroVector;  // m
+        double Diameter = 1, Hrr = 0, Convective = 0.7, Soot = 0;  // m, W, share, kg/s
+        const void* Key = nullptr;  // the building on fire (its windows' smoke is one plume); nullptr for the fuel's fires
+    };
+    struct FSmokeSite {
+        TSharedPtr<dc::effects::SmokePlume> Plume;
+        FVector At = FVector::ZeroVector;  // m: its fire (the flames' top)
+        const void* Key = nullptr;
+        double Ground = 0;  // m
+        double Diameter = 1;
+        bool bFed = false;
+        double Hrr = 0;
+        // The box: kSmokeN cells, from Min (m), Cell m each; grown by the worker when the smoke reaches its sides.
+        double Cell = 0;
+        FVector Min = FVector::ZeroVector;
+        // From the last step (the worker): drawing data, where the box was for it (cm) and its cell (m), the smoke's
+        // bounds in it (cm, box-local).
+        TArray<FFloat16> Baked;
+        FVector BakedMin = FVector::ZeroVector;
+        double BakedCell = 0;
+        FVector BakedLo = FVector::ZeroVector, BakedHi = FVector::ZeroVector;
+        bool bBaked = false, bAny = false;
+    };
+    void StepFires(float Dt);
+    void GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke>& Smoke) const;
+    void DrawFlames(const TArray<FFlameDraw>& Flames);
+    void FeedSmoke(const TArray<FFireSmoke>& Smoke);
+    void OpenSmoke(const FFireSmoke& S);
+    void CloseSmoke(int32 I);
+    void JoinFires();
+    static constexpr int32 kMaxFlames = 32, kMaxSmoke = 6, kFireLights = 4;
+    static constexpr int32 kSmokeNX = 80, kSmokeNZ = 48;  // a smoke box's cells across (x and y) and up
+    TArray<FFlameDraw> LastFlames;
+    TArray<FSmokeSite> SmokeSites;
+    UE::Tasks::FTask SmokeTask;
+    float FireClock = 0, FireTime = 0;
+    double SmokeStepMs = 0;
+    bool bFlamesMissing = false;
+    UPROPERTY() TObjectPtr<UMaterialInterface> FlameMaterial;
+    UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> FlameBoxes;
+    UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> FlameMaterials;
+    UPROPERTY() TArray<TObjectPtr<UPointLightComponent>> FireLights;
+    UPROPERTY() TArray<TObjectPtr<UVolumeTexture>> SmokeTextures;
+    UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> SmokeMaterials;
+    UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> SmokeBoxes;
 };

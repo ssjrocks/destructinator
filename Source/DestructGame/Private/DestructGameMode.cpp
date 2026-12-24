@@ -582,6 +582,11 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("dust")) {  // dust boxes and rubble (DestructDust.cpp)
         const ADestructEffects* FX = ADestructEffects::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: dust: %s"), FX ? *FX->DescribeDust() : TEXT("no effects"));
+    } else if (Cmd == TEXT("firefx")) {  // the fires' flames, lights and smoke plumes (DestructFireFX.cpp)
+        const ADestructEffects* FX = ADestructEffects::Get(GetWorld());
+        TArray<FString> Lines;
+        (FX ? FX->DescribeFires() : FString(TEXT("no effects"))).ParseIntoArrayLines(Lines);
+        for (const FString& L : Lines) UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), *L);
     } else if (Cmd == TEXT("sendreport") && A.Num() >= 3) {
         const FString Note = FString::Join(TArrayView<const FString>(A).RightChop(2), TEXT(" "));
         bReportAnswered = false;

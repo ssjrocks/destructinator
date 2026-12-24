@@ -139,6 +139,7 @@ UVolumeTexture* ADestructEffects::MakeNoise() {
 
 void ADestructEffects::EndPlay(const EEndPlayReason::Type Reason) {
     JoinDust();
+    JoinFires();
     Super::EndPlay(Reason);
 }
 
