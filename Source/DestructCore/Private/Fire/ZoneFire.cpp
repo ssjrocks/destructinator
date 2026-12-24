@@ -244,7 +244,7 @@ int ZoneFire::addVent(const VentSpec& in) {
         leaf.emissivity = kTimberEmissivity;
         v.leaf = ThermalProfile(leaf);
     }
-    v.outside = ambientExposure();
+    v.outside = v.external = ambientExposure();
     const int i = static_cast<int>(vents_.size());
     comps_[v.s.a].vents.push_back(i);
     if (v.s.b >= 0) comps_[v.s.b].vents.push_back(i);
@@ -263,6 +263,12 @@ int ZoneFire::addHole(int below, int above, double area, double x, double y) {
 
 void ZoneFire::setHoleArea(int h, double area) { holes_[h].area = std::max(0.0, area); }
 void ZoneFire::setVentOpen(int v, bool open) { vents_[v].open = open; }
+
+void ZoneFire::setOutsideFire(int v, const Exposure& e) {
+    vents_[v].external = e;
+    // Heat on the building from outside: the model runs from now on, though nothing inside is alight.
+    if (e.qInc > kSigma * pow4(kAmbient) + 1.0 || e.gasT > kAmbient + 1.0) started_ = true;
+}
 
 void ZoneFire::ignite(int c, double x, double y) {
     if (comps_[c].phase == FirePhase::None) startFire(comps_[c], false, x, y);
@@ -875,7 +881,7 @@ void ZoneFire::openings(double h) {
         c.ext = c.extGas = 0;
         c.pilot = false;
     }
-    for (Vent& v : vents_) v.outside = ambientExposure();
+    for (Vent& v : vents_) v.outside = v.external;
     // Flames out of each window (EN 1991-1-2 Annex B, no forced draught; Q in MW). Law's flames, from which B.4.1's
     // formulas come, are sized by the fuel's whole rate of burning, inside and out: once a compartment is fully
     // involved, its burning rate shared among its windows by Av sqrt(h); before that, what burns outside.
@@ -927,6 +933,22 @@ void ZoneFire::openings(double h) {
         }
         c.extGas = std::max(c.extGas, tz);
         c.pilot = true;
+    }
+    // Fires outside the building (setOutsideFire): through an open window or door their radiation falls on the fuel
+    // just inside, as a window's flames do up the facade; where their flames reach the opening they light it.
+    for (const Vent& v : vents_) {
+        if (!v.open || v.leak || v.s.b != kOutside) continue;
+        const Exposure& e = v.external;
+        const double q = (e.qInc - kSigma * pow4(kAmbient)) * viewFactor(v.s.width, v.s.soffit - v.s.sill, 0.5);
+        if (q <= 0 && e.gasT < kGlassOut) continue;
+        Comp& c = comps_[v.s.a];
+        if (q > c.ext) {
+            c.ext = q;
+            c.extX = v.s.x - 0.5 * v.s.nx;
+            c.extY = v.s.y - 0.5 * v.s.ny;
+        }
+        c.extGas = std::max(c.extGas, e.gasT);
+        if (e.gasT >= kGlassOut) c.pilot = true;
     }
     // Fire next door, through open doorways, and from below through holes in the floor.
     for (const Vent& v : vents_) {

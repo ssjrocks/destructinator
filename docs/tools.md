@@ -19,6 +19,7 @@ grinder goes into concrete, brick and timber, and how thick a plate a torch tip 
 | Thermal lance | 1/4" rod, **3/8" rod**, 5/8" bar | how fast it burns through |
 | C4 | **1** to 16 blocks a click; detonators of **0** to 1000 ms | the charge's mass; when it goes off |
 | Wrecking ball | 0.9, 1.8, **2.7**, 3.6 t | the ball's mass and size |
+| Molotov | 0.33 L, **0.75 L**, 1 L bottles | the gasoline in it, its weight and how fast it leaves the hand |
 
 The code is in `DestructTools.h`/`.cpp` (`DestructToolOptions`, `DestructToolWith`) and `ADestructCharacter`
 (`SetToolOption`, `UseTool`). `dc.ToolPower` multiplies the cutting rates of every setting alike.
@@ -165,6 +166,18 @@ solid of the default's density, so its size follows from its mass. The hoist, it
 crane's and the same for every ball: 53 kN of pull and 79 kN of brake, sized for the default ball as before. (A Link-Belt
 HTC-8650, a 50-ton truck crane, pulls 16,407 lb, 73 kN, at most.) A different ball is hung on when the crane is next brought
 in, so choosing one and pressing on a wall brings the crane in again.
+
+## Molotov bottles
+
+| Bottle | Gasoline | Weight, full | Thrown at |
+|---|---|---|---|
+| 0.33 L (a beer bottle) | 0.33 L | 0.44 kg | 18 m/s |
+| 0.75 L (a wine bottle, default) | 0.75 L | 1.0 kg | 15 m/s |
+| 1 L | 1 L | 1.3 kg | 14 m/s |
+
+The weights are the glass's (about 0.2, 0.45 and 0.55 kg) and the gasoline's at 0.74 kg/L. The speeds are a strong
+overhand throw's, a little slower for heavier bottles. They are estimates, not from a source. What each does where it
+lands is in docs/fire.md.
 
 ## On screen and in the hands
 

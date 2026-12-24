@@ -3,6 +3,7 @@
 
 #include "Fire/FireCurves.h"
 #include "Fire/FireMaterials.h"
+#include "Physics/Blast.h"
 #include "Structure/DynamicFrame.h"
 
 #include <algorithm>
@@ -357,6 +358,61 @@ int BuildingFire::compartmentAt(const Eigen::Vector3d& p) const {
         }
     }
     return -1;
+}
+
+int BuildingFire::blast(const Eigen::Vector3d& p, double kgTnt) {
+    if (kgTnt <= 0) return 0;
+    int broken = 0;
+    for (int v = 0; v < zones_.ventCount(); ++v) {
+        const VentSpec& s = zones_.ventSpec(v);
+        if (zones_.isLeak(v) || s.kind != VentKind::Window || zones_.ventOpen(v)) continue;
+        const Eigen::Vector3d c(s.x, s.y, 0.5 * (s.sill + s.soffit));
+        const std::uint32_t hash = static_cast<std::uint32_t>(v) * 2654435761u;
+        const double strength = kGlassBlastLo + (kGlassBlastHi - kGlassBlastLo) * ((hash >> 8) & 0xffff) / 65535.0;
+        if (physics::blastOverpressure(std::max((c - p).norm(), 0.1), kgTnt) < strength) continue;
+        zones_.setVentOpen(v, true);
+        ++broken;
+    }
+    return broken;
+}
+
+int BuildingFire::windowOn(const Eigen::Vector3d& a, const Eigen::Vector3d& b, double* t) const {
+    int best = -1;
+    double bestT = std::numeric_limits<double>::infinity();
+    for (int v = 0; v < zones_.ventCount(); ++v) {
+        const VentSpec& s = zones_.ventSpec(v);
+        if (zones_.isLeak(v) || s.kind != VentKind::Window || s.b != kOutside) continue;
+        // Its plane, through (x, y) with the plan normal (nx, ny); across it, (-ny, nx).
+        const double da = (a.x() - s.x) * s.nx + (a.y() - s.y) * s.ny, db = (b.x() - s.x) * s.nx + (b.y() - s.y) * s.ny;
+        if ((da > 0) == (db > 0) || da == db) continue;
+        const double u = da / (da - db);
+        const Eigen::Vector3d p = a + u * (b - a);
+        const double across = -(p.x() - s.x) * s.ny + (p.y() - s.y) * s.nx;
+        if (std::abs(across) > 0.5 * s.width || p.z() < s.sill || p.z() > s.soffit || u >= bestT) continue;
+        best = v, bestT = u;
+    }
+    if (t && best >= 0) *t = bestT;
+    return best;
+}
+
+bool BuildingFire::breakWindow(int v) {
+    if (v < 0 || v >= zones_.ventCount() || zones_.ventOpen(v)) return false;
+    zones_.setVentOpen(v, true);
+    return true;
+}
+
+int BuildingFire::roomNear(std::uint32_t member, const Eigen::Vector3d& p) const {
+    if (member >= members_.size()) return -1;
+    int best = -1;
+    double bestD = std::numeric_limits<double>::infinity();
+    for (int k = 0; k < 4; ++k) {
+        const int c = members_[member].face[k];
+        if (c < 0) continue;
+        const CompartmentSpec& s = zones_.spec(c);
+        const Eigen::Vector3d q(std::clamp(p.x(), s.x0, s.x1), std::clamp(p.y(), s.y0, s.y1), std::clamp(p.z(), s.z0, s.z1));
+        if (const double d = (q - p).norm(); d < bestD) bestD = d, best = c;
+    }
+    return best;
 }
 
 bool BuildingFire::ignite(const Eigen::Vector3d& p, bool throughWindow) {

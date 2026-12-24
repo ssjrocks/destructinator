@@ -40,6 +40,12 @@ struct BuildingFireSpec {
 // offices, concrete cross-wall blocks flats.
 DC_API BuildingFireSpec fireSpecFor(const structure::Model& model);
 
+// Window glass under a blast's side-on overpressure (Clancey 1972, as tabulated in CCPS's guidelines for vapour
+// cloud explosions): about 1 kPa (0.15 psi) breaks the weakest panes, and by 6.9 kPa (1 psi) large and small windows
+// are nearly all shattered. Each window takes a strength in that range, fixed by its index, so a blast breaks a
+// spread of them rather than all at one distance.
+constexpr double kGlassBlastLo = 1.0e3, kGlassBlastHi = 6.9e3;  // Pa
+
 class DC_API BuildingFire {
 public:
     explicit BuildingFire(const structure::Model& model, const BuildingFireSpec& spec = {});
@@ -64,6 +70,18 @@ public:
     // members' heating takes its time-weighted mean (incident radiation above the surroundings', the gas temperature
     // weighted by h_c) on top of the rooms' own.
     void addExposure(std::uint32_t member, const Exposure& e, double seconds);
+    // A fire outside the building on the outer face of window or door v (ZoneFire::setOutsideFire).
+    void setOutsideFire(int v, const Exposure& e) { zones_.setOutsideFire(v, e); }
+    // An explosion of kgTnt of TNT at p (model coordinates): the windows whose glass its side-on overpressure breaks
+    // are opened. Returns how many.
+    int blast(const Eigen::Vector3d& p, double kgTnt);
+    bool isTimber(std::uint32_t member) const { return members_[member].kind == Heat::Timber; }
+    // The compartment one of the member's faces looks into, the one nearest p (model coordinates), or -1.
+    int roomNear(std::uint32_t member, const Eigen::Vector3d& p) const;
+    // The outside window whose opening the segment a to b crosses first (model coordinates), or -1; *t (if given)
+    // gets where along it, 0 at a to 1 at b. A tool's flame on the glass, a thrown bottle going through it.
+    int windowOn(const Eigen::Vector3d& a, const Eigen::Vector3d& b, double* t = nullptr) const;
+    bool breakWindow(int v);  // knocks its glass out (false if it was already out)
     void setProtection(bool on);  // strip the steel's fire protection (blast, impact) or put it back
     bool protection() const { return protect_; }
 
