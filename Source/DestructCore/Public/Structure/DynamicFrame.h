@@ -744,6 +744,14 @@ private:
     // beam ends lying under it by 2-5 % thousands of times a minute; each change woke the end and its neighbours.)
     void balanceShare(std::uint32_t n, double kg, double limit);
     void unbalance(std::uint32_t n) { shareLo_[n] = 0, shareHi_[n] = std::numeric_limits<double>::infinity(); }
+    // The share a node heads for when the debris world gives it kg: kept within its balance. Of a part nothing holds
+    // up, once it has turned both ways, a share outside is the middle of the two: each turn halves what is left.
+    double heldShare(std::uint32_t n, double kg) const {
+        const double lo = shareLo_[n], hi = shareHi_[n];
+        if (kg >= lo && kg <= hi) return kg;
+        return !supported_[n] && lo > 0 && std::isfinite(hi) ? 0.5 * (lo + hi) : std::clamp(kg, lo, hi);
+    }
+    std::vector<Eigen::Vector3d> shareSideX_;  // where it was at its last turn
     double debrisChange(std::uint32_t n, double from, double to) const {
         const bool lying = n < groundTouch_.size() && n < rubbleTouch_.size() && (groundTouch_[n] || rubbleTouch_[n]);
         if (lying && (to >= from || keepsDebris(n, to))) return 0.0;

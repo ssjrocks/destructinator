@@ -115,6 +115,7 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     shareLo_.assign(nN, 0.0);
     shareHi_.assign(nN, std::numeric_limits<double>::infinity());
     shareSideAt_.assign(nN, 0.0);
+    shareSideX_ = x_;
     rawTarget_.assign(nN, 0.0);
     shareSide_.assign(nN, 0);
     restPendingMark_.assign(nN, 0);
@@ -673,6 +674,7 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     shareLo_.push_back(0.0);
     shareHi_.push_back(std::numeric_limits<double>::infinity());
     shareSideAt_.push_back(0.0);
+    shareSideX_.push_back(x_.back());
     rawTarget_.push_back(0.0);
     shareSide_.push_back(0);
     restPendingMark_.push_back(0);
@@ -896,7 +898,7 @@ void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
         // Held in balance (balanceShare), it keeps that share while the debris world's share stays as it was.
         const double change = std::max(1.0, patience(node) * limit);
         const bool same = std::abs(kg - rawTarget_[node]) <= change;
-        if (debrisChange(node, addedMass_[node], same ? std::clamp(kg, shareLo_[node], shareHi_[node]) : kg) <= change) {
+        if (debrisChange(node, addedMass_[node], same ? heldShare(node, kg) : kg) <= change) {
             addedTarget_[node] = addedAverage_[node] = addedMass_[node];  // as for forces: held as it fell asleep with
             return;
         }
@@ -908,7 +910,7 @@ void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
         balanceShare(node, kg, limit);
     }
     rawTarget_[node] = kg;
-    addedTarget_[node] = std::clamp(kg, shareLo_[node], shareHi_[node]);  // the node takes it up as it steps (moveNodes)
+    addedTarget_[node] = heldShare(node, kg);  // the node takes it up as it steps (moveNodes)
     if (settings_.addedMassAverage <= 0) addedAverage_[node] = addedTarget_[node];
     if (settings_.addedMassTime <= 0) addedMass_[node] = addedAverage_[node];
     // A frame at rest isn't stepped: idle() averages it as a step would, and wakes the frame once the average has
@@ -926,9 +928,16 @@ void DynamicFrame::balanceShare(std::uint32_t n, double kg, double limit) {
     // beam's free end went 2 cm either way under a share that flipped between 0 and 977 kg. Touching, it holds up
     // as much as it balances. So a slow node whose share turns from more than it carries to less and back within
     // kBalanceTime keeps between what it carried at the last two turns; each turn narrows that, and it settles.
-    constexpr double kBalanceSpeed = 0.2;  // m/s: faster, it is falling, and what lands on it is real
-    constexpr double kBalanceTime = 5.0;   // s
-    if (v_[n].squaredNorm() > kBalanceSpeed * kBalanceSpeed) {
+    //
+    // Part of nothing that stands, it swings wider and slower: a felled column lying across a block in the notch's
+    // pile rocked 30-70 cm every 5-10 s at up to 1.2 m/s, its light end rising through 17 t before it felt it, in 5 of
+    // 28 runs for good. So there it may take longer and move faster, as long as it comes back to where it was.
+    const bool loose = !supported_[n];
+    const double kBalanceSpeed = loose ? 2.0 : 0.2;  // m/s: faster, it is falling, and what lands on it is real
+    const double kBalanceTime = loose ? 12.0 : 5.0;  // s
+    constexpr double kSwing = 1.0;                   // m from its last turn: further, it has fallen or been moved
+    const bool away = loose && shareSide_[n] != 0 && (x_[n] - shareSideX_[n]).squaredNorm() > kSwing * kSwing;
+    if (away || v_[n].squaredNorm() > kBalanceSpeed * kBalanceSpeed) {
         unbalance(n);
         shareSide_[n] = 0;
         return;
@@ -947,6 +956,7 @@ void DynamicFrame::balanceShare(std::uint32_t n, double kg, double limit) {
     }
     shareSide_[n] = side;
     shareSideAt_[n] = time_;
+    shareSideX_[n] = x_[n];
 }
 
 void DynamicFrame::idle(double seconds) {

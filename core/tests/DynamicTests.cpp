@@ -1968,3 +1968,62 @@ TEST(a_beam_end_a_piece_bears_on_in_turn_settles_in_balance) {
     CHECK_NEAR(b.displacement(tip).z(), under, 0.005);
     CHECK_NEAR(b.nodeAddedMass(tip), 330.0, 50.0);
 }
+
+TEST(a_column_piece_rocking_in_a_pile_comes_to_rest) {
+    // Two storeys of a felled column lying across a block, as in a notch-felled tower's pile (2026-12-24): what lies on
+    // one end bridges on to the rubble beside it as that end sinks, and the other end rises into the pile, which lies
+    // on it from 10 cm up. (The shares by height are the debris world's there.) It rocked 30 cm every 7 s for good.
+    Model m;
+    const Material st = makeSteel();
+    const auto mat = m.addMaterial(st);
+    const auto sec = m.addSection(makeSteelI(st, 0.31, 0.305, 0.0094, 0.0154));
+    const auto a = m.addNode({-4, 0, 0.95}), mid = m.addNode({0, 0, 0.885}), b = m.addNode({4, 0, 0.82});
+    m.addMember(a, mid, sec, mat, MemberRole::Column);
+    m.addMember(mid, b, sec, mat, MemberRole::Column);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    DynamicFrame f(m, ds);
+    DynamicFrame::RubbleBox block;
+    block.centre = {0, 0, 0.885 - f.nodeRadius(mid) - 0.1};
+    block.axes = Eigen::Matrix3d::Identity();
+    block.half = {0.4, 0.4, 0.1};
+    DynamicFrame::RubbleBox under = block;  // where the light end lies when it is down
+    under.centre = {4, 0, 0.80 - f.nodeRadius(b) - 0.1};
+    f.updateRubble({{0, block}, {1, under}}, {});
+    auto share = [](double z, std::initializer_list<std::pair<double, double>> at) {
+        const std::pair<double, double>* last = at.begin();
+        if (z <= last->first) return last->second;
+        for (const auto& p : at) {
+            if (z < p.first) return last->second + (p.second - last->second) * (z - last->first) / (p.first - last->first);
+            last = &p;
+        }
+        return last->second;
+    };
+    double lastSwing = 0;
+    const bool trace = std::getenv("DC_ROCK") != nullptr;
+    double lo = 1e9, hi = -1e9, restedAt = -1;
+    for (int k = 0; k < 60 * 90; ++k) {
+        const double za = f.position(a).z(), zb = f.position(b).z();
+        // (Its pieces bridge as the end sinks, and bear on it again only once it is most of the way back up.)
+        const bool up = f.velocity(a).z() > 0.02;
+        const double onA = up ? share(za, {{0.60, 100}, {0.61, 653}, {0.72, 665}, {0.83, 4519}})
+                              : share(za, {{0.657, 15}, {0.811, 1795}, {0.869, 2973}, {0.95, 4519}});
+        const double onB = share(zb, {{0.97, 0}, {1.0, 4985}, {1.10, 7878}, {1.21, 21970}});
+        f.setNodeAddedMass(a, onA);
+        f.setNodeAddedMass(b, 0.8 * onB);
+        f.setNodeAddedMass(mid, 0.2 * onB);
+        f.advance(1.0 / 60);
+        lo = std::min(lo, zb), hi = std::max(hi, zb);
+        if (f.atRest() && restedAt < 0) restedAt = k / 60.0;
+        if (!f.atRest()) restedAt = -1;
+        if (k % 600 == 599) {
+            lastSwing = hi - lo;
+            std::printf("    %d s: swung %.0f mm, carries %.0f kg and %.0f kg%s\n", (k + 1) / 60, 1e3 * lastSwing, f.nodeAddedMass(a), f.nodeAddedMass(b), f.atRest() ? ", at rest" : "");
+            lo = 1e9, hi = -1e9;
+        }
+        if (trace && k % 15 == 0) std::printf("      %.2f a %.3f %.0f/%.0f b %.3f %.0f/%.0f\n", k / 60.0, za, onA, f.nodeAddedMass(a), zb, 0.8 * onB, f.nodeAddedMass(b));
+    }
+    CHECK(f.atRest());
+    CHECK(restedAt >= 0 && restedAt < 60);
+    CHECK(lastSwing < 0.001);
+}
