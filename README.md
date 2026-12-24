@@ -10,10 +10,10 @@ brick walk-up and a 12-storey concrete block of flats stand in Unreal, their str
 tower's column and its floors hang on the frame round it; cut its columns along one side and the whole tower comes
 down with them, or cut a felling notch there and it falls that way; cut away the front of the block of flats and the
 whole block falls over that way. Cars, tankers and fuel tanks stand
-there to drive, cut open and burn, and a workboat floats in a dock; Bryant Park and Midtown Manhattan can be walked
-round, though nothing there breaks yet. A first-person player has nine tools in many sizes, held and worked in
+there to drive, cut open and burn, and a workboat floats in a dock; on the maps of Bryant Park and Midtown Manhattan
+any building can be brought down (as a bare frame so far). Rooms can be set alight, and the fire spreads. A first-person player has nine tools in many sizes, held and worked in
 view: hammer, sledge, jackhammer, angle grinder, cutting torch, thermal lance, C4 that breaches brick and concrete and blows holes in floors
-and blasts what is near, and a wrecking ball on a truck crane; with an inspect mode and time controls, all
+and blasts what is near, a Molotov, and a wrecking ball on a truck crane; with an inspect mode and time controls, all
 checked in scripted offscreen runs. In the packaged game (1080p, Lumen with hardware ray tracing, RTX 5080) the
 10-storey tower's middle coming down runs at 5.0-5.2 ms a frame at the median and 6.6-7.4 ms at the 99th percentile,
 so 120 fps; the 30-storey drop at 5.4-7.4 ms at the median, with 21-23 ms frames at the 99th percentile still to
