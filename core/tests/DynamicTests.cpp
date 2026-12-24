@@ -986,6 +986,42 @@ TEST(cutting_into_members_weakens_them) {
     CHECK(f.member(0).failed);
 }
 
+TEST(a_slab_that_stays_when_a_beam_goes_passes_its_load_to_the_beams_it_spans_between) {
+    // One bay, one storey: an edge beam cut out, its slab still spans between the two beams at right angles to it, and
+    // its quarter of the floor's weight goes to them, half to each. Then the beam opposite: they carry the whole slab.
+    // Broken, the slab takes all of it with it.
+    TowerSpec spec;
+    spec.baysX = spec.baysY = 1;
+    spec.floors = 1;
+    const Tower t = designSteelTower(spec);
+    const Model& m = t.model;
+    DynamicFrame f(m);
+    const double all = f.totalMass();
+    auto length = [&](std::uint32_t i) { return (m.nodes[m.members[i].n1].pos - m.nodes[m.members[i].n0].pos).norm(); };
+    auto steel = [&](std::uint32_t i) { return m.sections[m.members[i].section].massPerLength * length(i); };
+    const std::uint32_t front = t.beams[0], back = t.beams[1], left = t.beams[2], right = t.beams[3];
+    CHECK((m.nodes[m.members[front].n1].pos - m.nodes[m.members[back].n1].pos).cwiseAbs().maxCoeff() > 1.0);
+    f.breakMember(front);
+    f.advance(3.0);
+    CHECK(f.panelActive(0));
+    CHECK_REL(f.totalMass(), all - steel(front), 1e-9);
+    f.breakMember(back);
+    f.advance(3.0);
+    CHECK(f.panelActive(0));
+    CHECK_REL(f.totalMass(), all - steel(front) - steel(back), 1e-9);
+    const double floor = -(m.members[front].lineLoad.z() * length(front) + m.members[back].lineLoad.z() * length(back) +
+                           m.members[left].lineLoad.z() * length(left) + m.members[right].lineLoad.z() * length(right));
+    double carried = 0;
+    for (const std::uint32_t c : t.columns) carried -= f.member(c).axial;
+    double columns = 0;
+    for (const std::uint32_t c : t.columns) columns += steel(c);
+    CHECK_REL(carried, floor + 9.81 * (steel(left) + steel(right) + 0.5 * columns), 0.01);
+    std::printf("    floor %.0f kN; the columns carry %.0f kN with two beams gone\n", floor / 1e3, carried / 1e3);
+    f.breakPanel(0);
+    f.advance(0.01);
+    CHECK_REL(f.totalMass(), steel(left) + steel(right) + columns, 1e-9);
+}
+
 TEST(dynamic_fallen_slab_takes_its_load_off_the_beams) {
     // One bay, one storey: two adjacent edge beams break, the slab can't span any more and falls (it becomes
     // debris), so its floor load leaves the other two beams as well: only steel is left.

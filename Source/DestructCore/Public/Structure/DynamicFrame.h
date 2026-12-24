@@ -572,7 +572,7 @@ private:
     void removeMember(std::uint32_t i, FailureMode why, DynamicEvent::Kind kind);
     std::uint32_t addNodeCopy(std::uint32_t from);
     void updatePanels();
-    void dropFloorLoad(std::uint32_t member, double share);
+    void addLineLoad(std::uint32_t i, const Eigen::Vector3d& dw);  // N/m, with its mass
 
     Model model_;
     DynamicSettings settings_;
@@ -641,7 +641,16 @@ private:
     std::vector<std::uint8_t> panelActive_;
     std::vector<std::vector<std::uint32_t>> panelMembers_;  // per panel: members of it (Member::panel)
     std::vector<std::uint8_t> braced_;      // per member: active panels it edges (the slab braces it)
-    std::vector<std::uint8_t> floorPanels_; // per member: panels it edged at the start (shares of its floor load)
+    // What each panel puts on its edge members now, N/m. At the start each member carries an equal share of its floor
+    // load for every panel it edges; when it goes and the panel stays, its share passes to the edges the panel spans
+    // between; when the panel goes, all of it goes.
+    struct EdgeLoad {
+        std::uint32_t member;
+        std::uint8_t edge;  // of the panel, 0-3
+        Eigen::Vector3d w;
+    };
+    std::vector<std::vector<EdgeLoad>> panelLoads_;
+    void dropPanelLoad(std::size_t p);
     double punchStress_ = 0, punchDepth_ = 0;
     std::vector<std::uint8_t> hasContact_;
     // Per node, how far it has crushed into the slab it rests on (m): crushed boards don't push back.

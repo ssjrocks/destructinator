@@ -243,7 +243,11 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     for (std::size_t p = 0; p < nP; ++p)
         for (const auto& run : panelEdges_[p])
             for (const std::uint32_t mi : run) ++braced_[mi];
-    floorPanels_.assign(braced_.begin(), braced_.end());
+    panelLoads_.assign(nP, {});
+    for (std::size_t p = 0; p < nP; ++p)
+        for (int k = 0; k < 4; ++k)
+            for (const std::uint32_t mi : panelEdges_[p][k])
+                if (!state_[mi].failed) panelLoads_[p].push_back({mi, std::uint8_t(k), model.members[mi].lineLoad / double(braced_[mi])});
     for (std::size_t i = 0; i < nM; ++i)
         if (braced_[i] && !state_[i].failed) setElementProperties(i);
     // Punching shear of the slab (ACI 318-19 22.6.5.2: 0.33 sqrt(f'c) on a perimeter d/2 out from the load).
@@ -368,35 +372,71 @@ void DynamicFrame::updatePanels() {
             });
         }
         // A slab spans one way between two opposite edges, or both ways.
-        if ((edge[0] && edge[2]) || (edge[1] && edge[3])) continue;
+        const bool across[2] = {edge[0] && edge[2], edge[1] && edge[3]};
+        if (across[0] || across[1]) {
+            // What it put on members no longer whole goes to the edges it still spans between, half to each. (Gone with
+            // the member, as it was, a cut beam took a quarter of its slabs' weight off the building while they stayed.)
+            double lost = 0;
+            Eigen::Vector3d dir = Eigen::Vector3d::Zero();
+            std::vector<EdgeLoad>& on = panelLoads_[p];
+            for (std::size_t j = 0; j < on.size();) {
+                const std::uint32_t mi = on[j].member;
+                const bool gone = state_[mi].failed;
+                if (!gone && el_[mi].n0 == model_.members[mi].n0 && el_[mi].n1 == model_.members[mi].n1) {
+                    ++j;
+                    continue;
+                }
+                const Eigen::Vector3d force = el_[mi].L0 * on[j].w;
+                lost += force.norm(), dir += force;
+                if (!gone) addLineLoad(mi, -on[j].w);  // (hanging from its other end; a failed one left with its load)
+                on[j] = on.back();
+                on.pop_back();
+            }
+            if (lost > 0) {
+                const int first = across[0] ? 0 : 1;
+                for (const int k : {first, first + 2}) {
+                    double length = 0;
+                    for (const std::uint32_t mi : panelEdges_[p][k]) length += el_[mi].L0;
+                    const Eigen::Vector3d w = 0.5 / length * dir;
+                    for (const std::uint32_t mi : panelEdges_[p][k]) {
+                        addLineLoad(mi, w);
+                        on.push_back({mi, std::uint8_t(k), w});
+                    }
+                }
+            }
+            continue;
+        }
         panelActive_[p] = 0;
         for (const std::uint32_t mi : panelMembers_[p]) removeMember(mi, FailureMode::None, DynamicEvent::Kind::Removed);
+        dropPanelLoad(p);
         for (const auto& run : panelEdges_[p])
             for (const std::uint32_t mi : run) {
-                // The slab falls (it becomes debris): its floor load and mass leave the beams it bore on, each of
-                // which carried an equal share for every slab it bordered.
-                if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);
                 if (braced_[mi] == 0) continue;
                 if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
             }
     }
 }
 
-void DynamicFrame::dropFloorLoad(std::uint32_t i, double share) {
-    const Eigen::Vector3d& w = model_.members[i].lineLoad;
+void DynamicFrame::dropPanelLoad(std::size_t p) {
+    // The slab falls (it becomes debris): its floor load and mass leave the members it bore on.
+    for (const EdgeLoad& l : panelLoads_[p])
+        if (!state_[l.member].failed) addLineLoad(l.member, -l.w);
+    panelLoads_[p].clear();
+}
+
+void DynamicFrame::addLineLoad(std::uint32_t i, const Eigen::Vector3d& dw) {
     const double g = model_.gravity.norm();
-    const double dm = g > 0 ? share * std::max(0.0, w.dot(model_.gravity / g)) / g : 0.0;
+    const double dm = g > 0 ? dw.dot(model_.gravity / g) / g : 0.0;
     Element& e = el_[i];
     wakeNode(e.n0);
     wakeNode(e.n1);
-    const Eigen::Vector3d dw = share * w;
-    e.wDist -= dw;
-    lineMass_[i] = std::max(0.0, lineMass_[i] - dm);
+    e.wDist += dw;
+    lineMass_[i] = std::max(0.0, lineMass_[i] + dm);
     const double half = 0.5 * dm * e.L0;
     for (std::uint32_t n : {e.n0, e.n1}) {
-        m_[n] = std::max(0.0, m_[n] - half);
-        physicalJ_[n] = std::max(0.0, physicalJ_[n] - half * e.L0 * e.L0 / 12.0);
-        fext_[n] -= 0.5 * e.L0 * dw;
+        m_[n] = std::max(0.0, m_[n] + half);
+        physicalJ_[n] = std::max(0.0, physicalJ_[n] + half * e.L0 * e.L0 / 12.0);
+        fext_[n] += 0.5 * e.L0 * dw;
     }
     stabilityDirty_ = true;
 }
@@ -2582,9 +2622,9 @@ void DynamicFrame::breakPanel(std::size_t p) {
     if (p >= panelActive_.size() || !panelActive_[p]) return;
     panelActive_[p] = 0;
     for (const std::uint32_t mi : panelMembers_[p]) removeMember(mi, FailureMode::None, DynamicEvent::Kind::Removed);
+    dropPanelLoad(p);
     for (const auto& run : panelEdges_[p])
         for (const std::uint32_t mi : run) {
-            if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);
             if (braced_[mi] == 0) continue;
             if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
         }
