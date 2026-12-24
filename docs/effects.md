@@ -150,6 +150,12 @@ The four brightest flames light the scene as point lights at their middle: their
 x mean luminance) over 4 pi, in candela, flickering 15 % at the puffing rate, out to where they give 0.05 lux. A
 13 m gasoline pool fire is about 8e4 cd: 90 lux at 30 m, bright at night and nothing beside the sun's 1e5 lux.
 
+**The fire tools.** `StreamFlames` stands a row of up to 12 flames on the flamethrower's stream, from 0.6 m off the
+nozzle, taller the longer the fuel has burnt and leaning the way it flies. The burning fuel under them is glows.
+`MoltenSpot` is burning thermite: a ball at 2,200 °C, as big as radiates a quarter of the charge's heat (an estimate),
+about 3 cm in radius for 0.75 kg. Both are set each frame by `UDestructFireWorld`, are drawn before other fires' flames
+if there are too many, and light what is round them as those do. Their light has no shadows, as the other fires'.
+
 ### Smoke
 
 Each fire's smoke is a plume (`Effects/Plume.h`): elements let out at the flames' top every half second, each a

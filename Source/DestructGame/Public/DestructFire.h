@@ -191,7 +191,7 @@ private:
     } Jet;
     // The arc flown so far, to what it met or as far as it has got (Path ends there); returns the status line.
     FString Fly(const FVector& From, const FVector& Velocity, double FlowLs, double Dt, FTrace Trace, TArray<FVector>& Path);
-    void DrawStream(const TArray<FVector>& Path, double Dt);  // the simplest flames that show it, until the effects stream's
+    void DrawStream(const TArray<FVector>& Path, double FlowLs, double Dt);  // its glowing fuel, and the effects' flames on it
     void PourLanded();
     bool BurnOnGround(const FVector& Over, double VolumeM3);  // burning gasoline onto the ground under a point
     struct FThermite {

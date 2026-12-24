@@ -377,6 +377,7 @@ check2 "the lance burns"                        "$(echo "$(hrow 11) $(hrow 12)" 
 # On screen as the camera draws it (DestructHeldTool::Measure): at least half of each tool's parts in view all through
 # its motion, and none cut away by the near clip plane (which hid the remote and the torch's handle before 0.5.0).
 check2 "the flamethrower fires"                  "$(echo "$(hrow 14) $(hrow 15)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 14) / $(hrow 15)"
+expect "and flames stand on its stream, with light" 'fires: .*, [1-4] lights .*; ([3-9]|1[0-2]) flames of the fire tools'
 check2 "every tool stays in view, none cut away" "$(echo "$hd" | awk '$8 == 0 && 2 * $6 >= $1 {n++} END {print (n == 16)}')" "$(echo "$hd" | awk '{printf "%s/%s in view, %s cut; ", $6, $1, $8}')"
 # The grinder is the first tool to bite the steel column (the hammers and the breaker don't): its kerf is the notch.
 expect "the grinder notches the steel column"   'member [0-9]+ notched [0-9]+ % along it, worked from \(-?[0-9.]+ -?[0-9.]+\) across it, 1\.0 cm wide'
@@ -656,6 +657,7 @@ check2 "and leaves it hot enough to have lost half its strength" "$(charge 5.00 
 expect "the frame knows it: the hottest steel"   'DcFire: building 0: .*hottest steel [5-9][0-9][0-9] C'
 expect "2 kg lights the walk-up's timber"        'DcFire: DestructBuilding_6: the thermite lit timber; room [0-9]+ \(storey 0\) alight'
 expect "on concrete it does nothing"             'DcUI: line burning, [0-9]+ s to go: it does nothing to brick or concrete'
+expect "all four charges glow and light the place" 'fires: .*, 4 lights .*; 4 flames of the fire tools'
 expect "in the open there is nothing to put it on" 'tool status: no member or floor in reach to put a charge on'
 hot=$(grep -oE 'DcUI: line inspect fire: [0-9]+ C' "$log" | grep -oE '[0-9]+ C' | head -1 | grep -oE '^[0-9]+')
 check2 "a tank of the flamethrower on a bare column warms it 20-60 K" "$(echo "${hot:-0}" | awk '{print ($1 >= 40 && $1 <= 80)}')" "${hot:-?} C"

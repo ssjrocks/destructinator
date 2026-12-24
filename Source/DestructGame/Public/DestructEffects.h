@@ -76,6 +76,12 @@ public:
     int32 NumDustBoxes() const { return Regions.Num(); }
     double DustAirborneKg() const;
 
+    // The fire tools' flames, for this frame (call each frame they burn): off a burning stream along Path (cm, from the
+    // nozzle), RadiusCm(way out, cm) thick, PowerW of it burning on the way; and a spot of molten metal. Neither draws
+    // anything where the effects don't draw fires (DrawsFires).
+    void StreamFlames(const TArray<FVector>& Path, TFunctionRef<double(double)> RadiusCm, double PowerW);
+    void MoltenSpot(const FVector& At, float RadiusCm, float Kelvin);
+
     // The fires drawn (DestructFireFX.cpp): a line for the flames and lights, one a smoke plume.
     FString DescribeFires() const;
     // Whether fires' flames are drawn here (dc.FireFX on and M_FlameVolume made): stand-in flames can step aside.
@@ -245,6 +251,8 @@ private:
     static constexpr int32 kMaxFlames = 32, kMaxSmoke = 6, kFireLights = 4;
     static constexpr int32 kSmokeNX = 80, kSmokeNZ = 48;  // a smoke box's cells across (x and y) and up
     TArray<FFlameDraw> LastFlames;
+    TArray<FFlameDraw> ToolFlames;  // the fire tools', this frame's
+    int32 NumToolFlames = 0;        // how many the last frame drew
     TArray<FSmokeSite> SmokeSites;
     UE::Tasks::FTask SmokeTask;
     float FireClock = 0, FireTime = 0;

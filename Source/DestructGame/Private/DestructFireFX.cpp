@@ -274,6 +274,61 @@ void ADestructEffects::GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke
     Flames.Sort([](const FFlameDraw& A, const FFlameDraw& B) { return A.Power > B.Power; });
 }
 
+void ADestructEffects::StreamFlames(const TArray<FVector>& Path, TFunctionRef<double(double)> RadiusCm, double PowerW) {
+    if (!DrawsFires() || Path.Num() < 2) return;
+    double Length = 0;
+    for (int32 I = 1; I < Path.Num(); ++I) Length += FVector::Dist(Path[I - 1], Path[I]);
+    constexpr double kBare = 60;  // cm: the fuel leaves the nozzle faster than flame can stand on it
+    if (Length <= kBare) return;
+    // A row of flames standing on the stream, each as wide as its stretch of it, leaning the way it goes.
+    const int32 N = FMath::Clamp(FMath::CeilToInt32((Length - kBare) / 180.0), 1, 12);
+    auto At = [&](double Along) {
+        for (int32 I = 1; I < Path.Num(); ++I) {
+            const double Step = FVector::Dist(Path[I - 1], Path[I]);
+            if (Along <= Step) return FVector(FMath::Lerp(Path[I - 1], Path[I], Along / FMath::Max(Step, 1e-3)));
+            Along -= Step;
+        }
+        return Path.Last();
+    };
+    const double Each = (Length - kBare) / N;
+    for (int32 K = 0; K < N; ++K) {
+        const double Out = kBare + (K + 0.5) * Each, R = RadiusCm(Out);
+        const FVector A = At(Out - 0.5 * Each), B = At(Out + 0.5 * Each);
+        const FVector Way = (B - A).GetSafeNormal2D(1e-4, FVector::ForwardVector);
+        FFlameDraw F;
+        F.What = TEXT("stream");
+        F.Base = FVector(0.5 * (A.X + B.X), 0.5 * (A.Y + B.Y), FMath::Min(A.Z, B.Z) - 0.5 * R);
+        F.Axis = FVector2D(Way.X, Way.Y);
+        F.HalfW = float(0.6 * FVector::Dist2D(A, B) + R);
+        F.HalfD = float(1.3 * R);
+        F.Length = float(FMath::Abs(A.Z - B.Z) + R + FMath::Min(0.12 * Out, 160.0));  // billowing up more the longer it has burnt
+        F.Lean = FVector2D(Way.X, Way.Y) * 0.6;
+        F.Kelvin = 1330;
+        F.Clear = float(FMath::Clamp(1.0 - 0.02 * Out / 100.0, 0.6, 1.0));
+        F.Kappa = 3;
+        F.PuffHz = float(1.5 / FMath::Sqrt(FMath::Max(2 * R / 100.0, 0.05)));
+        F.Seed = SeedOf(FVector(137.0 * K, 0, 0));
+        F.Power = PowerW / N;
+        ToolFlames.Add(F);
+    }
+}
+
+void ADestructEffects::MoltenSpot(const FVector& At, float RadiusCm, float Kelvin) {
+    if (!DrawsFires()) return;
+    FFlameDraw F;
+    F.What = TEXT("molten");
+    F.Kind = 1;
+    F.Base = At;
+    F.HalfW = F.HalfD = RadiusCm;
+    F.Length = 2 * RadiusCm;
+    F.Kelvin = Kelvin;
+    F.Clear = 1;
+    F.Kappa = 100.0f / RadiusCm * 3.0f;  // as good as solid
+    F.PuffHz = 4;
+    F.Seed = SeedOf(At);
+    ToolFlames.Add(F);
+}
+
 void ADestructEffects::DrawFlames(const TArray<FFlameDraw>& Flames) {
     const int32 N = FMath::Min(Flames.Num(), kMaxFlames);
     if (N > 0 && !FlameMaterial) {
@@ -520,10 +575,12 @@ void ADestructEffects::StepFires(float Dt) {
         StandInsSet = Want;
     }
     if (CVarFireFX.GetValueOnGameThread() == 0) {
-        if (LastFlames.Num()) {
+        if (LastFlames.Num() || NumToolFlames) {
             LastFlames.Reset();
+            NumToolFlames = 0;
             DrawFlames(LastFlames);
         }
+        ToolFlames.Reset();
         for (UStaticMeshComponent* Box : SmokeBoxes)
             if (Box && Box->IsVisible()) Box->SetVisibility(false);  // (shown again at the next bake)
         return;
@@ -569,7 +626,15 @@ void ADestructEffects::StepFires(float Dt) {
         FeedSmoke(Smoke);
         for (const FVector4& G : RoomGlows) Glow(FVector(G), float(G.W), FLinearColor(1.0f, 0.45f, 0.1f), 5e3f, kStep + 0.1f);
     }
-    DrawFlames(LastFlames);
+    // The fire tools' first, so that a big fire's many flames don't leave them out.
+    NumToolFlames = ToolFlames.Num();
+    if (NumToolFlames) {
+        ToolFlames.Append(LastFlames);
+        DrawFlames(ToolFlames);
+        ToolFlames.Reset();
+    } else {
+        DrawFlames(LastFlames);
+    }
     if (SmokeSites.Num() == 0) return;
     UpdateLight();
     const FVector W = WindNow();
@@ -646,6 +711,7 @@ FString ADestructEffects::DescribeFires() const {
     FString S = FString::Printf(TEXT("fires: %d flames (%d pool, %d window, %d fireball, %d flash front), %d lights (brightest %.3g cd), "
                                      "%d smoke plumes (a step %.1f ms)"),
                                 LastFlames.Num(), Pool, Window, Ball, Flash, Lit, Brightest, SmokeSites.Num(), SmokeStepMs);
+    if (NumToolFlames) S += FString::Printf(TEXT("; %d flames of the fire tools"), NumToolFlames);
     for (int32 I = 0; I < SmokeSites.Num(); ++I) {
         const FSmokeSite& Site = SmokeSites[I];
         const dc::effects::SmokePlume& P = *Site.Plume;

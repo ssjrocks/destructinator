@@ -287,10 +287,11 @@ strength: "fire: 106 C, strength 100 %, stiffness 99 % left". While any building
 BUILDING IS ON FIRE" ("N BUILDINGS ON FIRE") among its mode lines.
 
 **Flames.** Until the effects stream's flame and smoke volumes land, `UDestructFire::DrawFlames` shows the simplest
-flames that say where a fire is, and `UDestructFireWorld::DrawStream` the flamethrower's stream. They are orange glows (`ADestructEffects::Glow`) redrawn every 0.2 s: round where a
+flames that say where a fire is. They are orange glows (`ADestructEffects::Glow`) redrawn every 0.2 s: round where a
 growing room fire started, sized by its heat release, or across the whole floor once the room is fully involved; and
 up the facade from each window with flames out of it, as long, as far out and as deep as Annex B has them.
-`dc.Fire.StandInFlames 0` leaves them out, for whatever draws the flames instead.
+`dc.Fire.StandInFlames 0` leaves them out, for whatever draws the flames instead. The flamethrower's stream and burning
+thermite are drawn with the effects' flames and light (docs/effects.md, "Flames").
 
 `tools/scripts/fire_outside.txt` (in `tools/test_game.sh`) lights 250 L of gasoline poured 1.5 m off the steel tower's
 west wall. What it showed:

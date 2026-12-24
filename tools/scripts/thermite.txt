@@ -28,6 +28,7 @@ wait 0.3
 use 0.1
 wait 3
 ui lines
+firefx
 cam -30 40 1.6 60 0
 wait 0.3
 use 0.1

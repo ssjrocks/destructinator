@@ -638,7 +638,7 @@ FString UDestructFireWorld::Stream(const FVector& From, const FVector& Velocity,
     // Its burning drops light spills and gas clouds under it on the way.
     if (ADestructFuel* Fuel = ADestructFuel::Get(GetWorld()))
         for (int32 I = 8; I < Path.Num(); I += 8) Fuel->Ignite(Path[I], 0.3, Dt);
-    DrawStream(Path, Dt);
+    DrawStream(Path, FlowLs, Dt);
     return What;
 }
 
@@ -792,9 +792,14 @@ FString UDestructFireWorld::Fly(const FVector& From, const FVector& Velocity, do
     return Heats.IsEmpty() ? FString(B ? TEXT("burning on the wall and at its foot") : TEXT("burning on the ground")) : Heats;
 }
 
-void UDestructFireWorld::DrawStream(const TArray<FVector>& Path, double Dt) {
-    ADestructEffects* FX = CVarStandInFlames.GetValueOnGameThread() ? ADestructEffects::Get(GetWorld()) : nullptr;
+void UDestructFireWorld::DrawStream(const TArray<FVector>& Path, double FlowLs, double Dt) {
+    ADestructEffects* FX = ADestructEffects::Get(GetWorld());
     if (!FX || Path.Num() < 2) return;
+    auto Radius = [](double Out) { return FMath::Min(2.5 + 0.022 * Out, 45.0); };
+    // The effects' flames stand on it; the burning fuel itself is glows, and all there is where they draw no fires.
+    const bool bFlames = FX->DrawsFires();
+    if (!bFlames && CVarStandInFlames.GetValueOnGameThread() == 0) return;
+    FX->StreamFlames(Path, Radius, (1.0 - kJetLands) * FlowLs * 1e-3 * dc::fuel::product(dc::fuel::ProductId::Gasoline).density * 44e6);
     double Length = 0;
     for (int32 I = 1; I < Path.Num(); ++I) Length += FVector::Dist(Path[I - 1], Path[I]);
     // A glow every 30 cm of it, each lasting a tenth of a second: thin at the nozzle, billowing further out.
@@ -812,7 +817,7 @@ void UDestructFireWorld::DrawStream(const TArray<FVector>& Path, double Dt) {
             }
             Along -= Step;
         }
-        const double R = FMath::Min(2.5 + 0.022 * Out, 45.0);
+        const double R = Radius(Out) * (bFlames ? 0.6 : 1.0);
         const float Hot = static_cast<float>(FMath::Clamp(1.0 - Out / 1500.0, 0.0, 1.0));
         FX->Glow(P + FMath::VRand() * R * 0.5 + FVector(0, 0, 0.3 * R), static_cast<float>(R * FMath::FRandRange(0.6, 1.1)),
                  FLinearColor(1.0f, 0.42f + 0.2f * Hot, 0.08f + 0.17f * Hot), 6e3f + 6e3f * Hot, static_cast<float>(kLasts * FMath::FRandRange(0.7, 1.6)));
@@ -970,6 +975,11 @@ void UDestructFireWorld::StepThermite(double Dt) {
         if (FX) {
             // Molten iron at 2,200 C and more: a white spot too bright to look at, its sparks, and white smoke (alumina).
             const float Big = static_cast<float>(FMath::Pow(C.Kg / 0.75, 1.0 / 3.0)), Frame = FMath::Max(1.5f * static_cast<float>(Dt), 0.01f);
+            // Its light: a ball at 2,200 C as big as radiates a quarter of its heat (an estimate: half of what neither
+            // melts nor warms the steel).
+            constexpr double kMolten = 2470.0;
+            FX->MoltenSpot(C.At + C.Normal * 4.0,
+                           static_cast<float>(100.0 * FMath::Sqrt(0.25 * kThermiteHeat * C.Kg / C.BurnS / (4 * PI * 5.67e-8 * FMath::Pow(kMolten, 4.0)))), kMolten);
             FX->Glow(C.At + C.Normal * 3.0, 7.f * Big, FLinearColor(1.0f, 0.93f, 0.80f), 2e5f, Frame);
             FX->Glow(C.At + C.Normal * 6.0, 16.f * Big * static_cast<float>(FMath::FRandRange(0.8, 1.2)), FLinearColor(1.0f, 0.70f, 0.40f), 2e4f, Frame);
             C.SparksOwed += 220.0 * Big * Dt;
