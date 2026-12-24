@@ -1,0 +1,24 @@
+# Dust drawing check (docs/effects.md): the felling of notch.txt from 170 m south, 20 s after the cut, drawn as lit
+# and in the three check views of dc.Dust.Debug: the sun's light reaching the dust, flat white (opacity alone), and
+# the sky's and ground's light only.
+waitshaders 600
+wait 2
+cam 20 -170 25 -4 90
+wait 1
+cutrange 0 4 4 0 4 0 2
+cutrange 0 3 3 0 4 0 1
+cutrange 0 2 2 0 4 0 0
+wait 20
+shot dustdbg_0
+exec dc.Dust.Debug 1
+wait 0.5
+shot dustdbg_1
+exec dc.Dust.Debug 2
+wait 0.5
+shot dustdbg_2
+exec dc.Dust.Debug 3
+wait 0.5
+shot dustdbg_3
+exec dc.Dust.Debug 0
+dust
+quit

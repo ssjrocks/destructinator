@@ -33,6 +33,8 @@
 # save settings as the game does but in a Saved folder of their own (Saved_UiTest/), that settings take effect at once
 # and again after a restart.
 # Then tools/scripts/archetypes.txt: that buildings designed from map records (archetypes) stand and come to rest.
+# Then tools/scripts/dust.txt, that the felled steel tower raises a dust cloud that spreads, drifts with the wind and
+# settles, with its mass accounted for, and throws rubble.
 # Then tools/scripts/city_test.txt on the Bryant Park map (docs/maps.md): that it loads and the player starts on a
 # sidewalk, 15 cm over the street, and walks along it.
 # Exit 0 if every check passes. Logs: build/logs/test_NAME.log, one a script. Arguments go to tools/game.sh (e.g. --packaged).
@@ -532,6 +534,23 @@ effects "after a restart"
 turn2=$(grep -oE 'DcUI: turned yaw -?[0-9.]+' "$log" | grep -oE '[-0-9.]+$' | head -1)
 check2 "after a restart: the mouse turns as far" "$(echo ${turn%% *} ${turn2:-0} | awk '{print ($1 > 0 && $2 / $1 > 2.45 && $2 / $1 < 2.55)}')" "yaw turned: ${turn2:-?}"
 expect "after a restart: the grinder cuts at ten times its rate" 'tool status: (7\.[5-9]|8\.[01]) % of the section gone'
+
+run dust "$@" || { echo "test_game: the dust run failed" >&2; exit 1; }
+expect "dust script ran to the end"             'DcScript: quit'
+expect "a dust box opens over the falling tower" 'dust box 0 opened for '
+# One "box 0" line per dust report, 3, 7, 15, 39 and 79 s after the cut: middle x y, s, kg put in, in the air,
+# settled, gone out of the box, cloud top m, reach m (docs/effects.md).
+d0=$(grep -E '^  box 0 \(' "$log" | sed -E 's/.*middle at \((-?[0-9]+), (-?[0-9]+)\) m, ([0-9]+) s: ([0-9]+) kg put in, ([0-9]+) in the air, ([0-9]+) settled, ([0-9]+) gone out of the box; cloud top ([0-9]+) m, reach ([0-9]+) m.*/\1 \2 \3 \4 \5 \6 \7 \8 \9/')
+check2 "the collapse raises a dust cloud"       "$(echo "$d0" | sed -n 2p | awk '{print ($4 >= 200 && $8 >= 6)}')" "7 s: $(echo "$d0" | sed -n 2p)"
+check2 "the cloud spreads along the ground"     "$(echo "$d0" | sed -n 4p | awk '{print ($9 >= 80)}')" "39 s: $(echo "$d0" | sed -n 4p)"
+check2 "it drifts with the wind (30 degrees)"   "$(echo "$d0" | tail -1 | awk '{print ($1 >= 30 && $2 >= 15)}')" "79 s: $(echo "$d0" | tail -1)"
+# Settling over minutes: the 50 um dust (70 %) falls at 0.17 m/s, but the eddies keep mixing it up again (a
+# well-mixed 40 m layer would hold about 70 % of it after 80 s) and the 10 um dust hangs for an hour.
+a39=$(echo "$d0" | sed -n 4p | awk '{print $5}')
+check2 "it settles: 40 % down in 80 s, less aloft than at 39 s" "$(echo "$d0" | tail -1 | awk -v a=${a39:-0} '{print ($6 >= 0.4 * $4 && $5 < a)}')" "79 s: $(echo "$d0" | tail -1); in the air at 39 s: ${a39:-?}"
+check2 "the dust's mass is all accounted for"   "$(echo "$d0" | tail -1 | awk '{d = $4 - $5 - $6 - $7; print (d * d <= (0.02 * $4) ^ 2)}')" "79 s: $(echo "$d0" | tail -1)"
+rub=$(grep -oE 'rubble: [0-9]+ fragments' "$log" | sed -n 2p | grep -oE '[0-9]+')
+check2 "rubble fragments are thrown"           "$([ "${rub:-0}" -ge 500 ] && echo 1 || echo 0)" "${rub:-?} fragments"
 errors
 
 # Fire (docs/fire.md): the 10-storey steel tower fitted out as shops, its fire protection stripped, a fire thrown in

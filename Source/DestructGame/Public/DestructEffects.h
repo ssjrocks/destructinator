@@ -1,18 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 //
-// What explosions and tools look like: the flash, fireball, embers and smoke of a blast, the dust of what it
-// breaks, sparks off steel, chips and dust off concrete and brick, a torch's hot spot. Particles are spheres drawn
-// as instances of one mesh in two materials (M_EffectGlow, additive and unlit; M_EffectSmoke, translucent and
-// lit), moved here each tick. They are only looks: they touch nothing and nothing touches them.
+// What explosions, tools and collapses look like (docs/effects.md):
+// - the flash, fireball, embers and smoke of a blast, sparks off steel, chips and dust off concrete and brick, a torch's
+//   hot spot: spheres drawn as instances of one mesh in two materials (M_EffectGlow, additive and unlit;
+//   M_EffectSmoke, translucent and lit), moved here each tick;
+// - rubble: fragments and grit thrown off breaks and blows, too small for rigid bodies (under the debris' 10 cm),
+//   falling, bouncing and lying where they land, drawn as instances in the structure's material;
+// - dust clouds: boxes of DestructCore's dust field (Effects/DustField.h), the air's motion and the dust in it, put
+//   in by breaks, blows and falling debris, stepped on a worker and drawn by ray marching each box's dust as a volume
+//   texture (M_DustVolume, tools/editor/make_effects.py).
+// They are looks: nothing here pushes on the simulation.
 #pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Tasks/Task.h"
 
 #include "DestructEffects.generated.h"
 
+class ADestructBuilding;
 class UInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
 class UPointLightComponent;
+class UStaticMeshComponent;
+class UVolumeTexture;
+namespace dc::effects {
+class DustField;
+}
 
 UCLASS()
 class DESTRUCTGAME_API ADestructEffects : public AActor {
@@ -35,7 +50,32 @@ public:
     void Glow(const FVector& At, float RadiusCm, const FLinearColor& Colour, float Intensity, float Life);
     int32 NumParticles() const { return Glows.Num() + Smokes.Num(); }
 
+    // A blow at At (cm): something moving at VelocityCmS struck something and lost EnergyJ of its motion (a debris
+    // piece landing, a falling floor meeting the one below). Brittle material (concrete, brick) is crushed at the
+    // contact into dust in proportion to the energy, and throws rubble; the rest of the blow warms the air a little.
+    void Impact(const FVector& At, const FVector& VelocityCmS, double EnergyJ, const FLinearColor& Colour, bool bBrittle,
+                float SizeCm);
+    // A piece broke off a building (its debris): a puff of dust off the fracture and grit, if brittle.
+    void Broke(const FVector& At, const FVector& VelocityCmS, double MassKg, const FLinearColor& Colour, bool bBrittle,
+               float SizeCm);
+    // Air dragged along by something moving through it: ImpulseNs (N s) in a frame, at its velocity (cm/s).
+    void DragAir(const FVector& At, const FVector& ImpulseNs, const FVector& VelocityCmS);
+    // Whether dust is being simulated round At (cm): DragAir there does something.
+    bool StirsAir(const FVector& At) const;
+    // A building's frame stepped: blows between its own parts (floors landing on floors) raise dust, and a building
+    // coming down gets a dust box of its own, big enough for its cloud.
+    void BuildingStepped(const ADestructBuilding& Building);
+
+    // The dust boxes, one line each (mass in the air and settled, the cloud's top and reach), and the rubble.
+    FString DescribeDust() const;
+    int32 NumRubble() const { return RubbleLive; }
+    int32 NumDustBoxes() const { return Regions.Num(); }
+    double DustAirborneKg() const;
+
     virtual void Tick(float DeltaSeconds) override;
+
+protected:
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
     struct FParticle {
@@ -64,4 +104,84 @@ private:
     TArray<FParticle> Glows, Smokes;
     uint32 Seed = 12345;
     static constexpr int32 kMaxGlows = 4000, kMaxSmokes = 1500;
+
+    // Rubble (DestructEffects.cpp).
+    struct FRubble {
+        FVector P = FVector::ZeroVector, V = FVector::ZeroVector;  // cm, cm/s
+        FQuat Q = FQuat::Identity;
+        FVector Spin = FVector::ZeroVector;  // rad/s
+        FVector3f Size = FVector3f::ZeroVector;  // cm
+        float Floor = 0;  // cm: what it lands on
+        float Age = 0;
+        uint8 State = 0;  // 0 free, 1 flying, 2 lying
+    };
+    void SpawnRubble(const FVector& At, const FVector& VelocityCmS, int32 Count, const FLinearColor& Colour, float SizeCm,
+                     float SpeedCmS);
+    void MoveRubble(float Dt);
+    float FloorUnder(const FVector& At) const;  // cm: the ground or a member or slab below At
+    mutable TArray<FVector4f> FloorCache;      // recent floors found: x, y, z of the point asked about, the floor (cm)
+    mutable int32 FloorCacheNext = 0, FloorTraces = 0;
+    UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> RubbleMesh;
+    TArray<FRubble> Rubble;
+    TArray<int32> FreeRubble, RubbleDirty;
+    TArray<int32> RubbleOrder;  // slots, oldest first from RubbleHead
+    int32 RubbleHead = 0, RubbleLive = 0, RubbleCheck = 0, RubbleSpawnedThisFrame = 0;
+    static constexpr int32 kMaxRubble = 20000;
+
+    // Dust (DestructDust.cpp).
+    struct FDustRegion {
+        TSharedPtr<dc::effects::DustField> Field;
+        TWeakObjectPtr<const ADestructBuilding> Building;  // the building it was opened for, if any
+        FVector3f AlbedoSum = FVector3f::ZeroVector;
+        double AlbedoKg = 0, PeakKg = 0;
+        float Quiet = 0;  // s since it last held a visible cloud
+        // From the last step (written on the worker): kg in the air, densest extinction (1/m), the cloud's top above
+        // the ground and its reach from the box's middle (m).
+        double Airborne = 0;
+        float MaxExtinction = 0, Top = 0, Reach = 0;
+        FVector CloudCentre = FVector::ZeroVector;  // the cloud's centre of mass (m), if bCloud
+        bool bCloud = false;
+        TArray<FFloat16> Baked;  // the last step's drawing data, for the texture
+        FVector BakedMin = FVector::ZeroVector;  // where the box was for it (cm; the box follows its cloud)
+        FVector BakedLo = FVector::ZeroVector, BakedHi = FVector::ZeroVector;  // the visible dust's bounds in it (cm, box-local)
+        bool bBaked = false;
+    };
+    struct FPendingOpen {  // a box asked for by a building coming down, opened at the next StepDust
+        FVector Centre = FVector::ZeroVector;  // m
+        double Ground = 0, Length = 0, Height = 0, Cell = 0;
+        TWeakObjectPtr<const ADestructBuilding> Building;
+    };
+    TArray<FPendingOpen> PendingOpens;
+    struct FPendingPuff {
+        FVector At = FVector::ZeroVector;  // m
+        double Radius = 1, Kg = 0, Heat = 0;
+        FVector3f Albedo = FVector3f::OneVector;
+    };
+    void QueueDust(const FVector& AtCm, double RadiusCm, double Kg, double HeatJ, const FLinearColor& Colour, bool bBrittle);
+    int32 RegionAt(const FVector& AtM, double Margin = 0) const;
+    int32 OpenRegion(const FVector& CentreM, double GroundZM, double LengthM, double HeightM, double CellM,
+                     const ADestructBuilding* For);
+    void CloseRegion(int32 I);
+    void StepDust(float Dt);
+    void JoinDust();
+    void UpdateLight();
+    UVolumeTexture* MakeNoise();
+    TArray<FDustRegion> Regions;
+    TArray<FPendingPuff> PendingPuffs;
+    struct FPendingPush {
+        FVector At, Impulse, Velocity;  // m, N s, m/s
+    };
+    TArray<FPendingPush> PendingPushes;
+    TMap<TWeakObjectPtr<const ADestructBuilding>, TArray<FVector3f>> NodeVelocities;
+    UE::Tasks::FTask DustTask;
+    float DustClock = 0, DustStepped = 0;
+    double DustStepMs = 0;
+    FVector SunDir = FVector(0.5, -0.6, 0.62);
+    FLinearColor SunLux = FLinearColor(60000, 60000, 60000);
+    bool bDustDisabled = false;
+    UPROPERTY() TObjectPtr<UMaterialInterface> DustMaterial;
+    UPROPERTY() TObjectPtr<UVolumeTexture> NoiseTexture;
+    UPROPERTY() TArray<TObjectPtr<UVolumeTexture>> DustTextures;            // per region
+    UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> DustMaterials;  // per region
+    UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> DustBoxes;          // per region
 };
