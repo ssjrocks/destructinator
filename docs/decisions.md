@@ -35,8 +35,10 @@ The spawn menu (docs/ui.md) puts vehicles and tanks where the player looks, or s
   the debris world, whose ground was the test block's flat slab: on a city map they stood up to 23 m off the drawn
   street. Boxes fitted to the drawn ground (sidewalks and kerbs included) need only `addSolid`, cost a few cm where a
   tile crosses a kerb, and are laid on demand, so a 2 km map never needs its 270 000 tiles at once. They were written
-  before `addMeshSolid` ("a city's ground in the debris world is one-sided meshes") landed; the city's own triangles through it are exact and cover the whole
-  map, and should replace the tiles when the city's meshes go into the debris world.
+  before `addMeshSolid` ("a city's ground in the debris world is one-sided meshes") landed. **Replaced the same day**
+  by the city's own meshes ("city buildings are massing until wanted", above): the city's triangles are exact, and
+  with both the ground was doubled, the boxes a few cm off the mesh making bumps. `CoverGround` now puts the city's
+  mesh tiles in round the player, the vehicles and what is placed; the 100 m-deep floor stays.
 
 ## 2026-12-24: tools have settings, from makers' figures, and the defaults stay as they were
 

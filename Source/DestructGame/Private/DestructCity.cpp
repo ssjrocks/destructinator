@@ -1621,6 +1621,12 @@ void ADestructCity::RebuildMassing(int32 Tile) {
     FillTileMesh(C, Bufs, true, Sections, Triangles);
 }
 
+void ADestructCity::CoverDebrisGround(const FVector& At, double RadiusCm) {
+    if (!Live || At.ContainsNaN()) return;
+    const FVector2D P = MapOf(At);
+    AddDebrisGround(FBox2D(P, P).ExpandBy(RadiusCm / 100.0));
+}
+
 void ADestructCity::AddDebrisGround(const FBox2D& Around) {
     ADestructDebris* D = ADestructDebris::Get(GetWorld());
     if (!D) return;

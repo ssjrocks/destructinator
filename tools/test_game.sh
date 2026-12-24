@@ -728,14 +728,15 @@ expect "the basin is no place for a car"          "can't spawn sedan: that's the
 errors
 
 # The spawn menu on Bryant Park, tools/scripts/ui_spawn_city.txt: a sedan on West 42nd Street, 2.8 m below the map's
-# origin, stands on the road (the debris world's ground tiles follow the city's) and drives along it; a storage tank
-# stands there too; no boat on a city map.
+# origin, stands on the road (the debris world's ground is the city's streets, as mesh solids) and drives along it; a
+# storage tank stands there too; no boat on a city map.
 if [[ " $* " == *" --packaged "* && ! -f $root/build/package/Linux/Destructinator/maps/bryant-park.dcmap ]]; then
     echo "skip the city spawn: the package has no maps/"
 else
     run ui_spawn_city "$@" --map "/Engine/Maps/Entry?DcMap=bryant-park" || { echo "test_game: the city spawn run failed" >&2; exit 1; }
     expect "city spawn script ran to the end"     'DcScript: quit'
-    expect "the city's ground replaces the flat slab" 'DcDebris: ground: 0 boxes, a floor at -100\.0 m \(the flat slab taken away\)'
+    expect "no flat slab, a floor 100 m down"     'DcDebris: ground: 0 boxes, a floor at -100\.0 m$'
+    expect "the city's streets are the debris world's ground" 'city: ground tile [0-9]+ in the debris world \([0-9]+ triangles'
     gz=$(grep -oE 'DcSpawn: sedan at \([-0-9.]+, [-0-9.]+, [-0-9.]+\)' "$log" | head -1 | grep -oE '[-0-9.]+\)$' | tr -d ')')
     cz=$(grep -oE 'car: sedan .*' "$log" | head -1)
     check2 "the sedan stands on the street, not on the old slab" "$(echo "$cz" | grep -qE '4 of 4 wheels down' && echo "$cz ${gz:-0}" | sed -E 's/.* at \([-0-9.]+, [-0-9.]+, ([-0-9.]+)\) m heading.* ([-0-9.]+)$/\1 \2/' | awk '{print ($2 < -2.4 && $2 > -3.2 && $1 - $2 > 0.3 && $1 - $2 < 0.7)}' || echo 0)" "ground ${gz:-?}; ${cz:0:200}"

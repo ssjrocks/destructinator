@@ -88,6 +88,9 @@ public:
     // it so, "citycut X Y S0 S1" cuts its columns and walls on storeys S0 to S1, "citydebris X Y R" logs the debris
     // within R m, "cityinfo" each live building's state; false for other commands. "citywait" is DestructGameMode's.
     static bool RunCommand(UWorld* World, const TArray<FString>& Args);
+    // The city's ground round world point At (cm), out to RadiusCm, into the debris world where it isn't yet: its
+    // 250 m tiles' streets, terrain and kerbs as mesh solids (made on a worker; ADestructDebris::CoverGround).
+    void CoverDebrisGround(const FVector& At, double RadiusCm);
     bool IsDesigning() const;                    // a design under way, or one a script asked for not yet live
     int32 BuildingAt(double X, double Y) const;  // the building whose footprint holds a map point, or INDEX_NONE
     int32 LiveCount() const;

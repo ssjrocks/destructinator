@@ -343,85 +343,15 @@ void ADestructDebris::SetGround(TArrayView<const FTransform> Boxes, double Floor
            bFlat ? TEXT(" (the flat slab taken away)") : TEXT(""));
 }
 
-double ADestructDebris::DrawnGroundZ(double X, double Y) const {
-    const ADestructCity* City = ADestructCity::Get(GetWorld());
-    if (!City) return 0.0;
-    const double Terrain = (City->GroundZ(X / 100.0, -Y / 100.0) - City->OriginZ) * 100.0;
-    // The ground the city draws there (roadbed, a sidewalk a kerb above it, plazas, grass), from 60 cm over the
-    // terrain down: higher than that is a building.
-    const FVector Top(X, Y, Terrain + 60.0), Bottom(X, Y, Terrain - 30.0);
-    const FCollisionQueryParams Q(SCENE_QUERY_STAT(DcCityGround), true);
-    double Z = Terrain;
-    bool bHit = false;
-    for (UActorComponent* AC : City->GetComponents()) {
-        UPrimitiveComponent* P = Cast<UPrimitiveComponent>(AC);
-        if (!P || !P->IsCollisionEnabled()) continue;
-        const FBox B = P->Bounds.GetBox();
-        if (X < B.Min.X || X > B.Max.X || Y < B.Min.Y || Y > B.Max.Y) continue;
-        FHitResult Hit;
-        if (P->LineTraceComponent(Hit, Top, Bottom, Q) && (!bHit || Hit.ImpactPoint.Z > Z)) {
-            Z = Hit.ImpactPoint.Z;
-            bHit = true;
-        }
-    }
-    return Z;
-}
-
 void ADestructDebris::CoverGround(const FVector& At, double RadiusCm) {
-    if (!ADestructCity::Get(GetWorld()) || At.ContainsNaN()) return;
+    if (At.ContainsNaN()) return;
+    TActorIterator<ADestructCity> City(GetWorld());
+    if (!City) return;
     if (!bCityGround) {
         bCityGround = true;
-        SetGround({}, -10000.0);  // tiles from here on; what gets past them stops 100 m down
+        SetGround({}, -10000.0);  // what gets past the city's ground stops 100 m down
     }
-    constexpr double S = 400.0, Thick = 200.0;  // cm
-    const int32 R = FMath::CeilToInt(RadiusCm / S);
-    const int32 CI = FMath::FloorToInt(At.X / S), CJ = FMath::FloorToInt(At.Y / S);
-    auto Corner = [&](int32 I, int32 J) {
-        if (const float* Z = Corners.Find(FIntPoint(I, J))) return double(*Z);
-        const float Z = static_cast<float>(DrawnGroundZ(I * S, J * S));
-        Corners.Add(FIntPoint(I, J), Z);
-        return double(Z);
-    };
-    int32 Added = 0;
-    bool bFull = false;
-    for (int32 J = CJ - R; J <= CJ + R && !bFull; ++J)
-        for (int32 I = CI - R; I <= CI + R; ++I) {
-            const FIntPoint Cell(I, J);
-            const double X0 = I * S, Y0 = J * S;
-            if (Tiles.Contains(Cell) || FVector2D(X0 + S / 2 - At.X, Y0 + S / 2 - At.Y).Size() > RadiusCm + S) continue;
-            // A plane through the four corners' mean, sloped as they are (the twist between them is left out: a few
-            // cm where a tile crosses a kerb).
-            const double Z00 = Corner(I, J), Z10 = Corner(I + 1, J), Z01 = Corner(I, J + 1), Z11 = Corner(I + 1, J + 1);
-            const double Gx = ((Z10 + Z11) - (Z00 + Z01)) / (2 * S), Gy = ((Z01 + Z11) - (Z00 + Z10)) / (2 * S);
-            const FVector N = FVector(-Gx, -Gy, 1.0).GetSafeNormal();
-            const FVector Top(X0 + S / 2, Y0 + S / 2, 0.25 * (Z00 + Z10 + Z01 + Z11));
-            const FTransform Box(FQuat::FindBetweenNormals(FVector::UpVector, N), Top - N * (Thick / 2),
-                                 FVector(S * 1.03 / 100.0, S * 1.03 / 100.0, Thick / 100.0));  // 3 % overlap
-            const int32 Id = AddGround(Box);
-            if (Id == INDEX_NONE) {
-                bFull = true;
-                break;
-            }
-            Tiles.Add(Cell, Id);
-            ++Added;
-        }
-    if (Added)
-        UE_LOG(LogDestructDebris, Log, TEXT("DcDebris: %d ground tiles round (%.0f, %.0f) m, %d in all; the ground there %.2f m"),
-               Added, At.X / 100, At.Y / 100, Tiles.Num(), DrawnGroundZ(At.X, At.Y) / 100.0);
-    // Many: those over 250 m from the player and every vehicle go (debris on them drops to the floor).
-    if (Tiles.Num() > 24000) {
-        TArray<FVector, TInlineAllocator<16>> Near{At};
-        for (const auto& [Who, Where] : Followed)
-            if (Who.IsValid()) Near.Add(Where);
-        for (auto It = Tiles.CreateIterator(); It; ++It) {
-            const FVector C((It.Key().X + 0.5) * S, (It.Key().Y + 0.5) * S, 0);
-            bool bKeep = false;
-            for (const FVector& P : Near) bKeep |= FVector::DistSquared2D(C, P) < FMath::Square(25000.0);
-            if (bKeep) continue;
-            RemoveSolid(It.Value());
-            It.RemoveCurrent();
-        }
-    }
+    City->CoverDebrisGround(At, RadiusCm);
 }
 
 void ADestructDebris::FollowGround() {
