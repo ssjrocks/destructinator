@@ -195,14 +195,16 @@ terrain section and its debris solid are made again on a worker thread, and the 
 The footprint stays levelled after the building goes back to massing.
 
 Script commands (map metres): `citybuilding X Y` makes the building at that point live and keeps it so,
-`citycut X Y S0 S1` cuts every column and wall of its storeys S0 to S1 (0 the ground storey), `citydebris X Y R` logs
+`citycut X Y S0 S1` cuts every column and wall of its storeys S0 to S1 (0 the ground storey), `cityaim X Y S` stands
+the player on the ground 1.2 m outside its nearest standing column of storey S and aims at it, `citydebris X Y R` logs
 the debris within R m against all of it, `cityinfo` each live building's state (at rest, members damaged or gone, the
 frame's mass and how far its centre has moved since it went live) and the swap counts and times, and `citywait S`
 waits until the designs asked for are live and their ground is made. `tools/scripts/city_break.txt` (in
 `tools/test_game.sh`) first has a sedan stand on West 40th Street on Bryant Park and drive off along it on the mesh
-ground, then brings down the 6-storey building of 1930 on the south side of that street by cutting its two lowest
-storeys, and checks that it falls, that its neighbours stand and that its pile comes to rest on the street and its
-own site. `bench_city_live.txt` measures Midtown's frame time with buildings live round the player.
+ground. Then the player burns into a ground-storey column of the 6-storey building of 1930 on the south side of that
+street with the thermal lance for 3 s, from the sidewalk 1.0 m away (one member damaged), and the building is brought
+down by cutting its two lowest storeys; the test checks that it falls, that its neighbours stand and that its pile
+comes to rest on the street and its own site. `bench_city_live.txt` measures Midtown's frame time with buildings live round the player.
 
 Measured on Bryant Park (headless, from the script's start on the park side of West 40th Street): 8 buildings go
 live round the player, each
@@ -215,7 +217,7 @@ solids takes 1-2 ms more (up to 6.5 ms in Midtown). Levelling a footprint is the
 terrain and its welded debris mesh are made on a worker (4-9 ms; Midtown's tiles of up to 30 000 triangles, up to
 21 ms), and in later frames its terrain section goes in (2-3 ms) and then its debris solid (3-7 ms; up to 18 ms in
 Midtown with the PC's other jobs running, as Jolt builds the mesh on the game thread). Cut through its two lowest storeys, the 6-storey building's frame comes down 13 m and its 8
-neighbours stand untouched, in each of the runs below. In 4 runs with its footprint levelled, its 113-150 t of debris
+neighbours stand untouched, in each of the runs below. In 5 runs with its footprint levelled, its 113-157 t of debris
 (177-199 pieces) all lay within 40 m of it on the street and its site, and everything was at rest 23-34 s after the
 cut; before the footprint was levelled, in 2 of 3 runs the wreck was still moving 2 minutes after the cut, waking
 under the debris on the sloping ground above it. The sedan on the street's mesh stands with its wheels down (tilted

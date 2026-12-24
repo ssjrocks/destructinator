@@ -2,6 +2,7 @@
 #include "DestructCity.h"
 #include "DestructCityMesh.h"
 #include "DestructBuilding.h"
+#include "DestructCharacter.h"
 #include "DestructDebris.h"
 
 #include "Map/MapFile.h"
@@ -1782,7 +1783,8 @@ bool ADestructCity::RunCommand(UWorld* World, const TArray<FString>& A) {
     const FString& Cmd = A[0];
     if (!C || !C->Map || !C->Live) {
         UE_LOG(LogDestructCity, Error, TEXT("DcScript: %s: no city loaded"), *Cmd);
-        return Cmd == TEXT("citybuilding") || Cmd == TEXT("citycut") || Cmd == TEXT("cityinfo") || Cmd == TEXT("citydebris");
+        return Cmd == TEXT("citybuilding") || Cmd == TEXT("citycut") || Cmd == TEXT("cityinfo") || Cmd == TEXT("citydebris") ||
+               Cmd == TEXT("cityaim");
     }
     FCityLive& L = *C->Live;
     if (Cmd == TEXT("citybuilding") && A.Num() == 3) {
@@ -1832,6 +1834,60 @@ bool ADestructCity::RunCommand(UWorld* World, const TArray<FString>& A) {
         }
         B->FlushCuts();
         UE_LOG(LogDestructCity, Log, TEXT("DcScript: city building %d: %d columns and walls cut on storeys %d to %d"), I, Cut, S0, S1);
+        return true;
+    }
+    if (Cmd == TEXT("cityaim") && A.Num() == 4) {
+        // cityaim X Y S: the player stands on the ground 1.2 m outside the standing column of storey S (0 the ground
+        // storey) of the live building at (X, Y) that is nearest them, and looks at its middle (as aim does in the test
+        // block), for the tools.
+        const int32 I = C->BuildingAt(F(1), F(2));
+        const FCityLive::FEntry* E = I == INDEX_NONE ? nullptr : L.Entries.Find(I);
+        ADestructBuilding* B = E ? E->Actor.Get() : nullptr;
+        ADestructCharacter* P = Cast<ADestructCharacter>(UGameplayStatics::GetPlayerPawn(World, 0));
+        if (!B || !E->Design || !P) {
+            UE_LOG(LogDestructCity, Error, TEXT("DcScript: no live building at (%.1f, %.1f), or no player"), F(1), F(2));
+            return true;
+        }
+        const ArchetypeBuilding& D = *E->Design;
+        const int32 S = FMath::Clamp(int32(F(3)), 0, int32(D.levels.size()) - 2);
+        const double Z0 = D.levels[S] - 0.05, Z1 = D.levels[S + 1] - 0.05;
+        const FVector From = P->GetActorLocation();
+        int32 Best = INDEX_NONE;
+        FVector At = FVector::ZeroVector;
+        for (int32 M = 0; M < int32(D.model.members.size()) && M < B->NumMembers(); ++M) {
+            if (M >= int32(D.parts.size()) || D.parts[M] != ArchetypeBuilding::Part::Column || B->IsMemberGone(M)) continue;
+            const auto& Mem = D.model.members[M];
+            const double ZA = D.model.nodes[Mem.n0].pos.z(), ZB = D.model.nodes[Mem.n1].pos.z();
+            if (FMath::Abs(ZA - ZB) < 0.5 || FMath::Min(ZA, ZB) < Z0 || FMath::Min(ZA, ZB) >= Z1) continue;
+            const FVector Mid = B->MemberCentre(M);
+            if (Best == INDEX_NONE || FVector::DistSquared2D(Mid, From) < FVector::DistSquared2D(At, From)) {
+                Best = M;
+                At = Mid;
+            }
+        }
+        if (Best == INDEX_NONE) {
+            UE_LOG(LogDestructCity, Error, TEXT("DcScript: building %d has no standing column on storey %d"), I, S);
+            return true;
+        }
+        // Out from the footprint's middle through the column, across the ground; then down onto whatever is there.
+        const FVector2D Mid = C->BuildingBox[I].GetCenter();
+        FVector Out = At - C->ToWorld(Mid.X, Mid.Y, 0.0);
+        Out.Z = 0;
+        Out = Out.GetSafeNormal();
+        FVector Stand = At + Out * 120.0;
+        FHitResult Hit;
+        FCollisionQueryParams Q(TEXT("CityAim"), false, P);
+        if (World->LineTraceSingleByChannel(Hit, FVector(Stand.X, Stand.Y, At.Z + 300.0), FVector(Stand.X, Stand.Y, At.Z - 1000.0),
+                                            ECC_Visibility, Q))
+            Stand.Z = Hit.Location.Z;
+        else
+            Stand.Z = At.Z - 200.0;
+        P->SetActorLocation(Stand + FVector(0, 0, P->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.0), false, nullptr,
+                            ETeleportType::TeleportPhysics);
+        P->LookAt(At);
+        UE_LOG(LogDestructCity, Log, TEXT("DcScript: city building %d: aiming at column %d of storey %d, (%.1f, %.1f, %.1f) m, from "
+                                          "the ground at (%.1f, %.1f, %.2f) m"),
+               I, Best, S, At.X / 100, At.Y / 100, At.Z / 100, Stand.X / 100, Stand.Y / 100, Stand.Z / 100);
         return true;
     }
     if (Cmd == TEXT("citydebris") && A.Num() == 4) {

@@ -653,6 +653,13 @@ else
     ccar() { echo "$ccars" | sed -n "$1p"; }
     check2 "a car stands on the city's street"    "$(ccar 1 | awk '{print ($5 == 4 && $16 < 8 && $1 < 0.5 && $1 > -0.5 && $14 > -1.0)}')" "$(ccar 1)"
     check2 "and drives off along it"              "$(echo "$(ccar 1) | $(ccar 2)" | awk -F'|' '{split($1, a, " "); split($2, b, " "); print (b[1] >= 30 && b[5] == 4 && sqrt((b[12] - a[12]) ^ 2 + (b[13] - a[13]) ^ 2) >= 15 && b[14] - a[14] > -1 && b[14] - a[14] < 1)}')" "$(ccar 2)"
+    # The thermal lance from the street on its nearest ground-storey column ("target": member M of B, D m), then its
+    # second cityinfo line: members damaged.
+    tgt=$(sed -n '/city building 267: aiming at column/,$p' "$log" | grep -m1 -oE 'member -?[0-9]+ of [A-Za-z_0-9]+, [0-9.]+ m' |
+          sed -E 's/member (-?[0-9]+) of ([A-Za-z_0-9]+), ([0-9.]+) m/\1 \2 \3/')
+    check2 "the player aims at one of its columns"   "$(echo "${tgt:--1 none 99}" | awk '{print ($1 >= 0 && $2 != "none" && $3 <= 1.5)}')" "target: ${tgt:-?}"
+    lanced=$(grep -oE 'DcScript: city building 267 \(.*\): (at rest|moving), [0-9]+ of' "$log" | sed -n 2p | grep -oE '[0-9]+ of$' | grep -oE '^[0-9]+')
+    check2 "the thermal lance burns into it"      "$(echo "${lanced:-0}" | awk '{print ($1 >= 1)}')" "members damaged after 3 s of the lance: ${lanced:-?}"
     check2 "its two lowest storeys are cut"       "$(echo "${cut:-0}" | awk '{print ($1 >= 10)}')" "members cut: ${cut:-?}"
     # The last cityinfo: each live building's mass centre against where it was when it went live, m.
     blk=$(awk '/DcScript: city breakable buildings:/ {b = ""} /DcScript: city building [0-9]+ \(record/ {b = b $0 "\n"} END {printf "%s", b}' "$log")
