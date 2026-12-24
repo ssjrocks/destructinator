@@ -964,6 +964,79 @@ void ADestructCity::BuildGround() {
 
 // --- Buildings: massing from footprints ---------------------------------------------------------------------------
 
+// Building parts overlap: a tower's part often runs down through its podium's, the two sharing a wall. Of a part's wall
+// from P to Q (map metres, the part on its left) and from Z0 to Z1, calls Piece(S0, S1, Lo, Hi) for what no other part
+// covers, S0 to S1 metres along it; where two parts' walls lie in one plane, the higher part's has it (drawn both, their
+// windows would show through each other). Of: building B's parts, in Parts; Self: this one.
+static void VisiblePieces(const BuildingRecord& B, const std::vector<BuildingPart>& Parts, const TArray<int32>& Of, int32 Self,
+                          const Eigen::Vector2d& P, const Eigen::Vector2d& Q, double Z0, double Z1,
+                          TFunctionRef<void(double, double, double, double)> Piece) {
+    const double L = (Q - P).norm();
+    const Eigen::Vector2d D = (Q - P) / L, N(D.y(), -D.x());  // N: out of the part
+    constexpr double Near = 0.03;
+    struct FOther {
+        const Polygon* Shape;
+        double Z0, Z1;
+        bool bBefore;  // whose wall is drawn where both are
+    };
+    TArray<FOther, TInlineAllocator<16>> Others;
+    TArray<double, TInlineAllocator<32>> Cuts = {0.0, L};
+    for (const int32 O : Of) {
+        if (O == Self) continue;
+        const BuildingPart& Part = Parts[O];
+        const double Lo = Part.minHeight > 0.5 ? B.groundZ + Part.minHeight : B.groundZ - 1.0, Hi = B.groundZ + Part.height;
+        if (Hi < Z0 + 0.01 || Lo > Z1 - 0.01) continue;
+        const int32 Before = Others.Add({&Part.shape, Lo, Hi, Hi > Z1 + 0.01 || (Hi > Z1 - 0.01 && O < Self)});
+        // Where its outline meets the wall's line.
+        auto Meet = [&](const std::vector<Eigen::Vector2d>& Ring) {
+            for (size_t K = 0; K < Ring.size(); ++K) {
+                const Eigen::Vector2d A = Ring[K] - P, C = Ring[(K + 1) % Ring.size()] - P;
+                const double Da = A.dot(N), Dc = C.dot(N);
+                if (FMath::Abs(Da) < Near) Cuts.Add(A.dot(D));
+                if ((Da < 0) != (Dc < 0)) Cuts.Add(FMath::Lerp(A.dot(D), C.dot(D), Da / (Da - Dc)));
+            }
+        };
+        Meet(Others[Before].Shape->outer);
+        for (const auto& H : Others[Before].Shape->holes) Meet(H);
+    }
+    if (Others.IsEmpty() || L < 2.0 * Near) {
+        Piece(0, L, Z0, Z1);
+        return;
+    }
+    auto Inside = [](const Polygon& Shape, const Eigen::Vector2d& X) {
+        bool bIn = false;
+        auto Cross = [&](const std::vector<Eigen::Vector2d>& Ring) {
+            for (size_t K = 0; K < Ring.size(); ++K) {
+                const Eigen::Vector2d &A = Ring[K], &C = Ring[(K + 1) % Ring.size()];
+                if ((A.y() > X.y()) != (C.y() > X.y()) && X.x() < A.x() + (C.x() - A.x()) * (X.y() - A.y()) / (C.y() - A.y())) bIn = !bIn;
+            }
+        };
+        Cross(Shape.outer);
+        for (const auto& H : Shape.holes) Cross(H);
+        return bIn;
+    };
+    Cuts.Sort();
+    double S0 = 0;
+    for (const double Cut : Cuts) {
+        const double S1 = Cut > L - Near ? L : Cut;
+        if (S1 < S0 + Near) continue;
+        const Eigen::Vector2d M = P + D * (0.5 * (S0 + S1));
+        TArray<FVector2D, TInlineAllocator<8>> Spans = {FVector2D(Z0, Z1)};
+        for (const FOther& O : Others) {
+            if (!Inside(*O.Shape, M + N * Near) && !(O.bBefore && Inside(*O.Shape, M - N * Near))) continue;
+            for (int32 K = Spans.Num() - 1; K >= 0; --K) {
+                const FVector2D Sp = Spans[K];
+                if (O.Z1 <= Sp.X || O.Z0 >= Sp.Y) continue;
+                Spans.RemoveAt(K);
+                if (O.Z0 > Sp.X + 0.01) Spans.Add(FVector2D(Sp.X, O.Z0));
+                if (O.Z1 < Sp.Y - 0.01) Spans.Add(FVector2D(O.Z1, Sp.Y));
+            }
+        }
+        for (const FVector2D& Sp : Spans) Piece(S0, S1, Sp.X, Sp.Y);
+        S0 = S1;
+    }
+}
+
 bool ADestructCity::AddMassing(int32 I, TMap<int32, FCityBuf>& Out) const {
     const BuildingRecord& B = Map->buildings[I];
     const bool bFlip = bFlipWinding;
@@ -974,7 +1047,7 @@ bool ADestructCity::AddMassing(int32 I, TMap<int32, FCityBuf>& Out) const {
     // soffit at Z0.
     const DestructFront::FPattern& Pat = Patterns->Of[I];
     const double Code = CVarPatterns.GetValueOnAnyThread() && Pat.bDrawn ? DestructFront::PatternCode(Pat.Front) : 0;
-    auto Prism = [&](const Polygon& Shape, double Z0, double Z1, bool bSoffit, int32 WallLook) {
+    auto Prism = [&](const Polygon& Shape, double Z0, double Z1, bool bSoffit, int32 WallLook, int32 Self = INDEX_NONE) {
         const int32 RoofLook = WallLook <= LGlassGreen ? WallLook : LRoof;
         Out.FindOrAdd(WallLook);
         Out.FindOrAdd(RoofLook);  // both first: adding one may move the other
@@ -1024,14 +1097,19 @@ bool ADestructCity::AddMassing(int32 I, TMap<int32, FCityBuf>& Out) const {
                     const Eigen::Vector2d P = Ring[K % NK], Q = Ring[(K + 1) % NK];
                     const double L = (Q - P).norm();
                     if (L < 1e-3) continue;
-                    // The ground storey is another height: its windows in a piece of their own (on every side, so that
-                    // the pieces' corners meet).
-                    if (Code != 0 && Z0 < ZSplit - 0.01 && Z1 > ZSplit + 0.01) {
-                        Quad(P, Q, Z0, ZSplit, T, T + L, Win, Pat.Ground);
-                        Quad(P, Q, ZSplit, Z1, T, T + L, Win, Pat.Typical);
-                    } else {
-                        Quad(P, Q, Z0, Z1, T, T + L, Win, Z0 < ZSplit - 0.01 ? Pat.Ground : Pat.Typical);
-                    }
+                    // Along the edge from S0 to S1 metres, from Lo to Hi. The ground storey is another height: its windows
+                    // in a piece of their own (on every side, so that the pieces' corners meet).
+                    auto Piece = [&](double S0, double S1, double Lo, double Hi) {
+                        const Eigen::Vector2d A = P + (Q - P) * (S0 / L), E = P + (Q - P) * (S1 / L);
+                        if (Code != 0 && Lo < ZSplit - 0.01 && Hi > ZSplit + 0.01) {
+                            Quad(A, E, Lo, ZSplit, T + S0, T + S1, Win, Pat.Ground);
+                            Quad(A, E, ZSplit, Hi, T + S0, T + S1, Win, Pat.Typical);
+                        } else {
+                            Quad(A, E, Lo, Hi, T + S0, T + S1, Win, Lo < ZSplit - 0.01 ? Pat.Ground : Pat.Typical);
+                        }
+                    };
+                    if (Code == 0 || PartsOf[I].Num() < 2) Piece(0, L, Z0, Z1);
+                    else VisiblePieces(B, Map->parts, PartsOf[I], Self, P, Q, Z0, Z1, Piece);
                     T += L;
                 }
             }
@@ -1063,7 +1141,7 @@ bool ADestructCity::AddMassing(int32 I, TMap<int32, FCityBuf>& Out) const {
         for (int32 P : PartsOf[I]) {
             const BuildingPart& Part = Map->parts[P];
             const bool bRaised = Part.minHeight > 0.5;
-            Prism(Part.shape, bRaised ? B.groundZ + Part.minHeight : Base, B.groundZ + Part.height, bRaised, L);
+            Prism(Part.shape, bRaised ? B.groundZ + Part.minHeight : Base, B.groundZ + Part.height, bRaised, L, P);
         }
     }
     return bOk;

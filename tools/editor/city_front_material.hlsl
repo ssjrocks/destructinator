@@ -39,7 +39,7 @@ const float NB = UV2.y, NW1 = max(1.0, round(UV3.x)), Top = UV3.y;
 const float Px = Depth * 1.1e-5;
 const float PU = max(Px / max(abs(dot(NW, CamV)), 0.08), 0.01), PV = max(Px / max(sqrt(saturate(1.0 - CamV.z * CamV.z)), 0.2), 0.01);
 
-const float Row = floor(UV0.y + 1e-3);
+const float Row = max(floor(UV0.y + 1e-3), 0.0);  // (what runs into the ground is the first storey's)
 const float X = (UV0.x - floor(UV0.x)) * W, Y = (UV0.y - Row) * H;
 const bool Ground = Row < 0.5;
 const float Inside = (UV0.x > 0.0 && UV0.x < NB) ? 1.0 : 0.0;  // past the outer column lines: the corner's pier
