@@ -30,8 +30,8 @@ The core loop: walk up to a building, damage its structure, watch it respond.
       All of DESIGN.md section 12's structure tests pass.
       *All of section 12's structure tests pass since 0.7.0, the last one a code-designed steel tower carrying the
       loss of any one ground column at the GSA load (docs/decisions.md, 2026-12-23). Dynamics are explicit, not
-      implicit (decisions, 2026-12-19). Slabs are diaphragms in their own plane, not grillages: nothing out of their
-      plane yet (docs/structure-solver.md, "Not realistic yet").*
+      implicit (decisions, 2026-12-19). Slabs are diaphragms in their own plane, not grillages; since 2026-12-24 one that
+      has lost an edge bends, hangs on its steel and tears (docs/structure-solver.md, "Not realistic yet").*
 - [x] Generated test block: a 1900s brick walk-up, a 1930s steel-frame tower and a modern concrete tower.
       *All four buildings in the test block (docs/game.md); the walk-up's masonry and timber in
       docs/structure-solver.md.*

@@ -81,8 +81,14 @@ run() {
 }
 if [ "${SUITE_JOBS:-1}" -gt 1 ]; then
     rm -f "$root"/build/logs/test_*.status  # (here, not in the background: `run` would find the last suite's first)
+    # In a process group of its own (set -m), so that a suite that stops early takes its runs with it: left going, they
+    # would write on in the logs the next suite checks.
+    set -m
     start_ahead "$SUITE_JOBS" --mem 14G "$@" &
     ahead=$!
+    set +m
+    trap 'kill -KILL -- "-$ahead" 2>/dev/null' EXIT
+    trap 'exit 130' INT TERM HUP
 fi
 run tools "$@" || { echo "test_game: the game run failed" >&2; exit 1; }
 

@@ -513,6 +513,28 @@ void DynamicFrame::advanceSag(double dt) {
     for (const std::uint32_t p : torn) breakPanel(p);
 }
 
+void DynamicFrame::breakSqueezedSlabs(double dt) {
+    // A slab spans while two opposite edges are whole, but the beams there can still close up in a collapse. Once a side or
+    // a diagonal between its corners is down to 60 % of what was built, it has folded far past what its steel can turn
+    // through, and falls. Kept until its edges broke, a 9 m slab was squeezed to 0.4 m between two beams, and its plate, as
+    // drawn and as debris meets it, spun with what direction was left: its edge swept at up to 645 m/s and threw what it
+    // hit. (Not at a few per cent, nor for a slab pulled longer: with those at 5 %, the steel tower cut on one side ended in
+    // a pile 7-15 m high instead of 4, which took up to two minutes to settle.)
+    constexpr double kLeast = 0.6, kEvery = 1.0 / 120;
+    if ((shapeTime_ += dt) < kEvery) return;
+    shapeTime_ = 0;
+    for (std::size_t p = 0; p < panelActive_.size(); ++p) {
+        if (!panelActive_[p]) continue;
+        const auto& c = model_.panels[p];
+        if (nodeAsleep(c[0]) && nodeAsleep(c[1]) && nodeAsleep(c[2]) && nodeAsleep(c[3])) continue;
+        bool folded = false;
+        for (int j = 1; j < 4 && !folded; ++j)
+            for (int i = 0; i < j && !folded; ++i)
+                folded = (x_[c[j]] - x_[c[i]]).squaredNorm() < kLeast * kLeast * (x0_[c[j]] - x0_[c[i]]).squaredNorm();
+        if (folded) breakPanel(p);
+    }
+}
+
 void DynamicFrame::dropPanelLoad(std::size_t p) {
     // The slab falls (it becomes debris): its floor load and mass leave the members it bore on.
     for (const EdgeLoad& l : panelLoads_[p])
@@ -2464,6 +2486,7 @@ void DynamicFrame::step(double dt) {
         quietTime_ = 0.0;
     }
     if (!sagging_.empty()) advanceSag(dt);
+    breakSqueezedSlabs(dt);
     lap(times.rest, t);
 }
 

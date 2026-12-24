@@ -665,6 +665,8 @@ private:
     void dropPanelLoad(std::size_t p);
     std::vector<PanelSag> sagging_;  // the active panels that have lost an edge
     void advanceSag(double dt);
+    void breakSqueezedSlabs(double dt);
+    double shapeTime_ = 0;  // s since it last looked
     double punchStress_ = 0, punchDepth_ = 0;
     std::vector<std::uint8_t> hasContact_;
     // Per node, how far it has crushed into the slab it rests on (m): crushed boards don't push back.

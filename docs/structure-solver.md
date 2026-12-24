@@ -353,6 +353,16 @@ into a lost column stretch and carry it as cables (catenary action).
   it hangs 0.22 m down on its deck; without the beam the ribs rest on, it has only its light mesh, and falls. The
   concrete tower's, with 0.18 % of bars each way, stays up without one beam and hangs 0.48 m down without two.
   The game draws it flat still.
+- **A slab squeezed between its beams falls** (`DynamicFrame::breakSqueezedSlabs`, 2026-12-24). 120 times a second, a
+  slab with a side or a diagonal between its corners down to 60 % of what was built breaks (an estimate: folded that far,
+  its steel would have ruptured well before). Two whole opposite edges alone kept it up before, however close its beams
+  came as a bay folded, down to nothing in a felled tower. The flat plate debris meets, laid along what was left of its
+  sides, then spun with its edge at up to 645 m/s (`DC_SHAPE=1 dc_collapse 9 4 0 wedge=3`; 13 with the rule), and threw
+  debris out of the pile: in 48 replays of eight felling notches two pieces went over 45 m/s, the fastest 90 (a fall from
+  the roof gives 28). In 48 with the rule none did, the fastest 36.5. Since a slab stays up on the others when one of its
+  beams is cut, more of them came to this. Breaking slabs at 5 % of squeeze or stretch was tried and is worse: the steel tower
+  cut on one side ended in a pile 7-15 m high, still settling after one to two minutes; with this rule, 4.2-4.8 m and
+  20-42 s, as without one (4.2-6.4 m, 23-36 s).
 
 Results, `dc_collapse 8 i j [options]`, at the towers' own loads (D + 0.5 L):
 
@@ -360,9 +370,9 @@ Results, `dc_collapse 8 i j [options]`, at the towers' own loads (D + 0.5 L):
 |---|---|---|
 | 10-storey steel | interior (2, 2) | stands: the floors over it sag 0.76 m and stop by 9 s; nothing else gives way |
 | | edge (2, 0), corner (0, 0) | stand the same way (at most 0.6 m/s anywhere) |
-| | the front line (5 columns, `rows=1`) | its frame hangs from the floors behind, swinging up to 7.5 m in under them, then drops all the way (its roof 39.8 m down), at rest by 25.5 s; the rest stands. Before static friction on slabs it stayed hanging, its roof 32 m down |
-| | two lines (10 of 25, `rows=2`) | the part over them hangs on the next line, pulled 4 m in, and leans the back 2.7 m toward the cut; that line's columns buckle under it, and the whole tower comes down in its own footprint: the pile 7.9 m high, 96 of its 160 slabs whole, at rest by 31 s (before static friction on slabs, when what landed on a floor slid off it, 69 slabs; with it, 136 and 4.8 m before the steps of an advance were made equal: which floors break turns on the smallest change). Without the slabs' struts the two lines dropped and the rest stood untouched |
-| | a felling notch (`wedge=3`: the front line cut on 3 storeys, the next on 2, the next on 1) | the whole tower comes down toward the cut, the back rows' roof landing 9.7-9.9 m out (`wedge=4`, 19 m), at rest by 29-30 s. Without the struts the back two lines stood untouched |
+| | the front line (5 columns, `rows=1`) | its 40 slabs fall and its bare frame hangs from the floors behind, its roof 3.9 m down and 3.1 m in, at rest by 20 s; the rest stands. (Before a cut beam's slabs passed their weight on, 2026-12-24, it dropped all the way) |
+| | two lines (10 of 25, `rows=2`) | the part over them hangs on the next line and leans the back toward the cut; that line's columns buckle under it, and the whole tower comes down in its own footprint: the pile 7.1 m high, 104 of its 160 slabs whole, at rest by 31.5 s (which floors break turns on the smallest change: 69 to 136 slabs in earlier versions). Without the slabs' struts the two lines dropped and the rest stood untouched |
+| | a felling notch (`wedge=3`: the front line cut on 3 storeys, the next on 2, the next on 1) | the whole tower comes down toward the cut, the back rows' roof landing 10-12 m out (`wedge=4`, the last row 20 m), at rest by 29.5-31.5 s, 108 of its 160 slabs whole. Without the struts the back two lines stood untouched |
 | the same, designed for 0.6 of its loads (`under=0.6`) | interior, corner | stand |
 | | edge | the columns beside it buckle, 40 of the 160 slabs, those round it, fall, and the bare frame stays hanging (with slabs that couldn't tear off it, and kept loading it, the whole of it came down) |
 | 30-storey steel | interior (3, 3), (1, 1); edge (3, 0), (1, 0); corner (0, 0) | stands (at most 0.8 m/s anywhere) |

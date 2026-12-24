@@ -211,6 +211,7 @@ public:
     const AdvanceTimes& lastAdvanceTimes() const;
     // Up to n awake pieces, one per line: slot, centre, half extents, velocity, spin, solids passed through.
     std::string describeAwake(int n) const;
+    std::string describePiece(std::uint32_t slot) const;  // where it is, how it moves and what it touched last step
     // Diagnostics: the pieces that touched a solid in their last awake step, where they are and how they hold.
     std::string describeSolid(std::uint32_t solid) const;
     // Pieces whose centre lies further than radius (m) across the ground from (x, y): how many, their mass,
