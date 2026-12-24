@@ -646,6 +646,13 @@ else
     lives=$(grep -cE 'city: building [0-9]+ \(record [0-9]+, .*\) live: designed in' "$log")
     check2 "and its neighbours round the player"  "$(echo "$lives" | awk '{print ($1 >= 4)}')" "buildings gone live: $lives"
     cut=$(grep -oE 'city building 267: [0-9]+ columns and walls cut' "$log" | grep -oE '[0-9]+ columns' | grep -oE '^[0-9]+')
+    # The sedan on West 40th Street (carinfo's numbers, as for the vehicle run): standing on the street's mesh ground,
+    # whose cross slope there is 5 degrees, and after 4 s flat out along it.
+    ccars=$(grep -A1 'DcScript: carinfo' "$log" | grep -E 'DcScript: car: [a-z]+ ' | sed -E 's/.*DcScript: car: [a-z]+ //' |
+            while read -r l; do echo "$l" | grep -oE -- '-?[0-9]+(\.[0-9]+)?' | head -20 | tr '\n' ' '; echo; done)
+    ccar() { echo "$ccars" | sed -n "$1p"; }
+    check2 "a car stands on the city's street"    "$(ccar 1 | awk '{print ($5 == 4 && $16 < 8 && $1 < 0.5 && $1 > -0.5 && $14 > -1.0)}')" "$(ccar 1)"
+    check2 "and drives off along it"              "$(echo "$(ccar 1) | $(ccar 2)" | awk -F'|' '{split($1, a, " "); split($2, b, " "); print (b[1] >= 30 && b[5] == 4 && sqrt((b[12] - a[12]) ^ 2 + (b[13] - a[13]) ^ 2) >= 15 && b[14] - a[14] > -1 && b[14] - a[14] < 1)}')" "$(ccar 2)"
     check2 "its two lowest storeys are cut"       "$(echo "${cut:-0}" | awk '{print ($1 >= 10)}')" "members cut: ${cut:-?}"
     # The last cityinfo: each live building's mass centre against where it was when it went live, m.
     blk=$(awk '/DcScript: city breakable buildings:/ {b = ""} /DcScript: city building [0-9]+ \(record/ {b = b $0 "\n"} END {printf "%s", b}' "$log")
