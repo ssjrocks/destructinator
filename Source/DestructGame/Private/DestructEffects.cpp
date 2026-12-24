@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "DestructEffects.h"
 
+#include "DestructDebris.h"
+
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Engine/CollisionProfile.h"
@@ -34,12 +36,23 @@ ADestructEffects::ADestructEffects() {
     static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> GlowFinder(TEXT("/Game/Destruct/M_EffectGlow.M_EffectGlow"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> SmokeFinder(TEXT("/Game/Destruct/M_EffectSmoke.M_EffectSmoke"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> StructureFinder(TEXT("/Game/Destruct/M_Structure.M_Structure"));
+    // Made by tools/editor/make_effects.py; referenced here so it is packaged and its shaders compile with the level's.
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> DustFinder(TEXT("/Game/Destruct/M_DustVolume.M_DustVolume"));
+    DustMaterial = DustFinder.Succeeded() ? DustFinder.Object : nullptr;
     GlowMesh = MakeMesh(this, TEXT("Glow"), SphereFinder.Object, GlowFinder.Succeeded() ? GlowFinder.Object : nullptr);
     // Each mesh is sorted as one: glows are drawn after the smoke, or a few puffs in front would hide them all.
     GlowMesh->SetTranslucentSortPriority(1);
     RootComponent = GlowMesh;
     SmokeMesh = MakeMesh(this, TEXT("Smoke"), SphereFinder.Object, SmokeFinder.Succeeded() ? SmokeFinder.Object : nullptr);
     SmokeMesh->SetupAttachment(GlowMesh);
+    // Rubble: the engine's cube in the structure's material (RGB, metallic, roughness from instance data), casting
+    // shadows like the debris, left out of Lumen's scene like the debris (decisions.md, 2026-12-19).
+    RubbleMesh = MakeMesh(this, TEXT("Rubble"), CubeFinder.Object, StructureFinder.Succeeded() ? StructureFinder.Object : nullptr);
+    RubbleMesh->SetupAttachment(GlowMesh);
+    RubbleMesh->NumCustomDataFloats = 5;
+    RubbleMesh->SetCastShadow(true);
     for (int32 I = 0; I < kLights; ++I) {
         UPointLightComponent* L = CreateDefaultSubobject<UPointLightComponent>(*FString::Printf(TEXT("Flash%d"), I));
         L->SetupAttachment(GlowMesh);
@@ -164,7 +177,13 @@ void ADestructEffects::Explosion(const FVector& At, const FVector& Normal, doubl
             P.Colour = FLinearColor(Pale.R * L, Pale.G * L, Pale.B * L);
             Spawn(Smokes, kMaxSmokes, P);
         }
+        // The breach's concrete or brick, pulverised: about ten times the charge's mass of it as fine dust (an estimate,
+        // docs/effects.md), and grit thrown out of the crater.
+        QueueDust(At + N * 0.4f * R, 1.5f * R, 10.0 * KgTnt, 0.0, Dust, true);
+        SpawnRubble(At + N * 5.0f, N * 400.f * Push, FMath::Min(120, 30 + int32(40 * W13)), Dust, 6.f, 1200.f * Push);
     }
+    // About half of the charge's energy (4.6 MJ per kg of TNT) ends up as heat in the air round it: the hot gas rises.
+    QueueDust(At + N * 0.4f * R, 1.5f * R, 0.0, 0.5 * 4.6e6 * KgTnt, Dust, true);
 }
 
 void ADestructEffects::Sparks(const FVector& At, const FVector& Dir, int32 Count, double SpeedCmS, float HalfAngleDeg,
@@ -291,6 +310,8 @@ void ADestructEffects::Tick(float DeltaSeconds) {
     Move(Smokes, Dt);
     Draw(GlowMesh, Glows, true);
     Draw(SmokeMesh, Smokes, false);
+    MoveRubble(Dt);
+    StepDust(DeltaSeconds);
     for (int32 I = 0; I < Flashes.Num(); ++I) {
         FFlash& F = Flashes[I];
         if (F.Life <= 0) continue;
@@ -304,4 +325,165 @@ void ADestructEffects::Tick(float DeltaSeconds) {
         const float A = 1.0f - F.Age / F.Life;
         Lights[I]->SetIntensity(F.Peak * A * A);
     }
+}
+
+// --- Rubble -----------------------------------------------------------------------------------------------------
+
+namespace {
+const FTransform kHiddenRubble(FQuat::Identity, FVector(0, 0, -100000.0), FVector(1e-4));
+constexpr float kRubbleLife = 240.f, kRubbleLifeUp = 30.f, kRubbleFade = 8.f;  // s lying, s lying above the ground, s shrinking
+}  // namespace
+
+float ADestructEffects::FloorUnder(const FVector& At) const {
+    // The ground (Unreal's collision: the map's ground and terrain) and the members and slabs (the debris world's
+    // solids: the buildings have no collision of their own). A collapse strikes hundreds of times a frame, so floors
+    // found lately within 3 m are used again, and at most 16 traces are made a frame.
+    for (const FVector4f& C : FloorCache)
+        if (FMath::Square(C.X - At.X) + FMath::Square(C.Y - At.Y) < 9e4f && C.W <= At.Z + 10.f && C.Z >= At.Z - 300.f) return C.W;
+    if (FloorTraces >= 16) {
+        float Best = 0.f, BestD = TNumericLimits<float>::Max();
+        for (const FVector4f& C : FloorCache)
+            if (const float D = FMath::Square(C.X - At.X) + FMath::Square(C.Y - At.Y); D < BestD && C.W <= At.Z + 10.f) Best = C.W, BestD = D;
+        return Best;
+    }
+    ++FloorTraces;
+    float Floor = -1e7f;
+    FHitResult Hit;
+    FCollisionQueryParams Q(SCENE_QUERY_STAT(DcRubbleFloor), false);
+    if (GetWorld()->LineTraceSingleByChannel(Hit, At + FVector(0, 0, 50), At - FVector(0, 0, 20000), ECC_WorldStatic, Q))
+        Floor = float(Hit.ImpactPoint.Z);
+    else
+        Floor = 0.f;
+    if (const ADestructDebris* D = ADestructDebris::Get(GetWorld())) {
+        ADestructDebris::FStructureHit S;
+        if (D->TraceStructure(At + FVector(0, 0, 20), At - FVector(0, 0, 20000), S) && S.Normal.Z > 0.5)
+            Floor = FMath::Max(Floor, float(S.Point.Z));
+    }
+    if (FloorCache.Num() < 64) FloorCache.Add(FVector4f(At.X, At.Y, At.Z, Floor));
+    else FloorCache[FloorCacheNext++ % 64] = FVector4f(At.X, At.Y, At.Z, Floor);
+    return Floor;
+}
+
+void ADestructEffects::SpawnRubble(const FVector& At, const FVector& VelocityCmS, int32 Count, const FLinearColor& Colour,
+                                   float SizeCm, float SpeedCmS) {
+    Count = FMath::Min(Count, 800 - RubbleSpawnedThisFrame);
+    if (!RubbleMesh || Count <= 0) return;
+    RubbleSpawnedThisFrame += Count;
+    if (RubbleOrder.Num() > 4 * kMaxRubble) {
+        // The spawn order (one entry a spawn) rebuilt from the live fragments, oldest first, so it stays small.
+        TArray<int32> Live;
+        for (int32 S = 0; S < Rubble.Num(); ++S)
+            if (Rubble[S].State != 0) Live.Add(S);
+        Live.Sort([this](int32 A, int32 B) { return Rubble[A].Age > Rubble[B].Age; });
+        RubbleOrder = MoveTemp(Live);
+        RubbleHead = 0;
+    }
+    const float Floor = FloorUnder(At);
+    for (int32 I = 0; I < Count; ++I) {
+        int32 S = INDEX_NONE;
+        if (FreeRubble.Num() > 0) S = FreeRubble.Pop(EAllowShrinking::No);
+        else if (Rubble.Num() < kMaxRubble) S = Rubble.AddDefaulted();
+        else {
+            // Full: the oldest goes.
+            while (RubbleHead < RubbleOrder.Num() && Rubble[RubbleOrder[RubbleHead]].State == 0) ++RubbleHead;
+            if (RubbleHead >= RubbleOrder.Num()) break;
+            S = RubbleOrder[RubbleHead++];  // (still live: the new fragment takes its place in the count)
+            if (RubbleHead > 4096 && RubbleHead * 2 > RubbleOrder.Num()) {
+                RubbleOrder.RemoveAt(0, RubbleHead, EAllowShrinking::No);
+                RubbleHead = 0;
+            }
+        }
+        FRubble& R = Rubble[S];
+        // Many small, few large: up to SizeCm (below the debris' 10 cm), flakes rather than cubes.
+        const float Big = SizeCm * (0.15f + 0.85f * Rand() * Rand());
+        R.Size = FVector3f(Big, Big * (0.45f + 0.55f * Rand()), Big * (0.25f + 0.45f * Rand()));
+        R.P = At + InCone(FVector::UpVector, 180.f, Rand(), Rand()) * Rand() * 2.0f * SizeCm;
+        R.V = VelocityCmS + InCone(FVector::UpVector, 75.f, Rand(), Rand()) * SpeedCmS * (0.25f + 0.75f * Rand());
+        R.Q = FQuat(InCone(FVector::UpVector, 180.f, Rand(), Rand()), 2.f * PI * Rand());
+        R.Spin = InCone(FVector::UpVector, 180.f, Rand(), Rand()) * 25.f * Rand();
+        R.Floor = Floor;
+        R.Age = 0;
+        if (R.State == 0) ++RubbleLive;
+        R.State = 1;
+        RubbleOrder.Add(S);
+        RubbleDirty.Add(S);
+        if (S >= RubbleMesh->GetInstanceCount()) {
+            TArray<FTransform> More;
+            More.Init(kHiddenRubble, S + 1 - RubbleMesh->GetInstanceCount());
+            RubbleMesh->AddInstances(More, false, true, false);
+        }
+        const float L = 0.7f + 0.4f * Rand();
+        const float Look[5] = {Colour.R * L, Colour.G * L, Colour.B * L, 0.f, 0.92f};
+        RubbleMesh->SetCustomData(S, MakeArrayView(Look, 5), false);
+    }
+    if (RubbleHead > 8192 && RubbleHead * 2 > RubbleOrder.Num()) {
+        RubbleOrder.RemoveAt(0, RubbleHead);
+        RubbleHead = 0;
+    }
+}
+
+void ADestructEffects::MoveRubble(float Dt) {
+    RubbleSpawnedThisFrame = 0;
+    FloorTraces = 0;
+    if ((++FloorCacheNext & 63) == 0) FloorCache.Reset();  // (floors change as buildings fall: kept about a second)
+    for (int32 S = 0; S < Rubble.Num(); ++S) {
+        FRubble& R = Rubble[S];
+        if (R.State == 0) continue;
+        R.Age += Dt;
+        if (R.State == 1) {
+            // Ballistic: a 1-5 cm fragment's air drag is small over a fall of a few metres.
+            R.V.Z -= 980.f * Dt;
+            R.P += R.V * Dt;
+            if (const float Rate = float(R.Spin.Size()); Rate > 0) R.Q = FQuat(R.Spin / Rate, Rate * Dt) * R.Q;
+            const float Rest = R.Floor + 0.4f * R.Size.Z;
+            if (R.P.Z <= Rest) {
+                R.P.Z = Rest;
+                if (R.V.Z > -150.f) {  // too slow to bounce: it lies there
+                    R.State = 2;
+                    R.Age = 0;
+                    R.V = FVector::ZeroVector;
+                    R.Spin = FVector::ZeroVector;
+                } else {
+                    R.V.Z *= -0.25f;
+                    R.V.X *= 0.45f;
+                    R.V.Y *= 0.45f;
+                    R.Spin *= 0.5f;
+                }
+            }
+            RubbleDirty.Add(S);
+            continue;
+        }
+        // Lying: it stays a few minutes, less where it may have lost what held it (on a floor of a building that
+        // falls later: it isn't told), then shrinks away.
+        const float Life = R.Floor > 50.f ? kRubbleLifeUp : kRubbleLife;
+        if (R.Age > Life) {
+            if (R.Age > Life + kRubbleFade) {
+                R.State = 0;
+                --RubbleLive;
+                FreeRubble.Add(S);
+            }
+            RubbleDirty.Add(S);
+        }
+    }
+    if (RubbleDirty.Num() == 0) return;
+    RubbleDirty.Sort();
+    int32 Lo = RubbleDirty[0], Hi = FMath::Min(RubbleDirty.Last(), RubbleMesh->GetInstanceCount() - 1);
+    auto Xf = [this](int32 S) {
+        const FRubble& R = Rubble[S];
+        if (R.State == 0) return kHiddenRubble;
+        const float Life = R.Floor > 50.f ? kRubbleLifeUp : kRubbleLife;
+        const float Shrink = R.State == 2 && R.Age > Life ? FMath::Max(0.f, 1.f - (R.Age - Life) / kRubbleFade) : 1.f;
+        return FTransform(R.Q, R.P, FVector(R.Size) * (Shrink / 100.f));  // the engine's cube is 1 m
+    };
+    if (Hi >= Lo && RubbleDirty.Num() * 4 >= Hi - Lo + 1) {
+        TArray<FTransform> Range;
+        Range.SetNumUninitialized(Hi - Lo + 1);
+        for (int32 S = Lo; S <= Hi; ++S) Range[S - Lo] = Xf(S);
+        RubbleMesh->BatchUpdateInstancesTransforms(Lo, Range, true, false, false);
+    } else {
+        int32 Last = -1;
+        for (const int32 S : RubbleDirty)
+            if (S != Last && S <= Hi) RubbleMesh->UpdateInstanceTransform(S, Xf(S), true, false, false), Last = S;
+    }
+    RubbleDirty.Reset();
 }

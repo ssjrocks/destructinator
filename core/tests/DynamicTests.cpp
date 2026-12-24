@@ -11,6 +11,7 @@
 #include "Core/Parallel.h"
 
 #include <cmath>
+#include <numeric>
 #include <algorithm>
 #include <cstdio>
 #include <vector>
@@ -558,6 +559,48 @@ TEST(a_beam_end_lying_under_a_pile_keeps_its_debris_till_the_pile_goes) {
     CHECK(f.position(lb.b).z() - z0 > 0.1);
 }
 
+TEST(a_loose_beam_end_stops_waking_for_rubble_that_shifts_and_shifts_back) {
+    // A piece of frame lying on the ground, its first beam held down by 3 t at each end, its second sticking up into a
+    // heap that puts 800 kg on its free end, give or take 4 % every second. Each change bends it by a fraction of a
+    // millimetre. Loose, it wakes for the first few and then lets it be; it still takes up a change that matters.
+    // Built in at the far end, it is structure: it follows every change, as before.
+    for (const bool built : {false, true}) {
+        Model m;
+        const Material st = makeSteel();
+        const auto mat = m.addMaterial(st);
+        const auto sec = m.addSection(makeSteelI(st, 0.30, 0.135, 0.0075, 0.012));
+        const auto a = m.addNode({0, 0, 0.15}), b = m.addNode({3, 0, 0.15}), c = m.addNode({5.6, 0, 1.65});
+        m.addMember(a, b, sec, mat, MemberRole::Beam);
+        m.addMember(b, c, sec, mat, MemberRole::Beam);
+        if (built) m.nodes[a].fixed = kFixAll;
+        DynamicSettings ds;
+        ds.groundZ = 0;
+        DynamicFrame f(m, ds);
+        for (std::uint32_t n : {a, b}) f.setNodeAddedMass(n, 3000);
+        f.setNodeAddedMass(c, 800);
+        f.advance(10.0);
+        CHECK(f.atRest());
+        const Eigen::Vector3d c0 = f.position(c);
+        std::vector<double> stepped;  // seconds stepped in each ten of rubble shifting
+        for (int k = 0; k < 60; ++k) {
+            f.setNodeAddedMass(c, k % 2 ? 768 : 832);
+            if (k % 10 == 0) stepped.push_back(0);
+            for (int j = 0; j < 20; ++j) stepped.back() += f.advance(0.05) > 0 ? 0.05 : 0.0;
+        }
+        std::printf("    %s: stepped", built ? "built in" : "loose");
+        for (const double s : stepped) std::printf(" %.1f", s);
+        std::printf(" of each 10 s; the end moved %.3f mm\n", 1e3 * (f.position(c) - c0).norm());
+        // (After 40 s balanceShare has narrowed the share down for both.)
+        const double all = std::accumulate(stepped.begin(), stepped.end(), 0.0);
+        if (built) CHECK(all > 15.0);
+        else CHECK(all < 3.0 && f.atRest());
+        CHECK((f.position(c) - c0).norm() < 0.002);
+        f.setNodeAddedMass(c, 1200);
+        for (int j = 0; j < 100; ++j) f.advance(0.05);
+        CHECK_NEAR(f.nodeAddedMass(c), 1200, 5.0);
+    }
+}
+
 TEST(a_beam_on_the_ground_pushed_inside_friction_does_not_creep) {
     // Pushed sideways at a third of what friction holds, both ends, and kept awake: it stays where it lies.
     Model m;
@@ -941,6 +984,155 @@ TEST(cutting_into_members_weakens_them) {
     // Cut right through, the root lets go and the rest falls away.
     f.setMemberRemaining(0, 0);
     CHECK(f.member(0).failed);
+}
+
+TEST(a_slab_that_stays_when_a_beam_goes_passes_its_load_to_the_beams_it_spans_between) {
+    // One bay, one storey: an edge beam cut out, its slab still spans between the two beams at right angles to it, and
+    // its quarter of the floor's weight goes to them, half to each. Then the beam opposite: they carry the whole slab.
+    // Broken, the slab takes all of it with it.
+    TowerSpec spec;
+    spec.baysX = spec.baysY = 1;
+    spec.floors = 1;
+    Tower t = designSteelTower(spec);
+    t.model.panelBars = t.model.panelDeck = 0;  // a slab that can carry whatever it is left with
+    const Model& m = t.model;
+    DynamicFrame f(m);
+    const double all = f.totalMass();
+    auto length = [&](std::uint32_t i) { return (m.nodes[m.members[i].n1].pos - m.nodes[m.members[i].n0].pos).norm(); };
+    auto steel = [&](std::uint32_t i) { return m.sections[m.members[i].section].massPerLength * length(i); };
+    const std::uint32_t front = t.beams[0], back = t.beams[1], left = t.beams[2], right = t.beams[3];
+    CHECK((m.nodes[m.members[front].n1].pos - m.nodes[m.members[back].n1].pos).cwiseAbs().maxCoeff() > 1.0);
+    f.breakMember(front);
+    f.advance(3.0);
+    CHECK(f.panelActive(0));
+    CHECK_REL(f.totalMass(), all - steel(front), 1e-9);
+    f.breakMember(back);
+    f.advance(3.0);
+    CHECK(f.panelActive(0));
+    CHECK_REL(f.totalMass(), all - steel(front) - steel(back), 1e-9);
+    const double floor = -(m.members[front].lineLoad.z() * length(front) + m.members[back].lineLoad.z() * length(back) +
+                           m.members[left].lineLoad.z() * length(left) + m.members[right].lineLoad.z() * length(right));
+    double carried = 0;
+    for (const std::uint32_t c : t.columns) carried -= f.member(c).axial;
+    double columns = 0;
+    for (const std::uint32_t c : t.columns) columns += steel(c);
+    CHECK_REL(carried, floor + 9.81 * (steel(left) + steel(right) + 0.5 * columns), 0.01);
+    std::printf("    floor %.0f kN; the columns carry %.0f kN with two beams gone\n", floor / 1e3, carried / 1e3);
+    f.breakPanel(0);
+    f.advance(0.01);
+    CHECK_REL(f.totalMass(), steel(left) + steel(right) + columns, 1e-9);
+}
+
+namespace {
+// A one-storey steel tower of 3 x 3 bays, its middle slab's panel, and the beam along each of that panel's edges.
+struct MiddleSlab {
+    Tower t;
+    std::size_t panel = 0;
+    std::array<std::uint32_t, 4> edge{};
+};
+MiddleSlab middleSlab(const TowerSpec& spec) {
+    MiddleSlab ms{designSteelTower(spec), 0, {}};
+    const Model& m = ms.t.model;
+    const std::uint32_t a = ms.t.node(1, 1, 1);
+    for (std::size_t p = 0; p < m.panels.size(); ++p)
+        if (m.panels[p][0] == a) ms.panel = p;
+    for (std::size_t k = 0; k < 4; ++k)
+        for (const std::uint32_t b : ms.t.beams) {
+            const std::uint32_t n = m.panels[ms.panel][k], o = m.panels[ms.panel][(k + 1) % 4];
+            if ((m.members[b].n0 == n && m.members[b].n1 == o) || (m.members[b].n0 == o && m.members[b].n1 == n)) ms.edge[k] = b;
+        }
+    return ms;
+}
+}  // namespace
+
+TEST(a_slab_without_two_opposite_beams_hangs_on_its_deck_between_the_other_two) {
+    // The middle slab of nine, both beams along its deck's ribs cut: one way, 9 m between the other two, it carries
+    // 8 (m + m') / L^2 by bending (its hinge lines at midspan and at both beams), less than its load, and goes down
+    // until its steel, running on into the slabs beyond, takes the rest: load x L^2 / 8 = m + m' + N d. Taken up
+    // suddenly it swings on past that, and stays there (it doesn't spring back).
+    TowerSpec spec;
+    spec.baysX = spec.baysY = 3;
+    spec.floors = 1;
+    MiddleSlab ms = middleSlab(spec);
+    DynamicFrame f(ms.t.model);
+    f.advance(1.0);
+    CHECK(f.panelSag(ms.panel) == nullptr);
+    f.breakMember(ms.edge[0]);
+    f.breakMember(ms.edge[2]);
+    f.advance(6.0);
+    const DynamicFrame::PanelSag* s = f.panelSag(ms.panel);
+    CHECK(s != nullptr && f.panelActive(ms.panel));
+    if (!s) return;
+    const Model& m = ms.t.model;
+    const double L = spec.span, th = m.panelThickness;
+    const double bars = m.panelBars * m.panelBarFy, deck = m.panelDeck * m.panelDeckFy;
+    const double moment = 0.75 * th * bars * 2 + 0.65 * th * deck;
+    CHECK_REL(s->holds, 8 * moment / (L * L), 1e-6);
+    CHECK(s->hangs && s->load > s->holds);
+    // Where it hangs in balance: its steel at 205 GPa up to yield, stretched 2 (d / L)^2.
+    double balance = 0;
+    for (double d = 0; d < 1.0; d += 1e-4) {
+        const double e = 2 * d * d / (L * L);
+        const double n = m.panelBars * std::min(205e9 * e, m.panelBarFy) + m.panelDeck * std::min(205e9 * e, m.panelDeckFy);
+        if (moment + n * d >= s->load * L * L / 8) {
+            balance = d;
+            break;
+        }
+    }
+    std::printf("    %.2f kPa on it, bending carries %.2f; hangs %.0f mm down (in balance at %.0f)\n", s->load / 1e3, s->holds / 1e3,
+                1e3 * s->depth, 1e3 * balance);
+    CHECK(balance > 0.05 && s->depth > balance && s->depth < 2 * balance);
+    CHECK(s->speed == 0);
+    CHECK(f.atRest());
+    // The slab beyond one of its supports broken, nothing holds it there and it falls.
+    std::size_t next = 0;
+    for (std::size_t p = 0; p < m.panels.size(); ++p)
+        if (m.panels[p][0] == ms.t.node(2, 1, 1)) next = p;
+    f.breakPanel(next);
+    f.advance(4.0);
+    CHECK(!f.panelActive(ms.panel));
+}
+
+TEST(a_slab_stays_up_on_its_deck_or_bars_and_falls_on_its_mesh_alone) {
+    // Beams cut from round the middle slab of nine. One along the deck's ribs: they still run from beam to beam, and it
+    // stays up. One that the ribs rest on: only the light mesh runs between the edges left, and it tears and falls. A
+    // concrete floor (0.18 % of bars each way) stays up without one, and hangs without two.
+    TowerSpec spec;
+    spec.baysX = spec.baysY = 3;
+    spec.floors = 1;
+    struct Case { const char* name; int cut[2]; bool concrete, stays; };
+    for (const Case& k : {Case{"steel, a beam along the ribs", {0, -1}, false, true}, Case{"steel, a beam they rest on", {1, -1}, false, false},
+                          Case{"steel, both beams they rest on", {1, 3}, false, false}, Case{"concrete, one beam", {0, -1}, true, true},
+                          Case{"concrete, two opposite", {0, 2}, true, true}}) {
+        MiddleSlab ms = k.concrete ? MiddleSlab{} : middleSlab(spec);
+        if (k.concrete) {
+            TowerSpec cs = concreteTowerSpec();
+            cs.baysX = cs.baysY = 3;
+            cs.floors = 1;
+            MiddleSlab like = middleSlab(spec);
+            ms.t = designConcreteTower(cs);
+            ms.panel = like.panel;
+            const Model& m = ms.t.model;
+            for (std::size_t e = 0; e < 4; ++e)
+                for (const std::uint32_t b : ms.t.beams) {
+                    const std::uint32_t n = m.panels[ms.panel][e], o = m.panels[ms.panel][(e + 1) % 4];
+                    if ((m.members[b].n0 == n && m.members[b].n1 == o) || (m.members[b].n0 == o && m.members[b].n1 == n)) ms.edge[e] = b;
+                }
+        }
+        DynamicFrame f(ms.t.model);
+        f.advance(0.5);
+        for (const int e : k.cut)
+            if (e >= 0) f.breakMember(ms.edge[std::size_t(e)]);
+        double load = 0, holds = 0, depth = 0;
+        for (int j = 0; j < 80; ++j) {
+            f.advance(0.05);
+            if (const auto* s = f.panelSag(ms.panel)) load = s->load, holds = s->holds, depth = s->depth;
+        }
+        const bool up = f.panelActive(ms.panel);
+        std::printf("    %s: %.2f kPa on it, bending carries %.2f, down %.0f mm: %s\n", k.name, load / 1e3, holds / 1e3, 1e3 * depth,
+                    up ? "stays" : "fell");
+        CHECK(up == k.stays);
+    }
 }
 
 TEST(dynamic_fallen_slab_takes_its_load_off_the_beams) {
@@ -1821,6 +2013,7 @@ TEST(a_steel_tower_carries_its_floors_round_any_one_lost_column_and_an_under_des
     struct Lost {
         double sag = 0, fastest = 0;
         int gaveWay = 0;  // members failed, let go or buckled, besides the cut
+        int slabs = 0;    // fallen
     };
     auto lose = [](double under, int i, int j, double seconds) {
         TowerSpec spec;
@@ -1848,20 +2041,22 @@ TEST(a_steel_tower_carries_its_floors_round_any_one_lost_column_and_an_under_des
             const DynamicMemberState& s = f.member(m);
             if (m != cut && (s.failed || s.released[0] || s.released[1] || s.buckled)) ++r.gaveWay;
         }
+        for (std::size_t p = 0; p < t.model.panels.size(); ++p) r.slabs += !f.panelActive(p);
         std::printf("    %scolumn (%d, %d) lost: after %.0f s the roof over it is %.2f m down, fastest node %.3f m/s, %d members "
-                    "gave way\n",
-                    under < 1 ? "under-designed, " : "", i, j, seconds, r.sag, r.fastest, r.gaveWay);
+                    "gave way, %d slabs fell\n",
+                    under < 1 ? "under-designed, " : "", i, j, seconds, r.sag, r.fastest, r.gaveWay, r.slabs);
         return r;
     };
     for (const auto [i, j] : {std::make_pair(2, 2), std::make_pair(2, 0), std::make_pair(0, 0)}) {
         const Lost r = lose(1.0, i, j, 8.0);
-        CHECK(r.gaveWay == 0);
+        CHECK(r.gaveWay == 0 && r.slabs == 0);
         CHECK(r.sag > 0.05 && r.sag < 1.5);
         CHECK(r.fastest < 0.1);
     }
     const Lost weak = lose(0.6, 2, 0, 5.0);
     CHECK(weak.gaveWay > 20);
-    CHECK(weak.sag > 10.0);
+    // The floors round it come down. (Their slabs torn off it, the bare frame over the lost column can stay hanging.)
+    CHECK(weak.sag > 2.0 && weak.slabs >= 20);
 }
 
 TEST(a_heated_member_pushes_on_what_holds_its_ends_and_softens) {
@@ -1924,4 +2119,63 @@ TEST(a_beam_end_a_piece_bears_on_in_turn_settles_in_balance) {
     CHECK(b.atRest());
     CHECK_NEAR(b.displacement(tip).z(), under, 0.005);
     CHECK_NEAR(b.nodeAddedMass(tip), 330.0, 50.0);
+}
+
+TEST(a_column_piece_rocking_in_a_pile_comes_to_rest) {
+    // Two storeys of a felled column lying across a block, as in a notch-felled tower's pile (2026-12-24): what lies on
+    // one end bridges on to the rubble beside it as that end sinks, and the other end rises into the pile, which lies
+    // on it from 10 cm up. (The shares by height are the debris world's there.) It rocked 30 cm every 7 s for good.
+    Model m;
+    const Material st = makeSteel();
+    const auto mat = m.addMaterial(st);
+    const auto sec = m.addSection(makeSteelI(st, 0.31, 0.305, 0.0094, 0.0154));
+    const auto a = m.addNode({-4, 0, 0.95}), mid = m.addNode({0, 0, 0.885}), b = m.addNode({4, 0, 0.82});
+    m.addMember(a, mid, sec, mat, MemberRole::Column);
+    m.addMember(mid, b, sec, mat, MemberRole::Column);
+    DynamicSettings ds;
+    ds.groundZ = 0;
+    DynamicFrame f(m, ds);
+    DynamicFrame::RubbleBox block;
+    block.centre = {0, 0, 0.885 - f.nodeRadius(mid) - 0.1};
+    block.axes = Eigen::Matrix3d::Identity();
+    block.half = {0.4, 0.4, 0.1};
+    DynamicFrame::RubbleBox under = block;  // where the light end lies when it is down
+    under.centre = {4, 0, 0.80 - f.nodeRadius(b) - 0.1};
+    f.updateRubble({{0, block}, {1, under}}, {});
+    auto share = [](double z, std::initializer_list<std::pair<double, double>> at) {
+        const std::pair<double, double>* last = at.begin();
+        if (z <= last->first) return last->second;
+        for (const auto& p : at) {
+            if (z < p.first) return last->second + (p.second - last->second) * (z - last->first) / (p.first - last->first);
+            last = &p;
+        }
+        return last->second;
+    };
+    double lastSwing = 0;
+    const bool trace = std::getenv("DC_ROCK") != nullptr;
+    double lo = 1e9, hi = -1e9, restedAt = -1;
+    for (int k = 0; k < 60 * 90; ++k) {
+        const double za = f.position(a).z(), zb = f.position(b).z();
+        // (Its pieces bridge as the end sinks, and bear on it again only once it is most of the way back up.)
+        const bool up = f.velocity(a).z() > 0.02;
+        const double onA = up ? share(za, {{0.60, 100}, {0.61, 653}, {0.72, 665}, {0.83, 4519}})
+                              : share(za, {{0.657, 15}, {0.811, 1795}, {0.869, 2973}, {0.95, 4519}});
+        const double onB = share(zb, {{0.97, 0}, {1.0, 4985}, {1.10, 7878}, {1.21, 21970}});
+        f.setNodeAddedMass(a, onA);
+        f.setNodeAddedMass(b, 0.8 * onB);
+        f.setNodeAddedMass(mid, 0.2 * onB);
+        f.advance(1.0 / 60);
+        lo = std::min(lo, zb), hi = std::max(hi, zb);
+        if (f.atRest() && restedAt < 0) restedAt = k / 60.0;
+        if (!f.atRest()) restedAt = -1;
+        if (k % 600 == 599) {
+            lastSwing = hi - lo;
+            std::printf("    %d s: swung %.0f mm, carries %.0f kg and %.0f kg%s\n", (k + 1) / 60, 1e3 * lastSwing, f.nodeAddedMass(a), f.nodeAddedMass(b), f.atRest() ? ", at rest" : "");
+            lo = 1e9, hi = -1e9;
+        }
+        if (trace && k % 15 == 0) std::printf("      %.2f a %.3f %.0f/%.0f b %.3f %.0f/%.0f\n", k / 60.0, za, onA, f.nodeAddedMass(a), zb, 0.8 * onB, f.nodeAddedMass(b));
+    }
+    CHECK(f.atRest());
+    CHECK(restedAt >= 0 && restedAt < 60);
+    CHECK(lastSwing < 0.001);
 }

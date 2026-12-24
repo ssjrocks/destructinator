@@ -115,6 +115,7 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     shareLo_.assign(nN, 0.0);
     shareHi_.assign(nN, std::numeric_limits<double>::infinity());
     shareSideAt_.assign(nN, 0.0);
+    shareSideX_ = x_;
     rawTarget_.assign(nN, 0.0);
     shareSide_.assign(nN, 0);
     restPendingMark_.assign(nN, 0);
@@ -141,6 +142,8 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     approach_.assign(nN, 0.0);
     approachGround_.assign(nN, 0.0);
     asleep_.assign(nN, 0);
+    patience_.assign(nN, 1.f);
+    layAt_ = x_;
     quiet_.assign(nN, 0.0f);
     imbalance_.assign(nN, 0.0f);
     sleptAt_.assign(nN, 0.0f);
@@ -240,7 +243,11 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
     for (std::size_t p = 0; p < nP; ++p)
         for (const auto& run : panelEdges_[p])
             for (const std::uint32_t mi : run) ++braced_[mi];
-    floorPanels_.assign(braced_.begin(), braced_.end());
+    panelLoads_.assign(nP, {});
+    for (std::size_t p = 0; p < nP; ++p)
+        for (int k = 0; k < 4; ++k)
+            for (const std::uint32_t mi : panelEdges_[p][k])
+                if (!state_[mi].failed) panelLoads_[p].push_back({mi, std::uint8_t(k), model.members[mi].lineLoad / double(braced_[mi])});
     for (std::size_t i = 0; i < nM; ++i)
         if (braced_[i] && !state_[i].failed) setElementProperties(i);
     // Punching shear of the slab (ACI 318-19 22.6.5.2: 0.33 sqrt(f'c) on a perimeter d/2 out from the load).
@@ -365,35 +372,167 @@ void DynamicFrame::updatePanels() {
             });
         }
         // A slab spans one way between two opposite edges, or both ways.
-        if ((edge[0] && edge[2]) || (edge[1] && edge[3])) continue;
+        const bool across[2] = {edge[0] && edge[2], edge[1] && edge[3]};
+        if (across[0] || across[1]) {
+            // What it put on members no longer whole goes to the edges it still spans between, half to each. (Gone with
+            // the member, as it was, a cut beam took a quarter of its slabs' weight off the building while they stayed.)
+            double lost = 0;
+            Eigen::Vector3d dir = Eigen::Vector3d::Zero();
+            std::vector<EdgeLoad>& on = panelLoads_[p];
+            for (std::size_t j = 0; j < on.size();) {
+                const std::uint32_t mi = on[j].member;
+                const bool gone = state_[mi].failed;
+                if (!gone && el_[mi].n0 == model_.members[mi].n0 && el_[mi].n1 == model_.members[mi].n1) {
+                    ++j;
+                    continue;
+                }
+                const Eigen::Vector3d force = el_[mi].L0 * on[j].w;
+                lost += force.norm(), dir += force;
+                if (!gone) addLineLoad(mi, -on[j].w);  // (hanging from its other end; a failed one left with its load)
+                on[j] = on.back();
+                on.pop_back();
+            }
+            if (model_.panelBars > 0 || model_.panelDeck > 0) {
+                std::uint8_t freeEdges = 0;
+                for (int k = 0; k < 4; ++k)
+                    if (!edge[k]) freeEdges |= std::uint8_t(1u << k);
+                if (freeEdges) {
+                    const auto it = std::find_if(sagging_.begin(), sagging_.end(), [p](const PanelSag& s) { return s.panel == p; });
+                    PanelSag& s = it == sagging_.end() ? sagging_.emplace_back() : *it;
+                    s.panel = std::uint32_t(p), s.freeEdges = freeEdges;
+                }
+            }
+            if (lost > 0) {
+                const int first = across[0] ? 0 : 1;
+                for (const int k : {first, first + 2}) {
+                    double length = 0;
+                    for (const std::uint32_t mi : panelEdges_[p][k]) length += el_[mi].L0;
+                    const Eigen::Vector3d w = 0.5 / length * dir;
+                    for (const std::uint32_t mi : panelEdges_[p][k]) {
+                        addLineLoad(mi, w);
+                        on.push_back({mi, std::uint8_t(k), w});
+                    }
+                }
+            }
+            continue;
+        }
         panelActive_[p] = 0;
         for (const std::uint32_t mi : panelMembers_[p]) removeMember(mi, FailureMode::None, DynamicEvent::Kind::Removed);
+        dropPanelLoad(p);
         for (const auto& run : panelEdges_[p])
             for (const std::uint32_t mi : run) {
-                // The slab falls (it becomes debris): its floor load and mass leave the beams it bore on, each of
-                // which carried an equal share for every slab it bordered.
-                if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);
                 if (braced_[mi] == 0) continue;
                 if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
             }
     }
 }
 
-void DynamicFrame::dropFloorLoad(std::uint32_t i, double share) {
-    const Eigen::Vector3d& w = model_.members[i].lineLoad;
+const DynamicFrame::PanelSag* DynamicFrame::panelSag(std::size_t p) const {
+    for (const PanelSag& s : sagging_)
+        if (s.panel == p) return panelActive_[p] ? &s : nullptr;
+    return nullptr;
+}
+
+void DynamicFrame::advanceSag(double dt) {
+    // A slab that has lost an edge carries its load as a plastic plate: hinge lines (yield lines, as in Johansen's
+    // method) at the edges it still bears on and, sagging, from the corners at its whole far edge (if that is left) to
+    // the middle of the free one; rigid between them. The lowest load over the lines' layouts is what it carries. Past
+    // that it goes down, one unknown, its free edge's middle; and if the slabs beyond both its supports hold it, the
+    // steel running through stretches and it hangs (tensile membrane action). It only ever goes down (hinge lines take
+    // no elastic spring back), stops where it hangs, and past kTear of its span is torn through and falls.
+    constexpr double kTear = 0.07;      // of the span: its steel stretched 1 % along its length (an estimate: welded wire
+                                        // and lapped bars strain a few per cent, but only at the cracks)
+    constexpr double kSteelE = 205e9;   // Pa
+    const double t = model_.panelThickness, g = model_.gravity.norm();
+    // Moments per metre (N): bars and deck at yield, 0.75 and 0.65 of the thickness from the concrete's push.
+    const double bars = 0.75 * t * model_.panelBars * model_.panelBarFy, deck = 0.65 * t * model_.panelDeck * model_.panelDeckFy;
+    std::vector<std::uint32_t> torn;
+    for (std::size_t i = 0; i < sagging_.size();) {
+        PanelSag& s = sagging_[i];
+        const std::size_t p = s.panel;
+        if (!panelActive_[p]) {
+            s = sagging_.back();
+            sagging_.pop_back();
+            continue;
+        }
+        ++i;
+        const auto& c = model_.panels[p];
+        double down = 0;
+        bool stands = true;
+        for (const std::uint32_t n : c) down -= 0.25 * v_[n].z(), stands = stands && supported_[n];
+        // Its supports falling, there is less for it to carry (averaged over 50 ms: they also ring).
+        if (s.started) s.falling += dt / (0.05 + dt) * ((down - s.corners) / dt - s.falling);
+        s.corners = down, s.started = true;
+        if (!stands || g <= 0) {  // part of a piece that has come down: it lies on whatever that lies on
+            s.speed = 0;
+            continue;
+        }
+        const int k0 = (s.freeEdges & 5u) ? 1 : 0;  // it spans from edge k0 to edge k0 + 2
+        const double a = 0.5 * ((x0_[c[(k0 + 2) % 4]] - x0_[c[(k0 + 1) % 4]]).norm() + (x0_[c[(k0 + 3) % 4]] - x0_[c[k0]]).norm());
+        const double b = 0.5 * ((x0_[c[(k0 + 1) % 4]] - x0_[c[k0]]).norm() + (x0_[c[(k0 + 3) % 4]] - x0_[c[(k0 + 2) % 4]]).norm());
+        double force = 0;
+        for (const EdgeLoad& l : panelLoads_[p]) force += l.w.norm() * el_[l.member].L0;
+        const double q = force / (a * b), mu = q / g;
+        auto beyond = [&](int k) {  // whether another slab goes on over edge k
+            const auto& run = panelEdges_[p][std::size_t(k)];
+            return !run.empty() && std::all_of(run.begin(), run.end(), [&](std::uint32_t mi) { return braced_[mi] > 1; });
+        };
+        const bool on0 = beyond(k0), on1 = beyond(k0 + 2);
+        s.hangs = on0 && on1;
+        // Steel along the span (the deck's ribs run along the panel's first edge: from edge 3 to edge 1).
+        const double sag = bars + (k0 == 1 ? deck : 0.0), across = bars + (k0 == 1 ? 0.0 : deck);
+        const double inner = 4 * b / a * sag + 2 * b / a * bars * (double(on0) + double(on1));
+        const std::uint8_t others = std::uint8_t(5u << (1 - k0));
+        const bool both = (s.freeEdges & others) == others;
+        double y = 0, volume = 0.5 * a * b, bend = inner;  // y: how far the back region reaches from the whole far edge
+        if (!both) {
+            const int far = (s.freeEdges & (1u << (1 - k0))) ? 3 - k0 : 1 - k0;
+            const double turn = across + (beyond(far) ? bars : 0.0);
+            double best = std::numeric_limits<double>::infinity();
+            for (int j = 4; j <= 20; ++j) {
+                const double yj = 0.05 * j * b, work = inner + turn * a / yj, v = a * yj / 3 + 0.5 * a * (b - yj);
+                if (work / v < best) best = work / v, y = yj, volume = v, bend = work;
+            }
+        }
+        s.load = q, s.holds = bend / volume;
+        const double mass = mu * (a * y / 6 + a * (b - y) / 3);  // the mass, by the square of its share of the sag
+        double hold = bend;
+        if (s.hangs) {
+            const double strain = 2 * (s.depth / a) * (s.depth / a);
+            const double pull = model_.panelBars * std::min(kSteelE * strain, model_.panelBarFy) +
+                                (k0 == 1 ? model_.panelDeck * std::min(kSteelE * strain, model_.panelDeckFy) : 0.0);
+            hold += pull * 4 * s.depth / a * (y / 3 + b - y);
+        }
+        const double push = std::max(0.0, q * (1 - s.falling / g)) * volume;
+        if (mass <= 0) continue;
+        s.speed = std::max(0.0, s.speed + dt * (push - hold) / mass);
+        s.depth += dt * s.speed;
+        if (s.speed > settings_.restSpeed) quietTime_ = 0;
+        if (s.depth > kTear * a) torn.push_back(std::uint32_t(p));
+    }
+    for (const std::uint32_t p : torn) breakPanel(p);
+}
+
+void DynamicFrame::dropPanelLoad(std::size_t p) {
+    // The slab falls (it becomes debris): its floor load and mass leave the members it bore on.
+    for (const EdgeLoad& l : panelLoads_[p])
+        if (!state_[l.member].failed) addLineLoad(l.member, -l.w);
+    panelLoads_[p].clear();
+}
+
+void DynamicFrame::addLineLoad(std::uint32_t i, const Eigen::Vector3d& dw) {
     const double g = model_.gravity.norm();
-    const double dm = g > 0 ? share * std::max(0.0, w.dot(model_.gravity / g)) / g : 0.0;
+    const double dm = g > 0 ? dw.dot(model_.gravity / g) / g : 0.0;
     Element& e = el_[i];
     wakeNode(e.n0);
     wakeNode(e.n1);
-    const Eigen::Vector3d dw = share * w;
-    e.wDist -= dw;
-    lineMass_[i] = std::max(0.0, lineMass_[i] - dm);
+    e.wDist += dw;
+    lineMass_[i] = std::max(0.0, lineMass_[i] + dm);
     const double half = 0.5 * dm * e.L0;
     for (std::uint32_t n : {e.n0, e.n1}) {
-        m_[n] = std::max(0.0, m_[n] - half);
-        physicalJ_[n] = std::max(0.0, physicalJ_[n] - half * e.L0 * e.L0 / 12.0);
-        fext_[n] -= 0.5 * e.L0 * dw;
+        m_[n] = std::max(0.0, m_[n] + half);
+        physicalJ_[n] = std::max(0.0, physicalJ_[n] + half * e.L0 * e.L0 / 12.0);
+        fext_[n] += 0.5 * e.L0 * dw;
     }
     stabilityDirty_ = true;
 }
@@ -671,6 +810,7 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     shareLo_.push_back(0.0);
     shareHi_.push_back(std::numeric_limits<double>::infinity());
     shareSideAt_.push_back(0.0);
+    shareSideX_.push_back(x_.back());
     rawTarget_.push_back(0.0);
     shareSide_.push_back(0);
     restPendingMark_.push_back(0);
@@ -697,6 +837,8 @@ std::uint32_t DynamicFrame::addNodeCopy(std::uint32_t from) {
     approach_.push_back(approach_[from]);
     approachGround_.push_back(approachGround_[from]);
     asleep_.push_back(0);
+    patience_.push_back(1.f);
+    layAt_.push_back(x_.back());
     quiet_.push_back(0.0f);
     imbalance_.push_back(0.0f);
     sleptAt_.push_back(0.0f);
@@ -890,8 +1032,9 @@ void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
     const double limit = std::max(1.0, 0.02 * (m_[node] + addedMass_[node]));
     if (asleep_[node]) {
         // Held in balance (balanceShare), it keeps that share while the debris world's share stays as it was.
-        const bool same = std::abs(kg - rawTarget_[node]) <= limit;
-        if (debrisChange(node, addedMass_[node], same ? std::clamp(kg, shareLo_[node], shareHi_[node]) : kg) <= limit) {
+        const double change = std::max(1.0, patience(node) * limit);
+        const bool same = std::abs(kg - rawTarget_[node]) <= change;
+        if (debrisChange(node, addedMass_[node], same ? heldShare(node, kg) : kg) <= change) {
             addedTarget_[node] = addedAverage_[node] = addedMass_[node];  // as for forces: held as it fell asleep with
             return;
         }
@@ -903,7 +1046,7 @@ void DynamicFrame::setNodeAddedMass(std::uint32_t node, double kg) {
         balanceShare(node, kg, limit);
     }
     rawTarget_[node] = kg;
-    addedTarget_[node] = std::clamp(kg, shareLo_[node], shareHi_[node]);  // the node takes it up as it steps (moveNodes)
+    addedTarget_[node] = heldShare(node, kg);  // the node takes it up as it steps (moveNodes)
     if (settings_.addedMassAverage <= 0) addedAverage_[node] = addedTarget_[node];
     if (settings_.addedMassTime <= 0) addedMass_[node] = addedAverage_[node];
     // A frame at rest isn't stepped: idle() averages it as a step would, and wakes the frame once the average has
@@ -921,9 +1064,16 @@ void DynamicFrame::balanceShare(std::uint32_t n, double kg, double limit) {
     // beam's free end went 2 cm either way under a share that flipped between 0 and 977 kg. Touching, it holds up
     // as much as it balances. So a slow node whose share turns from more than it carries to less and back within
     // kBalanceTime keeps between what it carried at the last two turns; each turn narrows that, and it settles.
-    constexpr double kBalanceSpeed = 0.2;  // m/s: faster, it is falling, and what lands on it is real
-    constexpr double kBalanceTime = 5.0;   // s
-    if (v_[n].squaredNorm() > kBalanceSpeed * kBalanceSpeed) {
+    //
+    // Part of nothing that stands, it swings wider and slower: a felled column lying across a block in the notch's
+    // pile rocked 30-70 cm every 5-10 s at up to 1.2 m/s, its light end rising through 17 t before it felt it, in 5 of
+    // 28 runs for good. So there it may take longer and move faster, as long as it comes back to where it was.
+    const bool loose = !supported_[n];
+    const double kBalanceSpeed = loose ? 2.0 : 0.2;  // m/s: faster, it is falling, and what lands on it is real
+    const double kBalanceTime = loose ? 12.0 : 5.0;  // s
+    constexpr double kSwing = 1.0;                   // m from its last turn: further, it has fallen or been moved
+    const bool away = loose && shareSide_[n] != 0 && (x_[n] - shareSideX_[n]).squaredNorm() > kSwing * kSwing;
+    if (away || v_[n].squaredNorm() > kBalanceSpeed * kBalanceSpeed) {
         unbalance(n);
         shareSide_[n] = 0;
         return;
@@ -942,6 +1092,7 @@ void DynamicFrame::balanceShare(std::uint32_t n, double kg, double limit) {
     }
     shareSide_[n] = side;
     shareSideAt_[n] = time_;
+    shareSideX_[n] = x_[n];
 }
 
 void DynamicFrame::idle(double seconds) {
@@ -954,7 +1105,7 @@ void DynamicFrame::idle(double seconds) {
             addedAverage_[n] += seconds / (settings_.addedMassAverage + seconds) * gap;
             if (std::abs(gap) <= std::max(0.1, 1e-3 * (m_[n] + addedTarget_[n]))) addedAverage_[n] = addedTarget_[n];
         }
-        if (debrisChange(n, massWake_[n], addedAverage_[n]) > std::max(1.0, 0.02 * (m_[n] + massWake_[n]))) {
+        if (debrisChange(n, massWake_[n], addedAverage_[n]) > std::max(1.0, 0.02 * patience(n) * (m_[n] + massWake_[n]))) {
             ++wakeStats_.mass;
             wakeStats_.massNode = n;
             wakeStats_.massRested = massWake_[n];
@@ -1939,7 +2090,7 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
                 // Asleep, it wakes once the average has moved as far as setNodeAddedMass's threshold: a change of
                 // the share that comes and goes within a few steps (a piece in the heap above settling again) leaves
                 // it be. In the 30-storey drop most of the changes that woke sleeping nodes went back within 0.5 s.
-                if (debrisChange(std::uint32_t(n), addedMass_[n], addedAverage_[n]) <= std::max(1.0, 0.02 * (m_[n] + addedMass_[n]))) {
+                if (debrisChange(std::uint32_t(n), addedMass_[n], addedAverage_[n]) <= std::max(1.0, 0.02 * patience(n) * (m_[n] + addedMass_[n]))) {
                     v_[n].setZero();
                     w_[n].setZero();
                     continue;
@@ -2075,7 +2226,7 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
         // lying on the ground under 17 t woke 118 times in two minutes, each time its load had changed by the wake
         // threshold, half a percent of it, as the frame round it settled by micrometres; and the frame of the tower
         // cut along one side never came to rest.) A slab keeps its spring: what it pushes with goes to its corners.
-        const double wa = settings_.wakeAcceleration;
+        const double wa = settings_.wakeAcceleration * patience(n);
         Eigen::Vector3d fRes = f - fDamp - fMemberDamp - fGround - fRubble,
                         mRes = mom - mDamp - mMemberDamp - mGround - mRubble;
         const bool slab = hasContact_[n] && contact_[n].fn > 0;
@@ -2135,11 +2286,13 @@ std::array<long, 11> DynamicFrame::moveNodes(std::size_t begin, std::size_t end,
                 // average over 0.5 s, as a sleeping node judges it: the share now, which a heap of rubble changes
                 // by a few per cent from one step to the next, kept nodes under the walk-up's heap awake for
                 // minutes, and the whole frame stepping.)
-                const double settle = std::max(1.0, 0.02 * (m_[n] + addedMass_[n]));
+                const double settle = std::max(1.0, 0.02 * patience(n) * (m_[n] + addedMass_[n]));
                 if (quiet_[n] >= settings_.nodeRestTime && balanced && debrisChange(std::uint32_t(n), addedMass_[n], addedAverage_[n]) <= settle) {
                     ++sleeps;
                     sleptAt_[n] = float(time_);
                     asleep_[n] = 1;
+                    patience_[n] = (x_[n] - layAt_[n]).squaredNorm() < kLaySame * kLaySame ? std::min(kMostPatience, 2.f * patience_[n]) : 1.f;
+                    layAt_[n] = x_[n];
                     // (What is left of its debris still to come, under the threshold, it keeps: it takes it up as the
                     // frame comes to rest, or wakes for it once the average has moved past the threshold. Dropped
                     // here, a light node lost up to 1 kg of a steady load for good.)
@@ -2310,6 +2463,7 @@ void DynamicFrame::step(double dt) {
         }
         quietTime_ = 0.0;
     }
+    if (!sagging_.empty()) advanceSag(dt);
     lap(times.rest, t);
 }
 
@@ -2565,9 +2719,9 @@ void DynamicFrame::breakPanel(std::size_t p) {
     if (p >= panelActive_.size() || !panelActive_[p]) return;
     panelActive_[p] = 0;
     for (const std::uint32_t mi : panelMembers_[p]) removeMember(mi, FailureMode::None, DynamicEvent::Kind::Removed);
+    dropPanelLoad(p);
     for (const auto& run : panelEdges_[p])
         for (const std::uint32_t mi : run) {
-            if (floorPanels_[mi] > 0 && !state_[mi].failed) dropFloorLoad(mi, 1.0 / floorPanels_[mi]);
             if (braced_[mi] == 0) continue;
             if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
         }

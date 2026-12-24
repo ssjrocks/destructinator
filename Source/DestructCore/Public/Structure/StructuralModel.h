@@ -199,6 +199,11 @@ struct DC_API Model {
     MaterialKind panelMaterial = MaterialKind::ReinforcedConcrete;
     double panelDensity = 2400.0;
     double panelPunch = 0.0;
+    // The slabs' steel, m^2 per m of width: bars each way, and a composite deck's sheet along each panel's first edge
+    // (its ribs' way). A slab that has lost an edge bends on these over the edges it has left, and hangs on them
+    // (DynamicFrame::panelSag). None: it spans whatever it is left with (floors whose strips or joists are members).
+    double panelBars = 0.0, panelBarFy = 420e6;
+    double panelDeck = 0.0, panelDeckFy = 275e6;
     // The slabs sit on their beams: mid-plane this far above the plane of the corner nodes, m.
     double panelLift = 0.0;
     Eigen::Vector3d gravity{0.0, 0.0, -9.81};

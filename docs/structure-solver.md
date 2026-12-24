@@ -184,6 +184,13 @@ its weight to the columns within 2 %. In the 30-storey drop (`dc_stepprobe 30 6`
 nodes still carrying mass are asleep 31 s after the cut, against 850 without the friction allowance, and the frame
 costs 4.0 ms a 1/60 s of simulation there instead of 8 ms.
 
+A loose node woken and asleep again within 5 mm of where it lay was woken for nothing: each time doubles the change in
+its debris and the force left over that wake it, up to 8 times as much, until it moves further (`patience`). With the
+thresholds fixed, beam ends under a settling heap woke 50 to 130 times in two minutes, moving under a millimetre each
+time. What still stands keeps to the thresholds as they are. With this and the balance rule for loose parts above, the
+pile of the notch-felled 10-storey tower came to rest in all of 18 runs, in 18 to 83 s (2026-12-24); before, 3 in 20
+hadn't after 120 s.
+
 **Debris on the frame, in a pile.** Each piece passes its weight, and what lies on it, to what holds it up: the
 structure and pieces below it that it touches, each by how much that contact points up (highest pieces first).
 Only the points of a contact within 2 mm, or closing fast enough to meet within the step, hold a piece up, and its
@@ -193,7 +200,10 @@ across two floors took a third of it. A piece that rested on something less than
 contact range of it, in a low bounce, still rests on it. A slow node that a piece bears on and lets go of in turn as
 it moves (a long beam's free end just under the edge of a piece lying on rubble) keeps its share between what it
 carried at the last two turns, and settles at the share it balances: given the piece's whole share or none, it swung
-for good (`balanceShare`).
+for good (`balanceShare`). Part of something nothing holds up, a node may move faster (2 m/s) and take longer between
+turns (12 s) and still count, within a metre of its last turn, and heads for the middle of the two: a felled column
+lying across a block in the notch's pile rocked 30-70 cm every 5-10 s, its light end rising through 17 t of pile before
+it felt them.
 A piece with nothing below it (wedged between others) leaves its weight to its pile, shared over the pile's
 structure supports. Shared over a whole pile by contact count instead, a beam in a heap carried as much of the
 heap as the floor under it. Once it was shared among everything a pile rests on by contact, so a beam end moving
@@ -330,6 +340,20 @@ into a lost column stretch and carry it as cables (catenary action).
   twice the seismic values. The tower has RBS-type connections, less about 0.01 rad of the beam's own elastic turn.
   (At 0.08 rad, a WUF-B frame's, the beams over a lost interior column let go before they can hang, and the bays fall.)
 
+- **A slab that has lost an edge** (`DynamicFrame::panelSag`, 2026-12-24). The beam cut, or let go, the slab's weight
+  on it passes to the two opposite edges it still spans between, half to each (before, a quarter of the slab left the
+  building with the beam while the slab stayed). There it carries its load as a plastic plate, by the lowest of the
+  hinge-line layouts (Johansen's yield lines) over the three or two edges it has: for a square bay 14.1 or 8 times
+  (m + m') / L². m is the bars each way and, along its ribs, the composite deck's sheet (20 gage, 0.91 mm, at 275 MPa:
+  estimates), at 0.75 and 0.65 of the thickness; m' the bars over an edge the next slab goes on beyond. Past that it
+  sags, one unknown, its mass moving with it, and if the slabs beyond both its supports hold it there, its steel
+  stretches and it hangs: load L² / 8 = m + m' + N d. At 7 % of its span (1 % of stretch, an estimate) it tears
+  through and falls. A slab with nothing beyond a support can't hang from it, so a corner bay's falls sooner.
+  In the steel tower (9 m bays, 5.25 kPa) a slab whose beam along the ribs is cut stays up flat; without both of those
+  it hangs 0.22 m down on its deck; without the beam the ribs rest on, it has only its light mesh, and falls. The
+  concrete tower's, with 0.18 % of bars each way, stays up without one beam and hangs 0.48 m down without two.
+  The game draws it flat still.
+
 Results, `dc_collapse 8 i j [options]`, at the towers' own loads (D + 0.5 L):
 
 | Tower | Cut | Result |
@@ -340,7 +364,7 @@ Results, `dc_collapse 8 i j [options]`, at the towers' own loads (D + 0.5 L):
 | | two lines (10 of 25, `rows=2`) | the part over them hangs on the next line, pulled 4 m in, and leans the back 2.7 m toward the cut; that line's columns buckle under it, and the whole tower comes down in its own footprint: the pile 7.9 m high, 96 of its 160 slabs whole, at rest by 31 s (before static friction on slabs, when what landed on a floor slid off it, 69 slabs; with it, 136 and 4.8 m before the steps of an advance were made equal: which floors break turns on the smallest change). Without the slabs' struts the two lines dropped and the rest stood untouched |
 | | a felling notch (`wedge=3`: the front line cut on 3 storeys, the next on 2, the next on 1) | the whole tower comes down toward the cut, the back rows' roof landing 9.7-9.9 m out (`wedge=4`, 19 m), at rest by 29-30 s. Without the struts the back two lines stood untouched |
 | the same, designed for 0.6 of its loads (`under=0.6`) | interior, corner | stand |
-| | edge | the columns beside it buckle and the bays round it fall |
+| | edge | the columns beside it buckle, 40 of the 160 slabs, those round it, fall, and the bare frame stays hanging (with slabs that couldn't tear off it, and kept loading it, the whole of it came down) |
 | 30-storey steel | interior (3, 3), (1, 1); edge (3, 0), (1, 0); corner (0, 0) | stands (at most 0.8 m/s anywhere) |
 | 10-storey concrete | interior (2, 2) | stands |
 | | edge (2, 0), corner (0, 0) | the beams over it let go in bending, and the bays round it fall: 2 bays of each floor for the edge |
@@ -349,7 +373,7 @@ The check of GSA 2016 and UFC 4-023-03 (nonlinear dynamic, the column taken out 
 1.2 D + 0.5 L; `gsa` in `dc_collapse`) is a core test,
 `a_steel_tower_carries_its_floors_round_any_one_lost_column_and_an_under_designed_one_does_not`: the steel tower's
 roof over the lost column is 0.91, 0.93 and 0.95 m down after 8 s for an interior, an edge and a corner column, at
-rest and nothing else given way; designed for 0.6 of its loads, an edge column's loss brings 11 m of it down and 477
+rest and nothing else given way; designed for 0.6 of its loads, an edge column's loss brings the 40 slabs round it down and 179
 members give way. The concrete tower doesn't pass: at 1.2 D + 0.5 L the ends of the beams over a lost interior
 column fail in shear at once (40 of them in 0.5 s) and the bays round it fall. It is designed for gravity alone;
 an alternate-path design would give it more stirrups and continuous bottom bars, which `designConcreteTower` doesn't
@@ -632,11 +656,12 @@ use, fitted to the footprint and designed by analysis in `FrameSolver` (docs/arc
 
 ## Not realistic yet
 
-- **Floor slabs are only diaphragms.** Their strength in their own plane is there (struts, above), and the struts,
-  pinned, hang as cables once tilted, but a slab doesn't bend: it can't span over a lost beam or act with its beams
-  as a composite section. Its strength as a hanging membrane is its mesh's alone (a composite deck's steel sheet
-  isn't counted). In NIST's column-loss studies a composite floor adds markedly to what its frame carries, so a lost
-  column is on the safe side here.
+- **A whole slab doesn't bend.** On all four of its edges it is only a diaphragm (struts, above), which hang as cables
+  once tilted; one that has lost an edge bends and hangs (above). No slab acts with its beams as a composite section,
+  and the struts have the mesh's strength alone, without a composite deck's sheet. In NIST's column-loss studies a
+  composite floor adds markedly to what its frame carries, so a lost column is on the safe side here.
+- A sagging slab's pull isn't felt by the beams it hangs from, what lies on it doesn't add to its load, nodes meet it
+  as if it were flat, and the filler beams a steel floor has between its main ones aren't there to help it.
 - Members don't collide with each other, only nodes with slabs, the ground and frozen rubble: a falling beam
   passes through a column, and debris lands on the nodes it hits, not along its whole length. Rubble still
   moving (not frozen) doesn't hold nodes up: they sink through it until it freezes.

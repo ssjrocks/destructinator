@@ -431,6 +431,18 @@ public:
     void memberFrame(std::uint32_t i, Eigen::Vector3d& a, Eigen::Vector3d& b, Eigen::Matrix3d& axes) const;
     // Whether a floor panel still has beams to span between (two opposite edges connected), and is unbroken.
     bool panelActive(std::size_t p) const { return panelActive_[p] != 0; }
+    // A slab that has lost an edge, sagging between the two opposite edges it spans: how far its lowest line hangs below
+    // them, m, how fast it goes, and the edges it hangs free along (bit k: panel corner k to k + 1). Null: flat.
+    struct PanelSag {
+        std::uint32_t panel = 0;
+        std::uint8_t freeEdges = 0;
+        double depth = 0, speed = 0;
+        double load = 0, holds = 0;  // N/m^2 on it, and what it carries by bending alone
+        bool hangs = false;          // held at both ends by the slabs beyond: it can hang on its steel
+        double corners = 0, falling = 0;  // its corners' mean speed down, m/s, and that speed's rate, m/s^2, averaged
+        bool started = false;
+    };
+    const PanelSag* panelSag(std::size_t p) const;
     // A panel's own members (Member::panel: its struts in the floor's plane), gone once it is.
     const std::vector<std::uint32_t>& panelMembers(std::size_t p) const { return panelMembers_[p]; }
     // A folded member's kink, where it is now (false: not folded).
@@ -572,7 +584,7 @@ private:
     void removeMember(std::uint32_t i, FailureMode why, DynamicEvent::Kind kind);
     std::uint32_t addNodeCopy(std::uint32_t from);
     void updatePanels();
-    void dropFloorLoad(std::uint32_t member, double share);
+    void addLineLoad(std::uint32_t i, const Eigen::Vector3d& dw);  // N/m, with its mass
 
     Model model_;
     DynamicSettings settings_;
@@ -641,7 +653,18 @@ private:
     std::vector<std::uint8_t> panelActive_;
     std::vector<std::vector<std::uint32_t>> panelMembers_;  // per panel: members of it (Member::panel)
     std::vector<std::uint8_t> braced_;      // per member: active panels it edges (the slab braces it)
-    std::vector<std::uint8_t> floorPanels_; // per member: panels it edged at the start (shares of its floor load)
+    // What each panel puts on its edge members now, N/m. At the start each member carries an equal share of its floor
+    // load for every panel it edges; when it goes and the panel stays, its share passes to the edges the panel spans
+    // between; when the panel goes, all of it goes.
+    struct EdgeLoad {
+        std::uint32_t member;
+        std::uint8_t edge;  // of the panel, 0-3
+        Eigen::Vector3d w;
+    };
+    std::vector<std::vector<EdgeLoad>> panelLoads_;
+    void dropPanelLoad(std::size_t p);
+    std::vector<PanelSag> sagging_;  // the active panels that have lost an edge
+    void advanceSag(double dt);
     double punchStress_ = 0, punchDepth_ = 0;
     std::vector<std::uint8_t> hasContact_;
     // Per node, how far it has crushed into the slab it rests on (m): crushed boards don't push back.
@@ -662,6 +685,17 @@ private:
         if (n < asleep_.size() && asleep_[n]) ++nodeWakes_.other, tallyWake(n, 4);
         if (n < asleep_.size()) asleep_[n] = 0, quiet_[n] = 0;
     }
+    // A node of a part nothing holds up (rubble) that woke and fell asleep again within kLaySame of where it lay was
+    // woken for nothing: each time doubles the change in its debris, and the acceleration left over, that wake it, up to
+    // kMostPatience; having moved further, it starts again from 1. (With the thresholds fixed, loose beam ends under a
+    // settling heap woke 50 to 130 times in two minutes, moving under a millimetre each time and stirring the heap,
+    // whose shifting weight woke the next: 3 of 20 felled towers weren't at rest two minutes after the cut.) What is
+    // still held up keeps to the thresholds as they are.
+    static constexpr float kMostPatience = 8.f;
+    static constexpr double kLaySame = 0.005;  // m
+    std::vector<float> patience_;
+    std::vector<Eigen::Vector3d> layAt_;  // where it last fell asleep
+    double patience(std::size_t n) const { return supported_[n] ? 1.0 : double(patience_[n]); }
     NodeWakes nodeWakes_;
     std::vector<float> imbalance_;  // per node, at its last step: the acceleration the balance test found (m/s^2)
     struct TraceExtra {  // what moveNodes found for a traced node, for its trace sample
@@ -733,6 +767,14 @@ private:
     // beam ends lying under it by 2-5 % thousands of times a minute; each change woke the end and its neighbours.)
     void balanceShare(std::uint32_t n, double kg, double limit);
     void unbalance(std::uint32_t n) { shareLo_[n] = 0, shareHi_[n] = std::numeric_limits<double>::infinity(); }
+    // The share a node heads for when the debris world gives it kg: kept within its balance. Of a part nothing holds
+    // up, once it has turned both ways, a share outside is the middle of the two: each turn halves what is left.
+    double heldShare(std::uint32_t n, double kg) const {
+        const double lo = shareLo_[n], hi = shareHi_[n];
+        if (kg >= lo && kg <= hi) return kg;
+        return !supported_[n] && lo > 0 && std::isfinite(hi) ? 0.5 * (lo + hi) : std::clamp(kg, lo, hi);
+    }
+    std::vector<Eigen::Vector3d> shareSideX_;  // where it was at its last turn
     double debrisChange(std::uint32_t n, double from, double to) const {
         const bool lying = n < groundTouch_.size() && n < rubbleTouch_.size() && (groundTouch_[n] || rubbleTouch_[n]);
         if (lying && (to >= from || keepsDebris(n, to))) return 0.0;

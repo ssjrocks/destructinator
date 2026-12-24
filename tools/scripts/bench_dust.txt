@@ -1,0 +1,26 @@
+# Frame-time benchmark with dust (docs/effects.md): three buildings brought down at once, seen from 150 m, so three
+# dust boxes step and draw together: the 10-storey steel tower (building 0) felled with the notch of notch.txt, all 49
+# ground columns of the 30-storey steel tower (building 1) cut as in bench_drop30.txt, and the concrete block of flats
+# (building 4) felled toward its front with the notch of block.txt. 40 s from the cuts.
+# Run uncapped: tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench_dust.txt
+# Without dust, for the difference: put "exec dc.Dust 0" before the cuts.
+waitshaders 600
+cam -50 -150 40 5 45
+wait 4
+exec csvprofile start
+wait 0.5
+cutrange 0 4 4 0 4 0 2
+cutrange 0 3 3 0 4 0 1
+cutrange 0 2 2 0 4 0 0
+cutrange 1 0 6 0 6 0 0
+cutrange 4 7 7 0 5 0 2
+cutrange 4 0 6 0 2 0 2
+wait 10
+dust
+wait 15
+dust
+wait 15
+exec csvprofile stop
+dust
+wait 2
+quit

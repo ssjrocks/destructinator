@@ -90,6 +90,20 @@ Shift and the mouse wheel change the setting of the tool in hand (docs/tools.md 
 - **What is left:** a piece that knocks the player aside isn't slowed by them, and nothing hurts the player yet.
   Riding a moving piece is left to Unreal's based movement and isn't checked.
 
+## 2026-12-24: dust as coarse simulated air in boxes that follow their cloud, ray-marched; rubble without bodies
+
+- **A volume, simulated.** A collapse's dust has to rise with its heat, roll out along the ground, drift with the
+  wind and settle over minutes, at the scale of a city block, with several towers at once. Sprites can't spread or
+  settle as a cloud does; volumetric fog has no flow. So each falling building gets a box of coarse air (64 cells
+  across, 2.5-12 m each), with heat and two sizes of dust, stepped on a worker 20 times a second; the box follows its
+  cloud. Mixing finer than the cells is modelled (surface-layer eddies, Smagorinsky), not resolved. Measured: about
+  0.5 ms of GPU and 0.5 ms of game thread at the median for three collapses at once (docs/effects.md).
+- **Drawn by a ray march that composites the dust over the scene itself, at full opacity.** Unreal 5.9's
+  Substrate conversion hides the scene behind an unlit translucent material wherever its opacity is between 0 and
+  1, in every blend mode tried, which drew thin dust black. Cost: translucent things behind the dust are covered
+  by it. Revisit when the engine's handling changes.
+- **Rubble as instanced particles**, not rigid bodies: thousands of fragments under 10 cm, ballistic, resting on
+  the floor under them. The debris world keeps its bodies for pieces that matter to the structure and the player.
 ## 2026-12-24: road tankers carry the fuel models on the vehicle's lattice
 
 - **The tank follows the lattice, not a rigid body.** Each compartment's centre and axes come from its payload
