@@ -1302,11 +1302,15 @@ int32 ADestructCity::LiveCount() const { return Live ? Live->Count(EState::Live)
 
 bool ADestructCity::IsDesigning() const {
     if (!Live) return false;
-    // (Queued ones count only when held: others may wait for the live limit as long as the player stays.)
-    for (const auto& KV : Live->Entries)
-        if (KV.Value.State == EState::Designing || KV.Value.State == EState::Ready ||
-            (KV.Value.State == EState::Queued && KV.Value.bHeld))
-            return true;
+    // Queued ones count when the live limit lets them start (at the next scan, as UpdateLive starts them); others may
+    // wait for it as long as the player stays.
+    const int32 MaxLive = FMath::Max(1, CVarMaxLive.GetValueOnGameThread());
+    const int32 Busy = Live->Count(EState::Live) + Live->Count(EState::Designing) + Live->Count(EState::Ready);
+    for (const auto& KV : Live->Entries) {
+        const FCityLive::FEntry& E = KV.Value;
+        if (E.State == EState::Designing || E.State == EState::Ready) return true;
+        if (E.State == EState::Queued && (E.bHeld || Busy < MaxLive || (E.bUrgent && Busy < 2 * MaxLive))) return true;
+    }
     for (const auto& KV : Live->Ground)  // and their ground
         if (KV.Value.Running || KV.Value.Want != KV.Value.Done) return true;
     return false;
