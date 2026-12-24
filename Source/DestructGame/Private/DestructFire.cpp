@@ -800,29 +800,22 @@ void UDestructFireWorld::DrawStream(const TArray<FVector>& Path, double FlowLs, 
     const bool bFlames = FX->DrawsFires();
     if (!bFlames && CVarStandInFlames.GetValueOnGameThread() == 0) return;
     FX->StreamFlames(Path, Radius, (1.0 - kJetLands) * FlowLs * 1e-3 * dc::fuel::product(dc::fuel::ProductId::Gasoline).density * 44e6);
-    double Length = 0;
-    for (int32 I = 1; I < Path.Num(); ++I) Length += FVector::Dist(Path[I - 1], Path[I]);
-    // A glow every 30 cm of it, each lasting a tenth of a second: thin at the nozzle, billowing further out.
-    constexpr double kEvery = 30.0, kLasts = 0.1;
-    Jet.GlowsOwed = FMath::Min(Jet.GlowsOwed + Length / kEvery * Dt / kLasts, 200.0);
-    for (; Jet.GlowsOwed >= 1.0; Jet.GlowsOwed -= 1.0) {
-        double Along = FMath::FRand() * Length;
-        const double Out = Along;
-        FVector P = Path.Last();
-        for (int32 I = 1; I < Path.Num(); ++I) {
-            const double Step = FVector::Dist(Path[I - 1], Path[I]);
-            if (Along <= Step) {
-                P = FMath::Lerp(Path[I - 1], Path[I], Along / FMath::Max(Step, 1e-3));
-                break;
-            }
-            Along -= Step;
+    // Glows a radius apart all along it, drawn anew each frame: thin at the nozzle, billowing further out.
+    const float Frame = FMath::Max(1.5f * static_cast<float>(Dt), 0.01f);
+    double Out = 0, Next = 2.0 * FMath::FRand();
+    for (int32 I = 1; I < Path.Num(); ++I) {
+        const double Step = FVector::Dist(Path[I - 1], Path[I]);
+        while (Next <= Out + Step) {
+            const double R = Radius(Next) * (bFlames ? 0.6 : 1.0);
+            const float Hot = static_cast<float>(FMath::Clamp(1.0 - Next / 1500.0, 0.0, 1.0));
+            FX->Glow(FMath::Lerp(Path[I - 1], Path[I], (Next - Out) / FMath::Max(Step, 1e-3)) + FMath::VRand() * R * 0.4,
+                     static_cast<float>(R * FMath::FRandRange(0.7, 1.1)), FLinearColor(1.0f, 0.38f + 0.12f * Hot, 0.07f + 0.08f * Hot),
+                     4e3f + 4e3f * Hot, Frame);
+            Next += R * FMath::FRandRange(0.8, 1.2);
         }
-        const double R = Radius(Out) * (bFlames ? 0.6 : 1.0);
-        const float Hot = static_cast<float>(FMath::Clamp(1.0 - Out / 1500.0, 0.0, 1.0));
-        FX->Glow(P + FMath::VRand() * R * 0.5 + FVector(0, 0, 0.3 * R), static_cast<float>(R * FMath::FRandRange(0.6, 1.1)),
-                 FLinearColor(1.0f, 0.42f + 0.2f * Hot, 0.08f + 0.17f * Hot), 6e3f + 6e3f * Hot, static_cast<float>(kLasts * FMath::FRandRange(0.7, 1.6)));
+        Out += Step;
     }
-    if (FMath::FRand() < 8.0 * Dt)  // soot off its far half
+    if (!bFlames && FMath::FRand() < 8.0 * Dt)  // soot off its far half
         FX->Dust(Path[FMath::RandRange(Path.Num() / 2, Path.Num() - 1)] + FVector(0, 0, 40), FVector::UpVector, 1, FLinearColor(0.03f, 0.03f, 0.03f), 45.f);
 }
 
@@ -986,7 +979,7 @@ void UDestructFireWorld::StepThermite(double Dt) {
             const int32 N = FMath::FloorToInt32(C.SparksOwed);
             C.SparksOwed -= N;
             FX->Sparks(C.At + C.Normal * 4.0, (C.Normal - FVector::UpVector * 0.3).GetSafeNormal(1e-4, C.Normal), N, 450.0, 65.f);
-            if (FMath::FRand() < 12.0 * Dt) FX->Dust(Top, FVector::UpVector, 1, FLinearColor(0.85f, 0.85f, 0.85f), 30.f * Big);
+            if (FMath::FRand() < 12.0 * Dt) FX->Dust(Top, FVector::UpVector, 1, FLinearColor(0.85f, 0.85f, 0.85f), 18.f * Big);
         }
         if (Is >= 1.0) Done(TEXT("burnt out"));
     }

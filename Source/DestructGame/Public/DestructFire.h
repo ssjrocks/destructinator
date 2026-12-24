@@ -187,7 +187,6 @@ private:
     struct FStream {
         double Age = 0, Last = -1, PourIn = 0, LandedM3 = 0;
         FVector LandedAt = FVector::ZeroVector;  // where, world cm (the sum weighted by volume)
-        double GlowsOwed = 0;                    // for drawing it, a fraction a frame
     } Jet;
     // The arc flown so far, to what it met or as far as it has got (Path ends there); returns the status line.
     FString Fly(const FVector& From, const FVector& Velocity, double FlowLs, double Dt, FTrace Trace, TArray<FVector>& Path);

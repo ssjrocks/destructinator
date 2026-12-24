@@ -278,7 +278,7 @@ void ADestructEffects::StreamFlames(const TArray<FVector>& Path, TFunctionRef<do
     if (!DrawsFires() || Path.Num() < 2) return;
     double Length = 0;
     for (int32 I = 1; I < Path.Num(); ++I) Length += FVector::Dist(Path[I - 1], Path[I]);
-    constexpr double kBare = 60;  // cm: the fuel leaves the nozzle faster than flame can stand on it
+    constexpr double kBare = 25;  // cm: the fuel leaves the nozzle faster than flame can stand on it
     if (Length <= kBare) return;
     // A row of flames standing on the stream, each as wide as its stretch of it, leaning the way it goes.
     const int32 N = FMath::Clamp(FMath::CeilToInt32((Length - kBare) / 180.0), 1, 12);
