@@ -56,12 +56,20 @@ FVector WindNow() {
 
 float SeedOf(const FVector& P) { return FMath::Frac(FMath::Abs(P.X * 0.000731 + P.Y * 0.000419 + P.Z * 0.000113)) * 37.f; }
 
-// The mean luminance (cd/m^2) of a flame's surface as the material draws it: its clear soot at +-22 % round its mean
-// temperature, times the clear share (the smoke-shrouded rest is too cool to count), at its emissivity.
+// The mean luminance (cd/m^2) of a flame's surface as the material draws it: its clear soot, normally spread round its
+// mean temperature by 11 % (one standard deviation), times the clear share (the smoke-shrouded rest is too cool to
+// count), at its emissivity.
 double FlameLuminance(double Kelvin, double Clear, double Emissivity) {
+    static constexpr double Z[5] = {-2, -1, 0, 1, 2}, W[5] = {0.054, 0.242, 0.399, 0.242, 0.054};
     double L = 0;
-    for (int32 I = 0; I < 5; ++I) L += dc::effects::blackbody(Kelvin * (0.78 + 0.11 * I)).luminance / 5;
+    for (int32 I = 0; I < 5; ++I) L += W[I] / 0.991 * dc::effects::blackbody(Kelvin * (1 + 0.11 * Z[I])).luminance;
     return L * Clear * Emissivity;
+}
+
+// The normal distribution's quantile of P (logistic approximation, within 0.05 between 2 and 98 %).
+float Probit(double P) {
+    P = FMath::Clamp(P, 0.01, 0.99);
+    return float(FMath::Loge(P / (1 - P)) / 1.702);
 }
 }  // namespace
 
@@ -298,7 +306,7 @@ void ADestructEffects::DrawFlames(const TArray<FFlameDraw>& Flames) {
         M->SetVectorParameterValue(TEXT("Base"), FLinearColor(F.Base.X, F.Base.Y, F.Base.Z, 0));
         M->SetVectorParameterValue(TEXT("Shape"), FLinearColor(F.HalfW, F.HalfD, F.Length, float(F.Kind)));
         M->SetVectorParameterValue(TEXT("Axis"), FLinearColor(float(F.Axis.X), float(F.Axis.Y), float(F.Lean.X), float(F.Lean.Y)));
-        M->SetVectorParameterValue(TEXT("Heat"), FLinearColor(F.Kelvin, F.Clear, F.Kappa, F.PuffHz));
+        M->SetVectorParameterValue(TEXT("Heat"), FLinearColor(F.Kelvin, Probit(F.Clear), F.Kappa, F.PuffHz));
         M->SetScalarParameterValue(TEXT("Seed"), F.Seed);
         M->SetScalarParameterValue(TEXT("Debug"), Debug);
     }

@@ -266,14 +266,16 @@ def blackbody_table():
 # Axis.xy and half its depth across it (Shape.x, .y, cm), its mean height (Shape.z, cm), and how far its tip leans per
 # metre up (Axis.zw: a pool fire's tilt in the wind, a window flame's lean out from the wall). Kind (Shape.w): 0 a
 # flame, 1 a fireball (a ball of radius Shape.x). Heat: the soot's mean temperature where the flame is clear of smoke
-# (K, from the fire's surface emissive power), the share of its surface that is (the rest is smoke-shrouded soot at
-# 700-800 K, glowing dull red if at all), its absorption (1/m: 1-2 for hydrocarbon flames) and how often it puffs (Hz).
+# (K, from the fire's surface emissive power), the share of its surface that is, as a normal quantile (the rest is
+# smoke-shrouded soot at 700-850 K, glowing dull red if at all), its absorption (1/m: 1-2 for hydrocarbon flames) and how often it puffs (Hz).
 #
 # Per step: the flame is where turbulence noise (billows rising at the puffing rate, about a diameter apart) is over a
-# threshold that is low in the continuous flame (under 0.4 of the mean height) and rises through the intermittent
-# part to 1.3 of it (McCaffrey 1979), inside an envelope that narrows to the tip. Its temperature varies with the same
-# noise, +-22 % round the mean, cooling with height: the hot pockets are where a flame's light comes from (at 1600 K
-# soot is 150 times as bright as at 1200 K). Each step's soot absorbs the light behind it and glows as a black body:
+# threshold that makes it there about all the time in the continuous flame (under 0.4 of the mean height), half the
+# time at the mean height and 3 % of the time at 1.6 of it (an intermittency falling as a normal distribution's
+# tail, 0.33 of the height wide, about as Zukoski and McCaffrey measured), inside an envelope that narrows to the tip.
+# Its temperature varies with the same noise, +-11 % (one standard deviation) round the mean, cooling with height: the
+# hot pockets are where a flame's light comes from (at 1600 K soot is 150 times as bright as at 1200 K). Heat.y is the
+# clear share's normal quantile. Each step's soot absorbs the light behind it and glows as a black body:
 # dL = T (1 - exp(-k dl)) Lbb(Tsoot). Out, as the dust's: the flame's light over the scene behind it, at full opacity.
 FLAME = r"""
 if (Sign > 0 || Debug > 5.5) return float4(0, 0, 0, 0);
@@ -305,7 +307,7 @@ float t = t0 + jit * dl;
 [loop] for (float i = 0; i < Steps && t < t1; i += 1)
 {
     float3 qm = (dir * t - BaseRel.xyz) * 0.01;
-    float keep = 0, tau = 0, h = 0, r = 0;
+    float keep = 0, h = 0, r = 0;
     float3 m;
     if (Shape.w < 0.5)
     {
@@ -325,30 +327,31 @@ float t = t0 + jit * dl;
     float3 mm = m + 0.7 * w;
     float n1 = Noise.SampleLevel(NoiseSampler, mm, 0).x;
     float n2 = Noise.SampleLevel(NoiseSampler, mm * 2.7 + 0.31, 0).y;
-    tau = 0.6 * n1 + 0.4 * n2;
+    // In standard deviations: the noise is about normal, 0.481 +- 0.076 (tools/fx/noise.py measures it).
+    float z = clamp((0.6 * n1 + 0.4 * n2 - 0.481) / 0.076, -3, 3);
     if (Shape.w < 0.5)
     {
         float R = lerp(1.0, 0.3, saturate(h)) * (0.85 + 0.15 * saturate(h * 8));
-        float thr = lerp(0.12, 0.92, saturate((h - 0.4) / 0.9));
-        keep = (h > 0 ? 1 : 0) * smoothstep(thr - 0.08, thr + 0.08, tau) * saturate((R * (0.7 + 0.6 * tau) - r) * 4);
+        keep = (h > 0 ? 1 : 0) * smoothstep(-0.35, 0.35, z - (h - 1) / 0.33) * saturate((R * (1 + 0.15 * z) - r) * 4);
     }
     else
     {
-        keep = saturate((1 + 0.3 * (tau - 0.5) - r) * 6);
+        keep = saturate((1 + 0.08 * z - r) * 6);
     }
     if (keep > 1e-3)
     {
-        float Ts = Heat.x * (0.78 + 0.44 * tau) * (1 - 0.12 * saturate(h - 0.3));
-        float sm = Noise.SampleLevel(NoiseSampler, mm * 0.6 + 0.7, 0).z * (0.75 + 0.5 * saturate(h));
-        float black = smoothstep(Heat.y - 0.08, Heat.y + 0.08, sm);
-        Ts = lerp(Ts, 700 + 150 * tau, black);
+        float Ts = Heat.x * (1 + 0.11 * z) * (1 - 0.12 * saturate(h - 0.3));
+        // Smoke-shrouded where this noise (0.535 +- 0.12) is over the clear share's quantile, more of it higher up.
+        float zs = (Noise.SampleLevel(NoiseSampler, mm * 0.6 + 0.7, 0).z - 0.535) / 0.12 + 0.8 * (saturate(h) - 0.5);
+        float black = smoothstep(Heat.y - 0.3, Heat.y + 0.3, zs);
+        Ts = lerp(Ts, 775 + 50 * z, black);
         float k = Heat.z * keep * (1 + 0.5 * black);
         float al = 1 - exp(-k * dl * 0.01);
         float x = clamp((Ts - 600) / 100, 0, 19.999);
         int ix = (int)x;
         float f = x - ix;
         float3 bb = lerp(BbCol[ix], BbCol[ix + 1], f) * pow(10, lerp(BbLog[ix], BbLog[ix + 1], f));
-        if (Debug > 0.5) bb = Debug < 1.5 ? 1000 * keep : (Debug < 2.5 ? 1000 * black : bb);
+        if (Debug > 0.5 && Debug < 2.5) bb = float3(1, 1, 1) * (1000 * (Debug < 1.5 ? keep : black));
         L += T * al * bb;
         T *= 1 - al;
         if (T < 0.005) break;
@@ -411,7 +414,7 @@ def flame_material():
         feed(MEL.create_material_expression(mat, cls, -900, y), pin)
         y += 100
     for n, v in (("BoxSize", unreal.LinearColor(1000, 1000, 2000, 0)), ("Shape", unreal.LinearColor(250, 250, 1000, 0)),
-                 ("Axis", unreal.LinearColor(1, 0, 0, 0)), ("Heat", unreal.LinearColor(1250, 0.6, 1.5, 0.5))):
+                 ("Axis", unreal.LinearColor(1, 0, 0, 0)), ("Heat", unreal.LinearColor(1250, 0.25, 1.5, 0.5))):
         feed(param(mat, unreal.MaterialExpressionVectorParameter, n, -900, y, v), n, "" if n == "BoxSize" else "RGBA")
         y += 150
     feed(MEL.create_material_expression(mat, unreal.MaterialExpressionSceneColor, -700, y), "Behind")
