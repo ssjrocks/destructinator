@@ -113,10 +113,12 @@ private:
                                           TArray<int32>* SectionLooks = nullptr);
     void FillTileMesh(UProceduralMeshComponent* C, TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections,
                       int32& Triangles, TArray<int32>* SectionLooks = nullptr);  // each section's look
-    // Tile Tile's terrain grid, with the footprints of buildings that went live dug out and their floors laid.
-    void TerrainTile(int32 Tile, FCityBuf& Out) const;
-    void RebuildGround(int32 Tile);      // its terrain section again, and its debris solid
-    void DebrisGroundTile(int32 Tile);   // its ground (again) in the debris world
+    FBox2D TileRect(int32 Tile) const;  // map metres
+    // Tile Tile's terrain grid, with the footprints of buildings Dug (those that went live) levelled to their floors.
+    void TerrainTile(int32 Tile, const TArray<int32>& Dug, FCityBuf& Out) const;
+    void RequestGround(int32 Tile);  // its terrain and debris solid made again (on a worker), or first made
+    void LaunchGround(int32 Tile);
+    void PumpGround();               // puts in what the workers made, starts what was asked for
     void RebuildMassing(int32 Tile);  // the tile's buildings that aren't live
     void UpdateLive(double Now);
     void GoLive(int32 I);
