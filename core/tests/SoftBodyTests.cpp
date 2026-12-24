@@ -529,6 +529,75 @@ TEST(SoftBodyJoltThawsFrozenDebris) {
     }
 }
 
+TEST(SoftBodyDrivesOnMeshGround) {
+    // A city's streets are triangles (DebrisWorld::addMeshSolid). On a flat mesh of 2.5 m cells the sedan does what it
+    // does on a flat box: stands on its wheels, and flat out for 5 s with some steering ends up in the same place. Then
+    // the mesh has a 4 % climb and a wall across it: it climbs, and crashes into the wall instead of going through.
+    const auto grid = [](int n, double cell, const auto& height, std::vector<Eigen::Vector3f>& v, std::vector<std::uint32_t>& i) {
+        for (int y = 0; y <= n; ++y)
+            for (int x = 0; x <= n; ++x) {
+                const double px = (x - n / 2) * cell, py = (y - n / 2) * cell;
+                v.push_back(Eigen::Vector3f(float(px), float(py), float(height(px))));
+            }
+        const auto at = [&](int x, int y) { return std::uint32_t(y * (n + 1) + x); };
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x)
+                for (const std::uint32_t k : {at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y), at(x + 1, y + 1), at(x, y + 1)}) i.push_back(k);
+    };
+    Vec3 end[2];
+    double ms[2] = {0, 0};
+    for (int mesh = 0; mesh < 2; ++mesh) {
+        DebrisWorld w(jolt());
+        std::vector<Eigen::Vector3f> v;
+        std::vector<std::uint32_t> i;
+        grid(100, 2.5, [](double) { return 0.0; }, v, i);
+        if (mesh) CHECK(w.addMeshSolid(v, i) != UINT32_MAX);
+        else w.addSolid(Vec3(0, 0, -1), Quaterniond::Identity(), Vec3(1000, 1000, 1), SolidKind::Ground);
+        Vehicle car(w, sedan(), Vec3(-60, 0.7, 0), 0.0);
+        for (int k = 0; k < 120; ++k) w.advance(kH);
+        CHECK(car.wheelsOnGround() == 4);
+        CHECK_REL(tyreLoads(car), car.spec().mass() * kG, 0.03);
+        VehicleControls c;
+        c.throttle = 1;
+        c.steer = 0.05;
+        car.setControls(c);
+        for (int k = 0; k < 600; ++k) w.advance(kH), ms[mesh] += car.lastStepMs() / 600;
+        end[mesh] = car.cabinPosition();
+        CHECK(car.body().brokenCount() == 0);
+    }
+    std::printf("  after 5 s: (%.2f %.2f %.2f) on a box, (%.2f %.2f %.2f) on a mesh; %.3f and %.3f ms a frame\n", end[0].x(), end[0].y(),
+                end[0].z(), end[1].x(), end[1].y(), end[1].z(), ms[0], ms[1]);
+    CHECK(end[0].x() > -20);
+    CHECK((end[1] - end[0]).norm() < 0.02 * (end[0] - Vec3(-60, 0.7, 0)).norm());
+
+    DebrisWorld w(jolt());
+    std::vector<Eigen::Vector3f> v;
+    std::vector<std::uint32_t> i;
+    const auto climb = [](double x) { return 0.04 * std::max(0.0, x + 40); };
+    grid(80, 2.5, climb, v, i);
+    CHECK(w.addMeshSolid(v, i) != UINT32_MAX);
+    // The wall: facing the car, at x = 20.
+    CHECK(w.addMeshSolid({{20, -30, 0}, {20, 30, 0}, {20, 30, 8}, {20, -30, 8}}, {0, 2, 1, 0, 3, 2}) != UINT32_MAX);
+    Vehicle car(w, sedan(), Vec3(-60, 0, 0), 0.0);
+    VehicleControls c;
+    c.throttle = 1;
+    for (int k = 0; k < 60; ++k) w.advance(kH);
+    car.setControls(c);
+    double top = 0, furthest = -100;
+    for (int k = 0; k < 1200; ++k) {
+        w.advance(kH);
+        top = std::max(top, car.speed());
+        for (int n = 0; n < car.body().nodeCount(); ++n) furthest = std::max(furthest, car.body().x(n).x());
+    }
+    const Vec3 at = car.cabinPosition();
+    std::printf("  up the climb at up to %.1f m/s, then the wall at 20 m: furthest node at %.2f m, front crushed %.2f m, cabin at (%.2f %.2f %.2f)\n",
+                top, furthest, car.frontCrush(), at.x(), at.y(), at.z());
+    CHECK(top > 12);
+    CHECK(furthest < 20.1 && furthest > 19.5);
+    CHECK(car.frontCrush() > 0.1);
+    CHECK(at.z() > climb(at.x()) + 0.3 && at.z() < climb(at.x()) + 1.6);
+}
+
 TEST(SoftBodyFrameTime) {
     // The solver's own time for one 120 Hz frame of a sedan driving (17 substeps of 0.49 ms), single-threaded.
     Vehicle car(sedan(), Vec3::Zero(), 0.0);

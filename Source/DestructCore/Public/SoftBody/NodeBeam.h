@@ -63,19 +63,37 @@ struct ObstacleBox {
     double reach = 0;  // its half diagonal
 };
 
+// A triangle of ground that never moves (a city's streets, a building's outside), in the world's axes: solid from the
+// side its normal points to, and without thickness.
+struct ObstacleFace {
+    int body = 0;
+    Vec3 a = Vec3::Zero(), b = Vec3::Zero(), c = Vec3::Zero();
+    Vec3 n = Vec3::UnitZ();
+    ObstacleFace() = default;
+    ObstacleFace(int body_, const Vec3& a_, const Vec3& b_, const Vec3& c_) : body(body_), a(a_), b(b_), c(c_), n((b_ - a_).cross(c_ - a_).normalized()) {}
+    // Whether a point lies over it (or under it), seen along its normal.
+    bool covers(const Vec3& p) const {
+        constexpr double kSeam = 1e-4;  // m: neighbours overlap by this much, so nothing slips between them
+        return (b - a).cross(p - a).dot(n) >= -kSeam * (b - a).norm() && (c - b).cross(p - b).dot(n) >= -kSeam * (c - b).norm() &&
+               (a - c).cross(p - c).dot(n) >= -kSeam * (a - c).norm();
+    }
+};
+
 struct Obstacles {
     std::vector<ObstacleBody> bodies;
     std::vector<ObstacleBox> boxes;
+    std::vector<ObstacleFace> faces;
     void clear() {
         bodies.clear();
         boxes.clear();
+        faces.clear();
     }
     // Places every box where its body now is.
     void place();
     // Moves the bodies on by dt at their velocities (gravity isn't theirs to feel here: what holds them up is outside).
     void advance(double dt);
-    // A ray from p along unit dir up to maxT: the nearest box face hit (its distance, outward normal, box). False if none.
-    bool ray(const Vec3& p, const Vec3& dir, double maxT, double& t, Vec3& normal, int& box) const;
+    // A ray from p along unit dir up to maxT: the nearest face hit (its distance, outward normal, whose body). False if none.
+    bool ray(const Vec3& p, const Vec3& dir, double maxT, double& t, Vec3& normal, int& body) const;
     // Velocity of a body at a point.
     Vec3 velocityAt(int body, const Vec3& p) const;
     // Gives a body an impulse at a point (movable: its velocity changes; either way it is recorded).
@@ -150,7 +168,7 @@ private:
         double r = 0, span2 = 0;  // radius; squared distance between the first two nodes allowed (torn beyond it)
     };
     std::vector<Skin> skin_;
-    std::vector<int> near_;  // the boxes near the body this step
+    std::vector<int> near_, nearFace_;  // the boxes and faces near the body this step
     std::vector<Vec3> x_, v_, f_;
     std::vector<double> m_, r_, crossM_;
     std::vector<Vec3> crossAxis_;

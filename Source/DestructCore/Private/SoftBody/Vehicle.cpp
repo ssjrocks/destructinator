@@ -332,9 +332,8 @@ void Vehicle::wheels(double dt) {
         w.load = 0;
         double t = 0;
         Vec3 nrm;
-        int box = -1;
-        if (obstacles_.ray(hub, d, s.radius + 0.15, t, nrm, box) && t < s.radius) {
-            const int ob = obstacles_.boxes[std::size_t(box)].body;
+        int ob = -1;
+        if (obstacles_.ray(hub, d, s.radius + 0.15, t, nrm, ob) && t < s.radius) {
             const Vec3 pc = hub + t * d;
             const Vec3 vg = obstacles_.velocityAt(ob, pc);
             const double N = std::max(0.0, s.tyreRate * (s.radius - t) + s.tyreDamping * (vHub - vg).dot(d));
@@ -478,7 +477,24 @@ void Vehicle::gather(double h) {
         int added = 0;
         for (const JPH::TransformedShape& t : leaves.out) {
             const JPH::Shape* sh = t.mShape.GetPtr();
-            if (!sh || sh->GetType() != JPH::EShapeType::Convex) continue;  // a mesh or heightfield ground: not yet
+            if (sh && sh->GetType() == JPH::EShapeType::Mesh) {  // a city's ground: its triangles near the vehicle
+                JPH::Shape::GetTrianglesContext ctx;
+                t.GetTrianglesStart(ctx, box, JPH::RVec3::sZero());
+                constexpr int kMost = 4 * JPH::Shape::cGetTrianglesMinTrianglesRequested;
+                JPH::Float3 tri[3 * kMost];
+                for (int n; (n = t.GetTrianglesNext(ctx, kMost, tri)) > 0;)
+                    for (int k = 0; k < n; ++k) {
+                        const auto at = [&](int c) { return Vec3(tri[3 * k + c].x, tri[3 * k + c].y, tri[3 * k + c].z); };
+                        const Vec3 a = at(0), b = at(1), c = at(2);
+                        if ((a.cwiseMax(b).cwiseMax(c).array() < (lo.array() - margin)).any() ||
+                            (a.cwiseMin(b).cwiseMin(c).array() > (hi.array() + margin)).any())
+                            continue;
+                        obstacles_.faces.push_back(ObstacleFace(bi, a, b, c));
+                        ++added;
+                    }
+                continue;
+            }
+            if (!sh || sh->GetType() != JPH::EShapeType::Convex) continue;  // (a height field: the game makes none)
             const Vec3 scale = toE(t.GetShapeScale());
             const Vec3 pos = toE(t.mShapePositionCOM);
             const Eigen::Quaterniond rot = toE(t.mShapeRotation).normalized();

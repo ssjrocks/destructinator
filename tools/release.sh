@@ -52,9 +52,9 @@ mkdir -p "$out/$name"
 # leave behind: logs with this PC's paths and hardware, screenshots, and the reporter's install id, which every
 # player would then share. The game makes its own Saved folders on first start. The binary and its debug info
 # are also kept in build/release/<name>-debug, for reading crash reports of this release.
-rsync -a --exclude='*.debug' --exclude='Manifest_DebugFiles_*' --exclude='/Destructinator/Saved/' \
+rsync -a --exclude='*.debug' --exclude='Manifest_DebugFiles_*' --exclude='/Destructinator/Saved*/' \
     --exclude='/Engine/Saved/' "$pkg"/ "$out/$name/"
-left=$(find "$out/$name" \( -name Saved -o -name install-id -o -name '*.log' \) | head -5)
+left=$(find "$out/$name" \( -name 'Saved*' -o -name install-id -o -name '*.log' \) | head -5)
 [[ -z $left ]] || { echo "release.sh: run data would ship: $left" >&2; exit 1; }
 cp LICENSE LICENSE-EXCEPTION.md THIRD_PARTY_NOTICES.md README.md "$out/$name/"
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"

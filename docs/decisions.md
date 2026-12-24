@@ -777,3 +777,17 @@ run repeated.
   reports go to the VPS through app-reports (both asked for by the user).
 - **Tools work at real rates by default**, with a "tool power" setting up to 100x. Realism stays the default;
   impatience is a setting.
+
+## 2026-12-24: a city's ground in the debris world is one-sided meshes with a guard
+
+`DebrisWorld::addMeshSolid` makes streets and buildings nothing is simulated in from triangles: a static Jolt mesh,
+solid from the side its winding faces. 73 tiles of 14 000 triangles (Midtown) build in 0.2 s.
+
+- **A mesh has no thickness.** Of 600 pieces falling at up to 45 m/s, 25 went through it, in spite of Jolt's continuous
+  collision; none went through a box. They were mostly plates a centimetre thick: spinning or landing on an edge, their
+  centre gets behind the triangle, which from then on ignores them. So while there are meshes, each awake piece whose
+  centre has moved a quarter of its thinnest half gets a ray from where it was, and one that crossed a triangle from its
+  front goes back in front of it, without the speed that took it there. Now none of the 600 goes through.
+- **Not both windings.** Putting each triangle in twice would make every edge shared by more than two, which Jolt then
+  treats as an edge debris can catch on. The mesh's maker gives the winding instead.
+- Sliding over the seams goes as far as on a box (4.63 m, both).
