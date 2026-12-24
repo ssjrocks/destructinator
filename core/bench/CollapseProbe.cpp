@@ -344,6 +344,53 @@ int main(int argc, char** argv) {
         std::printf("  %d nodes over %.0f m/s (fastest %.1f), %d members left faster\n", nodes, limit, top, born);
         return 0;
     }
+    if (std::getenv("DC_SHAPE")) {
+        // DC_SHAPE=1: how far from flat and square each standing slab's corners get, and how fast its drawn plate (full
+        // size, along the mean of its opposite edges) sweeps: the shape it had when an edge first passed 20, 40 and 80 m/s.
+        struct Seen { Eigen::Matrix3d axes = Eigen::Matrix3d::Zero(); int band = 0; };
+        std::vector<Seen> seen(model.panels.size());
+        const double tick = 1.0 / 120.0;
+        int over[3] = {};
+        double fastest = 0;
+        for (int k = 1; k * tick <= seconds; ++k) {
+            f.advance(tick);
+            f.takeEvents();
+            for (std::size_t p = 0; p < model.panels.size(); ++p) {
+                if (!f.panelActive(p)) continue;
+                Eigen::Vector3d c[4], b[4];
+                for (int j = 0; j < 4; ++j) c[j] = f.position(model.panels[p][j]), b[j] = model.nodes[model.panels[p][j]].pos;
+                const Eigen::Vector3d X = 0.5 * (c[1] - c[0] + c[2] - c[3]), Y = 0.5 * (c[3] - c[0] + c[2] - c[1]);
+                const double X0 = 0.5 * (b[1] - b[0] + b[2] - b[3]).norm(), Y0 = 0.5 * (b[3] - b[0] + b[2] - b[1]).norm();
+                Eigen::Matrix3d A;
+                A.col(0) = X.normalized();
+                A.col(2) = X.cross(Y).normalized();
+                A.col(1) = A.col(2).cross(A.col(0));
+                if (!A.allFinite()) continue;
+                Seen& e = seen[p];
+                if (e.axes.squaredNorm() > 0) {
+                    const double turn = Eigen::AngleAxisd(A * e.axes.transpose()).angle() / tick, sweep = turn * 0.5 * std::hypot(X0, Y0);
+                    fastest = std::max(fastest, sweep);
+                    const int band = sweep > 80 ? 3 : sweep > 40 ? 2 : sweep > 20 ? 1 : 0;
+                    if (band > e.band) {
+                        for (int q = e.band; q < band; ++q) ++over[q];
+                        e.band = band;
+                        double worst = 0;
+                        for (int j = 0; j < 4; ++j)
+                            for (int i = 0; i < j; ++i) worst = std::max(worst, std::abs((c[j] - c[i]).norm() / (b[j] - b[i]).norm() - 1));
+                        std::printf("  %.3f s slab %zu: edge at %.0f m/s, %.1f rad/s; X %.2f and Y %.2f of built, a side or diagonal off by %.2f, warp %.2f\n",
+                                    f.time(), p, sweep, turn, X.norm() / X0, Y.norm() / Y0, worst,
+                                    0.5 * (c[0] + c[2] - c[1] - c[3]).norm() / std::min(X0, Y0));
+                    }
+                }
+                e.axes = A;
+            }
+        }
+        int up = 0;
+        for (std::size_t p = 0; p < model.panels.size(); ++p) up += f.panelActive(p);
+        std::printf("  slabs whose edge passed 20 m/s: %d, 40: %d, 80: %d; fastest %.0f m/s; %d of %zu slabs left\n", over[0], over[1], over[2], fastest,
+                    up, model.panels.size());
+        return 0;
+    }
     const double frame = 1.0 / 60.0;
     double worstSpeed = 0, worstTop = 0;
     const bool trace = argc > 4 && std::strcmp(argv[4], "trace") == 0;

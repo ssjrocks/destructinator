@@ -335,6 +335,18 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         const int32 M = Bs[BI]->Column(FCString::Atoi(*A[2]), FCString::Atoi(*A[3]), FCString::Atoi(*A[4]));
         if (M == INDEX_NONE) return false;
         Bs[BI]->SetMemberRemaining(M, 0.0);
+    } else if (Cmd == TEXT("cutbeam") && A.Num() == 6) {
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        const int32 BI = FCString::Atoi(*A[1]);
+        if (!Bs.IsValidIndex(BI)) return false;
+        const int32 M = Bs[BI]->Beam(FCString::Atoi(*A[2]), FCString::Atoi(*A[3]), FCString::Atoi(*A[4]), A[5] == TEXT("j"));
+        if (M == INDEX_NONE) return false;
+        Bs[BI]->SetMemberRemaining(M, 0.0);
+    } else if (Cmd == TEXT("slabs") && A.Num() == 2) {
+        const TArray<ADestructBuilding*> Bs = Buildings();
+        const int32 BI = FCString::Atoi(*A[1]);
+        if (!Bs.IsValidIndex(BI)) return false;
+        UE_LOG(LogDestructScript, Log, TEXT("DcScript: slabs %d: %s"), BI, *Bs[BI]->DescribeSlabs());
     } else if (Cmd == TEXT("cutrange") && A.Num() == 8) {
         // cutrange B I0 I1 J0 J1 S0 S1: cut every member Column(I, J, S) finds, I0 <= I <= I1 and so on.
         const TArray<ADestructBuilding*> Bs = Buildings();

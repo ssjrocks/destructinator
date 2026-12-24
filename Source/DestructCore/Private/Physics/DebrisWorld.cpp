@@ -386,6 +386,8 @@ struct DebrisWorld::Impl {
     std::vector<std::uint32_t> deepStep;  // per piece: the last step it was held deep in a solid (stepNo)
     std::uint32_t stepNo = 0;
     std::uint64_t sweptCount = 0, pinchedCount = 0;
+    float fastestSolid = 0, fastestSolidTurn = 0;  // diagnostics: structure's fastest edge, m/s, and that solid's turning, rad/s
+    std::uint32_t fastestSolidId = 0, fastestSolidAt = 0;
     void passSwept();
 
     class Listener final : public JPH::ContactListener {
@@ -1564,6 +1566,11 @@ int DebrisWorld::advance(double dt) {
             }
         }
         bi.MoveKinematic(sd.body, sd.target, sd.targetRot, span);
+        const float edge = bi.GetLinearVelocity(sd.body).Length() + bi.GetAngularVelocity(sd.body).Length() * bi.GetShape(sd.body)->GetLocalBounds().GetExtent().Length();
+        if (sd.kind == SolidKind::Structure && edge > m->fastestSolid) {
+            m->fastestSolid = edge, m->fastestSolidId = id, m->fastestSolidAt = m->advanceNo;
+            m->fastestSolidTurn = bi.GetAngularVelocity(sd.body).Length();
+        }
     }
     Clock::time_point tl = Clock::now();
     times.send = ms(t0, tl);
@@ -1999,6 +2006,51 @@ std::string DebrisWorld::describeSolid(std::uint32_t id) const {
     return out;
 }
 
+std::string DebrisWorld::describePiece(std::uint32_t s) const {
+    if (s >= m->piece.size() || m->piece[s].IsInvalid()) return "piece " + std::to_string(s) + " is gone\n";
+    std::string out;
+    const JPH::BodyInterface& nl = m->sys.GetBodyInterfaceNoLock();
+    char line[360];
+    const JPH::RVec3 c = nl.GetCenterOfMassPosition(m->piece[s]);
+    const JPH::Vec3 v = nl.GetLinearVelocity(m->piece[s]), w = nl.GetAngularVelocity(m->piece[s]);
+    const JPH::Vec3 h = nl.GetShape(m->piece[s])->GetLocalBounds().GetExtent();
+    // The speed of the point furthest from the centre, as Jolt judges sleep.
+    const float speed = v.Length() + w.Length() * h.Length();
+    std::snprintf(line, sizeof line,
+                  "piece %u point speed %.3f at (%.2f %.2f %.2f) half (%.2f %.2f %.2f) v (%.3f %.3f %.3f) w (%.3f %.3f "
+                  "%.3f) passing %d, moving %.1f s of the last 5, pinched %u times\n",
+                  s, double(speed), double(c.GetX()), double(c.GetY()), double(c.GetZ()), double(h.GetX()),
+                  double(h.GetY()), double(h.GetZ()), double(v.GetX()), double(v.GetY()), double(v.GetZ()),
+                  double(w.GetX()), double(w.GetY()), double(w.GetZ()), s < m->ignore.size() ? int(m->ignore[s].solid.size()) : 0,
+                  s < m->fastTime.size() ? double(m->fastTime[s]) : 0.0, s < m->pinches.size() ? m->pinches[s] : 0u);
+    out += line;
+    // What it touched in the last step: structure (when it last moved, passed through or not) and other pieces.
+    if (s >= m->links.size()) return out;
+    const Impl::Links& lk = m->links[s];
+    int awakeNear = 0;
+    for (const std::uint32_t o : lk.pieces) awakeNear += o < m->piece.size() && !m->piece[o].IsInvalid() && nl.IsActive(m->piece[o]);
+    std::string touch = "    touches " + std::to_string(lk.pieces.size()) + " pieces (" + std::to_string(awakeNear) + " awake)";
+    for (const Impl::Support& sp : lk.solids) {
+        if (sp.solid >= m->solid.size() || m->solid[sp.solid].body.IsInvalid()) continue;
+        const Impl::Solid& sd = m->solid[sp.solid];
+        bool pass = false;
+        pass |= m->ignore[s].has(sp.solid);
+        const JPH::AABox sb = m->bounds(sd.body);
+        std::snprintf(line, sizeof line, "\n      solid %u%s %d contacts holding %.2f, %.0f mm deep%s, z %.2f-%.2f, last moved %u advances ago by %.2f mm",
+                      sp.solid, sd.kind == SolidKind::Ground ? " (ground)" : "", sp.contacts, double(sp.weight), double(sp.depth) * 1e3,
+                      pass ? " passing" : "", double(sb.mMin.GetZ()), double(sb.mMax.GetZ()),
+                      sd.movedAt ? m->advanceNo - sd.movedAt : 0u, double(sd.movedBy) * 1e3);
+        touch += line;
+        const JPH::Vec3 sv = nl.GetLinearVelocity(sd.body), sw = nl.GetAngularVelocity(sd.body), sh = nl.GetShape(sd.body)->GetLocalBounds().GetExtent();
+        std::snprintf(line, sizeof line, ", going (%.1f %.1f %.1f) m/s and turning (%.1f %.1f %.1f) rad/s, half (%.2f %.2f %.2f)", double(sv.GetX()),
+                      double(sv.GetY()), double(sv.GetZ()), double(sw.GetX()), double(sw.GetY()), double(sw.GetZ()), double(sh.GetX()),
+                      double(sh.GetY()), double(sh.GetZ()));
+        touch += line;
+    }
+    out += touch + "\n";
+    return out;
+}
+
 std::string DebrisWorld::describeAwake(int n) const {
     std::string out = "wakes " + std::to_string(m->wakes) + ", widest " + std::to_string(m->widestWake) + " m; " +
                       std::to_string(m->sweptCount) + " pieces swept by structure, " + std::to_string(m->pinchedCount) +
@@ -2017,6 +2069,9 @@ std::string DebrisWorld::describeAwake(int n) const {
                       double(m->fastestAt.y()), double(m->fastestAt.z()), double(m->fastestVelocity.x()), double(m->fastestVelocity.y()),
                       double(m->fastestVelocity.z()), static_cast<unsigned long long>(m->fellOut),
                       static_cast<unsigned long long>(m->nonFinite));
+        out += fb;
+        std::snprintf(fb, sizeof fb, "fastest structure: solid %u's edge at %.1f m/s, turning %.1f rad/s, %u advances ago\n", m->fastestSolidId,
+                      double(m->fastestSolid), double(m->fastestSolidTurn), m->advanceNo - m->fastestSolidAt);
         out += fb;
     }
     {
@@ -2059,40 +2114,7 @@ std::string DebrisWorld::describeAwake(int n) const {
     out += "awake by point speed: " + std::to_string(bands[0]) + " over 1 m/s, " + std::to_string(bands[1]) + " 0.1-1, " +
            std::to_string(bands[2]) + " sleep speed-0.1, " + std::to_string(bands[3]) + " 5 mm/s-sleep speed, " +
            std::to_string(bands[4]) + " slower; " + std::to_string(passing) + " of them passing\n";
-    char line[360];
-    auto describe = [&](std::uint32_t s, float speed) {
-        const JPH::RVec3 c = nl.GetCenterOfMassPosition(m->piece[s]);
-        const JPH::Vec3 v = nl.GetLinearVelocity(m->piece[s]), w = nl.GetAngularVelocity(m->piece[s]);
-        const JPH::Vec3 h = nl.GetShape(m->piece[s])->GetLocalBounds().GetExtent();
-        std::snprintf(line, sizeof line,
-                      "piece %u point speed %.3f at (%.2f %.2f %.2f) half (%.2f %.2f %.2f) v (%.3f %.3f %.3f) w (%.3f %.3f "
-                      "%.3f) passing %d, moving %.1f s of the last 5, pinched %u times\n",
-                      s, double(speed), double(c.GetX()), double(c.GetY()), double(c.GetZ()), double(h.GetX()),
-                      double(h.GetY()), double(h.GetZ()), double(v.GetX()), double(v.GetY()), double(v.GetZ()),
-                      double(w.GetX()), double(w.GetY()), double(w.GetZ()), s < m->ignore.size() ? int(m->ignore[s].solid.size()) : 0,
-                      s < m->fastTime.size() ? double(m->fastTime[s]) : 0.0, s < m->pinches.size() ? m->pinches[s] : 0u);
-        out += line;
-        // What it touched in the last step: structure (when it last moved, passed through or not) and other pieces.
-        if (s >= m->links.size()) return;
-        const Impl::Links& lk = m->links[s];
-        int awakeNear = 0;
-        for (const std::uint32_t o : lk.pieces) awakeNear += o < m->piece.size() && !m->piece[o].IsInvalid() && nl.IsActive(m->piece[o]);
-        std::string touch = "    touches " + std::to_string(lk.pieces.size()) + " pieces (" + std::to_string(awakeNear) + " awake)";
-        for (const Impl::Support& sp : lk.solids) {
-            if (sp.solid >= m->solid.size() || m->solid[sp.solid].body.IsInvalid()) continue;
-            const Impl::Solid& sd = m->solid[sp.solid];
-            bool pass = false;
-            pass |= m->ignore[s].has(sp.solid);
-            const JPH::AABox sb = m->bounds(sd.body);
-            std::snprintf(line, sizeof line, "\n      solid %u%s %d contacts holding %.2f, %.0f mm deep%s, z %.2f-%.2f, last moved %u advances ago by %.2f mm",
-                          sp.solid, sd.kind == SolidKind::Ground ? " (ground)" : "", sp.contacts, double(sp.weight), double(sp.depth) * 1e3,
-                          pass ? " passing" : "", double(sb.mMin.GetZ()), double(sb.mMax.GetZ()),
-                          sd.movedAt ? m->advanceNo - sd.movedAt : 0u, double(sd.movedBy) * 1e3);
-            touch += line;
-        }
-        out += touch + "\n";
-    };
-    for (std::size_t k = 0; k < awake.size() && int(k) < n; ++k) describe(awake[k].second, awake[k].first);
+    for (std::size_t k = 0; k < awake.size() && int(k) < n; ++k) out += describePiece(awake[k].second);
     // The pieces that have kept moving longest: these keep their pile awake.
     std::vector<std::pair<float, std::uint32_t>> longest;
     for (const auto& [sp, s] : awake)
@@ -2100,8 +2122,7 @@ std::string DebrisWorld::describeAwake(int n) const {
     std::sort(longest.begin(), longest.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     out += std::to_string(longest.size()) + " awake pieces moved over 0.5 s of the last 5; the longest:\n";
     for (std::size_t k = 0; k < longest.size() && int(k) < n; ++k) {
-        const auto it = std::find_if(awake.begin(), awake.end(), [&](const auto& a) { return a.second == longest[k].second; });
-        describe(longest[k].second, it->first);
+        out += describePiece(longest[k].second);
     }
     // The pieces pinched most often.
     std::vector<std::pair<std::uint32_t, std::uint32_t>> pinched;
@@ -2112,8 +2133,7 @@ std::string DebrisWorld::describeAwake(int n) const {
     for (std::size_t k = 0; k < pinched.size() && k < 6; ++k) {
         const std::uint32_t s = pinched[k].second;
         if (m->piece[s].IsInvalid()) continue;
-        const auto it = std::find_if(awake.begin(), awake.end(), [&](const auto& a) { return a.second == s; });
-        describe(s, it == awake.end() ? 0.f : it->first);
+        out += describePiece(s);
     }
     return out;
 }

@@ -64,8 +64,8 @@ to the game.
 
 The tool wheel opens while its key is held. Mouse movement then aims the wheel instead of the view: it adds up from
 the wheel's centre, held within 6 look units (about 85 mouse counts; look input is 0.07 a count, BaseInput.ini), and
-within 2 (about 30 counts) of the centre it points at nothing, so letting go there keeps the tool in hand. The eight
-tools sit clockwise from the top in their number order, each with its setting; letting go picks the one pointed at. 1-8
+within 2 (about 30 counts) of the centre it points at nothing, so letting go there keeps the tool in hand. The nine
+tools sit clockwise from the top in their number order, each with its setting; letting go picks the one pointed at. 1-9
 and the mouse wheel still pick tools directly. Shift and the mouse wheel change the setting of the tool in hand, Ctrl
 and the wheel C4's detonator delay (docs/tools.md).
 

@@ -244,6 +244,7 @@ DynamicFrame::DynamicFrame(const Model& model, const DynamicSettings& settings)
         for (const auto& run : panelEdges_[p])
             for (const std::uint32_t mi : run) ++braced_[mi];
     panelLoads_.assign(nP, {});
+    sagAt_.assign(nP, -1);
     for (std::size_t p = 0; p < nP; ++p)
         for (int k = 0; k < 4; ++k)
             for (const std::uint32_t mi : panelEdges_[p][k])
@@ -397,8 +398,8 @@ void DynamicFrame::updatePanels() {
                 for (int k = 0; k < 4; ++k)
                     if (!edge[k]) freeEdges |= std::uint8_t(1u << k);
                 if (freeEdges) {
-                    const auto it = std::find_if(sagging_.begin(), sagging_.end(), [p](const PanelSag& s) { return s.panel == p; });
-                    PanelSag& s = it == sagging_.end() ? sagging_.emplace_back() : *it;
+                    if (sagAt_[p] < 0) sagAt_[p] = std::int32_t(sagging_.size()), sagging_.emplace_back();
+                    PanelSag& s = sagging_[std::size_t(sagAt_[p])];
                     s.panel = std::uint32_t(p), s.freeEdges = freeEdges;
                 }
             }
@@ -428,9 +429,7 @@ void DynamicFrame::updatePanels() {
 }
 
 const DynamicFrame::PanelSag* DynamicFrame::panelSag(std::size_t p) const {
-    for (const PanelSag& s : sagging_)
-        if (s.panel == p) return panelActive_[p] ? &s : nullptr;
-    return nullptr;
+    return p < sagAt_.size() && sagAt_[p] >= 0 && panelActive_[p] ? &sagging_[std::size_t(sagAt_[p])] : nullptr;
 }
 
 void DynamicFrame::advanceSag(double dt) {
@@ -452,6 +451,8 @@ void DynamicFrame::advanceSag(double dt) {
         const std::size_t p = s.panel;
         if (!panelActive_[p]) {
             s = sagging_.back();
+            sagAt_[s.panel] = std::int32_t(i);
+            sagAt_[p] = -1;
             sagging_.pop_back();
             continue;
         }
@@ -494,7 +495,7 @@ void DynamicFrame::advanceSag(double dt) {
                 if (work / v < best) best = work / v, y = yj, volume = v, bend = work;
             }
         }
-        s.load = q, s.holds = bend / volume;
+        s.load = q, s.holds = bend / volume, s.reach = y;
         const double mass = mu * (a * y / 6 + a * (b - y) / 3);  // the mass, by the square of its share of the sag
         double hold = bend;
         if (s.hangs) {
@@ -511,6 +512,28 @@ void DynamicFrame::advanceSag(double dt) {
         if (s.depth > kTear * a) torn.push_back(std::uint32_t(p));
     }
     for (const std::uint32_t p : torn) breakPanel(p);
+}
+
+void DynamicFrame::breakSqueezedSlabs(double dt) {
+    // A slab spans while two opposite edges are whole, but the beams there can still close up in a collapse. Once a side or
+    // a diagonal between its corners is down to 60 % of what was built, it has folded far past what its steel can turn
+    // through, and falls. Kept until its edges broke, a 9 m slab was squeezed to 0.4 m between two beams, and its plate, as
+    // drawn and as debris meets it, spun with what direction was left: its edge swept at up to 645 m/s and threw what it
+    // hit. (Not at a few per cent, nor for a slab pulled longer: with those at 5 %, the steel tower cut on one side ended in
+    // a pile 7-15 m high instead of 4, which took up to two minutes to settle.)
+    constexpr double kLeast = 0.6, kEvery = 1.0 / 120;
+    if ((shapeTime_ += dt) < kEvery) return;
+    shapeTime_ = 0;
+    for (std::size_t p = 0; p < panelActive_.size(); ++p) {
+        if (!panelActive_[p]) continue;
+        const auto& c = model_.panels[p];
+        if (nodeAsleep(c[0]) && nodeAsleep(c[1]) && nodeAsleep(c[2]) && nodeAsleep(c[3])) continue;
+        bool folded = false;
+        for (int j = 1; j < 4 && !folded; ++j)
+            for (int i = 0; i < j && !folded; ++i)
+                folded = (x_[c[j]] - x_[c[i]]).squaredNorm() < kLeast * kLeast * (x0_[c[j]] - x0_[c[i]]).squaredNorm();
+        if (folded) breakPanel(p);
+    }
 }
 
 void DynamicFrame::dropPanelLoad(std::size_t p) {
@@ -2464,6 +2487,7 @@ void DynamicFrame::step(double dt) {
         quietTime_ = 0.0;
     }
     if (!sagging_.empty()) advanceSag(dt);
+    breakSqueezedSlabs(dt);
     lap(times.rest, t);
 }
 

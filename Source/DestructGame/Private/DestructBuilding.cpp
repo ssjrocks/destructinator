@@ -699,8 +699,16 @@ void ADestructBuilding::SyncInstances(bool bAll) {
         }
         FTransform T;
         if (!SlabTransform(P, T)) continue;
-        const FVector3f L(T.GetLocation());
+        FVector3f L(T.GetLocation());
+        const DynamicFrame::PanelSag* Sag = Frame->panelSag(static_cast<std::size_t>(P));
+        if (Sag && Sag->depth < 0.01) Sag = nullptr;
+        if (Sag) L.Z -= static_cast<float>(Sag->depth * 100.0);
         if (!bAll && (L - SlabSynced[P]).SizeSquared() < MinMove2) continue;
+        if (Sag) {
+            FSlabHole& H = SlabHoles.FindOrAdd(P);
+            H.Depth = Sag->depth, H.Speed = Sag->speed, H.Reach = Sag->reach, H.FreeEdges = Sag->freeEdges;
+            AddStrips(P, T, H);
+        }
         if (const FSlabHole* H = SlabHoles.Find(P); H && H->First != INDEX_NONE) {
             DrawStrips(P, T);
         } else {
@@ -740,14 +748,19 @@ void ADestructBuilding::BreakSlab(int32 Panel) {
     }
     if (!bOk) return;
     if (bStrips) {
-        // A holed panel falls as the strips that were left round its hole.
+        // A holed panel falls as the strips that were left round its hole, one that sagged as its quarters.
         FVector Vel = FVector::ZeroVector;
         for (uint32 N : Frame->model().panels[Panel]) Vel += 0.25 * NodeVelocity(N);
         const FTransform& ToWorld = Slabs->GetComponentTransform();
         Vel = ToWorld.TransformVectorNoScale(Vel);
         const Model& M = Frame->model();
         FTransform Strips[4];
-        StripTransforms(T, H->Hole, Strips);
+        if (H->Hole.bIsValid) {
+            StripTransforms(T, H->Hole, Strips);
+        } else {
+            SagTransforms(Panel, T, *H, Strips);
+            Vel.Z -= 50.0 * H->Speed;  // (a quarter's middle goes half as fast as the sag)
+        }
         for (const FTransform& Piece : Strips) {
             if (Piece.Equals(kHidden)) continue;
             const FVector S = Piece.GetScale3D();
@@ -1569,11 +1582,66 @@ void ADestructBuilding::StripTransforms(const FTransform& T, const FBox2D& H, FT
     }
 }
 
+void ADestructBuilding::SagTransforms(int32 Panel, const FTransform& T, const FSlabHole& Sag, FTransform Out[4]) const {
+    // Flat plates from the two edges it hangs from to its lowest line, halfway between them, as the frame has it. With its
+    // far edge still held, it hangs less toward that: each half is cut in two there too, each at its own middle's depth.
+    const FVector S = T.GetScale3D();
+    const bool bAlongX = (Sag.FreeEdges & 5) != 0;  // it spans along the panel's X, free along an edge at its -Y or +Y
+    const double Half = 0.5 * (bAlongX ? S.X : S.Y), Across = bAlongX ? S.Y : S.X;
+    // The free edge's side: edge 1 is at +X, 3 at -X, 2 on the side of corner 3 and 0 opposite (Unreal's axes mirror the
+    // frame's, so that can be either way along the transform's Y).
+    const auto& Corner = Frame->model().panels[Panel];
+    const double Up = FVector::DotProduct(T.GetRotation().GetAxisY(), NodeLocal(Corner[3]) - NodeLocal(Corner[0])) < 0 ? -1.0 : 1.0;
+    const double Free = bAlongX ? ((Sag.FreeEdges & 1) ? -Up : Up) : ((Sag.FreeEdges & 8) ? -1.0 : 1.0);
+    for (int K = 0; K < 4; ++K) {
+        const double Side = (K & 1) ? 1.0 : -1.0, Near = (K & 2) ? 1.0 : -1.0;  // which half; its free side or the far one
+        const double FromFar = (0.5 + 0.25 * Near) * Across;
+        const double Down = Sag.Depth * (Sag.Reach > 0 ? FMath::Min(1.0, FromFar / Sag.Reach) : 1.0);
+        const double Off = 0.25 * Near * Free * Across;
+        const FVector Rise(0, 0, Side * Down), Mid(0, 0, -0.5 * Down);
+        FQuat Q;
+        FVector At, Size;
+        if (bAlongX) {
+            Q = FRotationMatrix::MakeFromXY(FVector(Half, 0, 0) + Rise, FVector::YAxisVector).ToQuat();
+            At = FVector(0.5 * Side * Half, Off, 0) + Mid;
+            Size = FVector(FMath::Sqrt(Half * Half + Down * Down), 0.5 * Across, S.Z);
+        } else {
+            Q = FRotationMatrix::MakeFromYX(FVector(0, Half, 0) + Rise, FVector::XAxisVector).ToQuat();
+            At = FVector(Off, 0.5 * Side * Half, 0) + Mid;
+            Size = FVector(0.5 * Across, FMath::Sqrt(Half * Half + Down * Down), S.Z);
+        }
+        Out[K] = FTransform(T.GetRotation() * Q, T.GetLocation() + T.GetRotation().RotateVector(At * 100.0), Size);
+    }
+}
+
+void ADestructBuilding::AddStrips(int32 Panel, const FTransform& T, FSlabHole& H) {
+    if (H.First != INDEX_NONE) return;
+    H.First = Slabs->GetInstanceCount();
+    TArray<FTransform> Hidden;
+    Hidden.Init(kHidden, 4);
+    Slabs->AddInstances(Hidden, false, false, false);
+    const EDestructMaterial SM = ToMaterial(Frame->model().panelMaterial);
+    FTransform Strips[4];
+    if (H.Hole.bIsValid) StripTransforms(T, H.Hole, Strips);
+    else SagTransforms(Panel, T, H, Strips);
+    for (int K = 0; K < 4; ++K) {
+        WriteLook(Slabs, H.First + K, KitLook(LookOf(SM), SurfaceOf(SM), Strips[K].Equals(kHidden) ? T : Strips[K]));
+        StripPanel.Add(Panel);
+        StripSolid.Add(INDEX_NONE);
+    }
+    DrawSlab(Panel, kHidden);
+    if (ADestructDebris* D = Debris(); D && SlabSolid.IsValidIndex(Panel) && SlabSolid[Panel] != INDEX_NONE) {
+        D->RemoveSolid(SlabSolid[Panel]);
+        SlabSolid[Panel] = INDEX_NONE;
+    }
+}
+
 void ADestructBuilding::DrawStrips(int32 Panel, const FTransform& T) {
     const FSlabHole* H = SlabHoles.Find(Panel);
     if (!H || H->First == INDEX_NONE) return;
     FTransform Strips[4];
-    StripTransforms(T, H->Hole, Strips);
+    if (H->Hole.bIsValid) StripTransforms(T, H->Hole, Strips);
+    else SagTransforms(Panel, T, *H, Strips);
     ADestructDebris* D = Debris();
     const FTransform& SW = Slabs->GetComponentTransform();
     const int32 NP = SlabShown.Num();
@@ -1634,25 +1702,7 @@ bool ADestructBuilding::BreachSlab(int32 Panel, const FVector& WorldAt, double R
     const double Left = 1.0 - H.Hole.GetArea() / (S.X * S.Y);
     for (const uint32 Strut : Frame->panelMembers(static_cast<std::size_t>(Panel)))
         if (!Frame->member(Strut).failed && Frame->member(Strut).remaining > Left) Frame->setMemberRemaining(Strut, Left);
-    if (H.First == INDEX_NONE) {
-        H.First = Slabs->GetInstanceCount();
-        TArray<FTransform> Hidden;
-        Hidden.Init(kHidden, 4);
-        Slabs->AddInstances(Hidden, false, false, false);
-        const EDestructMaterial SM = ToMaterial(M.panelMaterial);
-        FTransform Strips[4];
-        StripTransforms(T, New, Strips);
-        for (int K = 0; K < 4; ++K) {
-            WriteLook(Slabs, H.First + K, KitLook(LookOf(SM), SurfaceOf(SM), Strips[K].Equals(kHidden) ? T : Strips[K]));
-            StripPanel.Add(Panel);
-            StripSolid.Add(INDEX_NONE);
-        }
-        DrawSlab(Panel, kHidden);
-        if (ADestructDebris* D = Debris(); D && SlabSolid.IsValidIndex(Panel) && SlabSolid[Panel] != INDEX_NONE) {
-            D->RemoveSolid(SlabSolid[Panel]);
-            SlabSolid[Panel] = INDEX_NONE;
-        }
-    }
+    AddStrips(Panel, T, H);
     DrawStrips(Panel, T);
     return true;
 }
@@ -1827,6 +1877,51 @@ int32 ADestructBuilding::Column(int32 I, int32 J, int32 Storey) const {
         Storey >= Tower->spec.floors)
         return INDEX_NONE;
     return static_cast<int32>(Tower->column(I, J, Storey));
+}
+
+int32 ADestructBuilding::Beam(int32 I, int32 J, int32 Level, bool bAlongJ) const {
+    if (!Tower || !Frame) return INDEX_NONE;
+    const int32 I1 = I + (bAlongJ ? 0 : 1), J1 = J + (bAlongJ ? 1 : 0);
+    if (I < 0 || J < 0 || Level < 1 || I1 > Tower->spec.baysX || J1 > Tower->spec.baysY || Level > Tower->spec.floors) return INDEX_NONE;
+    const uint32 A = Tower->node(I, J, Level), C = Tower->node(I1, J1, Level);
+    for (const uint32 M : Tower->beams) {
+        const dc::structure::Member& Mem = Frame->model().members[M];
+        if ((Mem.n0 == A && Mem.n1 == C) || (Mem.n0 == C && Mem.n1 == A)) return static_cast<int32>(M);
+    }
+    return INDEX_NONE;
+}
+
+FString ADestructBuilding::DescribeSlabs() const {
+    if (!Frame) return TEXT("no frame");
+    int32 Whole = 0, Sagging = 0, Hanging = 0, Drawn = 0, Deepest = INDEX_NONE;
+    double Most = 0, Below = 0;
+    for (int32 P = 0; P < SlabShown.Num(); ++P) {
+        if (!Frame->panelActive(P)) continue;
+        ++Whole;
+        const DynamicFrame::PanelSag* S = Frame->panelSag(P);
+        if (!S || S->depth < 0.01) continue;
+        ++Sagging;
+        Hanging += S->hangs;
+        // As drawn: how far the lowest corner of its quarters' undersides is below the flat slab's.
+        const FSlabHole* H = SlabHoles.Find(P);
+        FTransform T;
+        double Low = 0;
+        if (H && H->First != INDEX_NONE && SlabTransform(P, T)) {
+            for (int32 K = 0; K < 4; ++K) {
+                FTransform X;
+                if (!Slabs->GetInstanceTransform(H->First + K, X)) continue;
+                for (int32 C = 0; C < 4; ++C) {
+                    const FVector At = X.TransformPosition(FVector((C & 1) ? 50 : -50, (C & 2) ? 50 : -50, -50));
+                    const FVector Rel = T.GetRotation().UnrotateVector(At - T.GetLocation()) / 100.0;
+                    Low = FMath::Max(Low, -Rel.Z - 0.5 * T.GetScale3D().Z);
+                }
+            }
+            ++Drawn;
+        }
+        if (S->depth > Most) Most = S->depth, Deepest = P, Below = Low;
+    }
+    return FString::Printf(TEXT("%d of %d slabs up, %d sagging (%d hang), %d drawn so; deepest: slab %d, %.3f m, drawn %.3f m"), Whole,
+                           SlabShown.Num(), Sagging, Hanging, Drawn, Deepest, Most, Below);
 }
 
 void ADestructBuilding::SetShowUtilisation(bool bShow) {
