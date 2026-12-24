@@ -4,11 +4,14 @@
 #include "DestructBuilding.h"
 #include "DestructCharacter.h"
 #include "DestructDebris.h"
+#include "DestructFacade.h"
+#include "DestructFront.h"
 
 #include "Map/MapFile.h"
 #include "Structure/ArchetypeDesigner.h"
 
 #include "Async/Async.h"
+#include "Async/ParallelFor.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -68,6 +71,10 @@ TAutoConsoleVariable<int32> CVarMaxLive(
     TEXT("Breakable buildings live at once; one a collapse may reach goes live past it, up to twice as many."));
 TAutoConsoleVariable<int32> CVarDesignThreads(
     TEXT("dc.City.DesignThreads"), 2, TEXT("Buildings designed at once, each on its own thread."));
+TAutoConsoleVariable<int32> CVarFacades(
+    TEXT("dc.City.Facades"), 1, TEXT("Facades on the breakable buildings designed from now on (0: bare frames)."));
+TAutoConsoleVariable<int32> CVarPatterns(
+    TEXT("dc.City.Windows"), 1, TEXT("Windows drawn on the massing's walls (M_CityFront), as the map is built (0: plain walls)."));
 constexpr double kAimRange = 400.0;  // m: a building the player aims at within this goes live (tools reach that far)
 constexpr double kForget = 5.0;      // s: an untouched building no longer wanted for this long goes back to massing
 constexpr double kCell = 25.0;       // m: cells of the building lookup
@@ -146,8 +153,7 @@ const TCHAR* const kLookNames[LNumLooks] = {
     TEXT("Rail"), TEXT("Parking"), TEXT("Roof"), TEXT("GlassBlue"), TEXT("GlassGreen"), TEXT("Concrete"),
     TEXT("WhiteBrick"), TEXT("Limestone"), TEXT("BuffBrick"), TEXT("RedBrick"), TEXT("Brownstone"), TEXT("MarkWhite"),
     TEXT("MarkYellow")};
-// Aged asphalt reflects about 8 % of daylight, concrete paving 35-40 %, grass 10 %; brick and stone as measured
-// albedos of the materials (sRGB of photographs converted to linear). Curtain walls: dark, part metallic, smooth.
+// Aged asphalt reflects about 8 % of daylight, concrete paving 35-40 %, grass 10 %.
 const FCityLook kLooks[LNumLooks] = {
     {0.12f, 0.11f, 0.09f, 0.f, 0.95f},    // ground (soil, unpaved)
     {0.085f, 0.085f, 0.085f, 0.f, 0.9f},  // roadbed: asphalt
@@ -159,14 +165,7 @@ const FCityLook kLooks[LNumLooks] = {
     {0.12f, 0.10f, 0.08f, 0.f, 0.9f},     // rail bed
     {0.10f, 0.10f, 0.10f, 0.f, 0.9f},     // parking
     {0.09f, 0.09f, 0.09f, 0.f, 0.9f},     // roof: tar and gravel
-    {0.035f, 0.045f, 0.055f, 0.6f, 0.12f},  // glass curtain wall, blue-grey
-    {0.05f, 0.06f, 0.05f, 0.5f, 0.15f},     // glass curtain wall, green-grey
-    {0.36f, 0.35f, 0.32f, 0.f, 0.85f},      // precast concrete
-    {0.50f, 0.48f, 0.43f, 0.f, 0.85f},      // white brick
-    {0.48f, 0.44f, 0.36f, 0.f, 0.8f},       // limestone and terracotta
-    {0.42f, 0.30f, 0.19f, 0.f, 0.85f},      // buff brick
-    {0.30f, 0.10f, 0.065f, 0.f, 0.85f},     // red brick
-    {0.16f, 0.09f, 0.065f, 0.f, 0.85f},     // brownstone
+    {}, {}, {}, {}, {}, {}, {}, {},       // the walls' (DestructFront::WallLook)
     {0.65f, 0.65f, 0.62f, 0.f, 0.6f},       // white road paint
     {0.62f, 0.42f, 0.04f, 0.f, 0.6f},       // yellow road paint
 };
@@ -195,18 +194,9 @@ int32 SurfaceLook(uint8_t Kind) {
     }
 }
 
-// A plain facade look by era, height and use, until the building kit gives real ones: post-war towers are curtain
-// walls, post-war low buildings concrete or white brick, pre-war towers limestone or buff brick, older low buildings
-// brick or brownstone.
-int32 FacadeLook(const BuildingRecord& B, double H) {
-    const uint32 Hash = (B.bin ? B.bin : B.id + 7919u) * 2654435761u >> 7;
-    const int Year = B.yearBuilt;
-    if (Year >= 1955 && H >= 45) return Hash % 3 == 0 ? LGlassGreen : LGlassBlue;
-    if (Year >= 1950) return Hash % 2 ? LConcrete : LWhiteBrick;
-    if (H >= 40) return Hash % 2 ? LLimestone : LBuffBrick;
-    if (Year > 0 && Year < 1900) return Hash % 2 ? LBrownstone : LRedBrick;
-    return Hash % 3 == 0 ? LLimestone : (Hash % 3 == 1 ? LRedBrick : LBuffBrick);
-}
+// A building's wall look, by its era, height and use (DestructFront.h): the same as its facade gets when it goes live.
+int32 FacadeLook(const FBuildingFront& Front) { return LGlassBlue + int32(Front.Wall); }
+static_assert(LBrownstone - LGlassBlue + 1 == int32(EFrontWall::Count));
 
 // Height to draw when no source had one: from the floors (3.5 m a storey, offices' 4 m), else three storeys.
 double DrawHeight(const BuildingRecord& B) {
@@ -275,6 +265,9 @@ struct FCityBuf {
     TArray<int32> T;
     TArray<FVector> N;
     TArray<FVector2D> UV;
+    // A building's walls: M_CityFront's windows instead of UV (city_front_material.hlsl says what each holds). As long as
+    // V, or shorter: the rest is plain.
+    TArray<FVector2D> Front[4];
 };
 
 // Geometry gathered per tile and look, then made into mesh sections in one go.
@@ -310,20 +303,27 @@ struct FCityMeshes {
     }
 };
 
+// Each building's look and windows (DestructFront.h), worked out as the map loads.
+struct FCityPatterns {
+    TArray<DestructFront::FPattern> Of;
+};
+
 // Each building's state as a breakable one (docs/maps.md, "Breakable buildings"). Buildings in plain massing have no
 // entry, or one with State Massing that keeps a design made earlier and the debris solid of their massing.
 struct FCityLive {
     enum class EState : uint8 { Massing, Queued, Designing, Ready, Live };
-    // What a design thread makes: the structure, and its frame set up as BeginPlay would (used once).
+    // What a design thread makes: the structure, its frame set up as BeginPlay would and its facade (both used once).
     struct FMade {
         TSharedPtr<dc::structure::ArchetypeBuilding> Design;
         TSharedPtr<dc::structure::DynamicFrame> Frame;
+        TSharedPtr<FDestructFacadeLayout> Facade;  // laid out on that frame
     };
     struct FEntry {
         EState State = EState::Massing;
         TFuture<FMade> Future;
         TSharedPtr<dc::structure::ArchetypeBuilding> Design;  // kept once made, for the next time it goes live
         TSharedPtr<dc::structure::DynamicFrame> Frame;        // ready for the next time it goes live
+        TSharedPtr<FDestructFacadeLayout> Facade;             // the same
         bool bFailed = false;   // the designer made nothing of it: it stays massing
         bool bHeld = false;     // a script asked for it: it stays live
         bool bUrgent = false;   // a collapsing building's debris may reach it: past the live limit
@@ -460,9 +460,14 @@ double ADestructCity::GroundZ(double X, double Y) const { return Map ? Map->terr
 UMaterialInstanceDynamic* ADestructCity::Look(int32 Index) {
     if (Looks.Num() == 0) {
         for (int32 I = 0; I < LNumLooks; ++I) {
-            UMaterialInstanceDynamic* M =
-                UMaterialInstanceDynamic::Create(BaseMaterial, this, FName(FString(TEXT("Look")) + kLookNames[I]));
-            const FCityLook& L = kLooks[I];
+            const bool bWall = I >= LGlassBlue && I <= LBrownstone;
+            UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(bWall && FrontMaterial ? FrontMaterial : BaseMaterial, this,
+                                                                           FName(FString(TEXT("Look")) + kLookNames[I]));
+            FCityLook L = kLooks[I];
+            if (bWall) {
+                const FKitLook& W = DestructFront::WallLook(EFrontWall(I - LGlassBlue));
+                L = {W.R, W.G, W.B, W.Metallic, W.Roughness};
+            }
             M->SetVectorParameterValue(TEXT("BaseColor"), FLinearColor(L.R, L.G, L.B));
             M->SetScalarParameterValue(TEXT("Metallic"), L.Metallic);
             M->SetScalarParameterValue(TEXT("Roughness"), L.Roughness);
@@ -473,6 +478,7 @@ UMaterialInstanceDynamic* ADestructCity::Look(int32 Index) {
 }
 
 bool ADestructCity::Load(const FString& Id) {
+    FrontMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Destruct/Kit/M_CityFront.M_CityFront"), nullptr, LOAD_NoWarn | LOAD_Quiet);
     const double T0 = FPlatformTime::Seconds();
     const FString Path = MapsDir() / (Id + TEXT(".dcmap"));
     Map = MakeShared<MapFile>();
@@ -966,22 +972,67 @@ bool ADestructCity::AddMassing(int32 I, TMap<int32, FCityBuf>& Out) const {
     TArray<UE::Geometry::FIndex3i> Tris;
     // A prism: walls from Z0 to Z1 round the outer ring and the holes, a roof at Z1 and, raised off the ground, a
     // soffit at Z0.
+    const DestructFront::FPattern& Pat = Patterns->Of[I];
+    const double Code = CVarPatterns.GetValueOnAnyThread() && Pat.bDrawn ? DestructFront::PatternCode(Pat.Front) : 0;
     auto Prism = [&](const Polygon& Shape, double Z0, double Z1, bool bSoffit, int32 WallLook) {
         const int32 RoofLook = WallLook <= LGlassGreen ? WallLook : LRoof;
         Out.FindOrAdd(WallLook);
         Out.FindOrAdd(RoofLook);  // both first: adding one may move the other
         FCityBuf& W = Out[WallLook];
         FCityBuf& Roof = Out[RoofLook];
+        const double Top = Pat.StoreysTo(Z1 - B.groundZ), ZSplit = B.groundZ + Pat.Ground;
+        // One piece of wall from P to Q (T0 to T1 metres along its side, which has the windows W) and from Lo to Hi.
+        auto Quad = [&](const Eigen::Vector2d& P, const Eigen::Vector2d& Q, double Lo, double Hi, double T0, double T1,
+                        const DestructFront::FWallPattern& Win, double Storey) {
+            const Eigen::Vector2d D = (Q - P).normalized();
+            const FVector N(D.y(), D.x(), 0.0);
+            const FVector A0 = ToWorld(P.x(), P.y(), Lo), B0 = ToWorld(Q.x(), Q.y(), Lo);
+            const FVector B1 = ToWorld(Q.x(), Q.y(), Hi), A1 = ToWorld(P.x(), P.y(), Hi);
+            const int32 At = W.V.Num();
+            FCityMeshes::Tri(W, bFlip, A0, B0, B1, N, N, N);
+            FCityMeshes::Tri(W, bFlip, A0, B1, A1, N, N, N);
+            if (Code == 0 || Win.Bays == 0) return;
+            for (TArray<FVector2D>& F : W.Front) F.SetNumZeroed(At);
+            const double U0 = (T0 - Win.Start) / Win.Pitch, U1 = (T1 - Win.Start) / Win.Pitch;
+            const double V0 = Pat.StoreysTo(Lo - B.groundZ), V1 = Pat.StoreysTo(Hi - B.groundZ);
+            W.Front[0].Append({FVector2D(U0, V0), FVector2D(U1, V0), FVector2D(U1, V1), FVector2D(U0, V0), FVector2D(U1, V1), FVector2D(U0, V1)});
+            for (int32 K = 0; K < 6; ++K) {
+                W.Front[1].Add(FVector2D(Win.Pitch, Storey));
+                W.Front[2].Add(FVector2D(Code, Win.Bays));
+                W.Front[3].Add(FVector2D(Win.Windows, Top));
+            }
+        };
         auto Walls = [&](const std::vector<Eigen::Vector2d>& Ring) {
-            for (size_t K = 0; K < Ring.size(); ++K) {
-                const Eigen::Vector2d P = Ring[K], Q = Ring[(K + 1) % Ring.size()];
-                if ((Q - P).squaredNorm() < 1e-6) continue;
-                const Eigen::Vector2d D = (Q - P).normalized();
-                const FVector N(D.y(), D.x(), 0.0);
-                const FVector A0 = ToWorld(P.x(), P.y(), Z0), B0 = ToWorld(Q.x(), Q.y(), Z0);
-                const FVector B1 = ToWorld(Q.x(), Q.y(), Z1), A1 = ToWorld(P.x(), P.y(), Z1);
-                FCityMeshes::Tri(W, bFlip, A0, B0, B1, N, N, N);
-                FCityMeshes::Tri(W, bFlip, A0, B1, A1, N, N, N);
+            // Its sides: edges that run on in a line (within 10 degrees) are one, with its windows from corner to corner.
+            const int32 NK = int32(Ring.size());
+            auto Edge = [&](int32 K) -> Eigen::Vector2d { return Ring[(K + 1) % NK] - Ring[K % NK]; };
+            auto Corner = [&](int32 K) {  // at the start of edge K
+                const Eigen::Vector2d A = Edge(K + NK - 1), C = Edge(K);
+                return A.x() * C.x() + A.y() * C.y() < 0.985 * A.norm() * C.norm();
+            };
+            int32 First = 0;
+            while (First < NK && !Corner(First)) ++First;
+            if (First == NK) First = 0;  // (a round one)
+            for (int32 K = First; K < First + NK;) {
+                int32 End = K + 1;
+                double Len = Edge(K).norm();
+                while (End < First + NK && !Corner(End)) Len += Edge(End++).norm();
+                const DestructFront::FWallPattern Win =
+                    Code ? DestructFront::WallOf(Pat, Len, Ring[End % NK] - Ring[K % NK]) : DestructFront::FWallPattern();
+                double T = 0;
+                for (; K < End; ++K) {
+                    const Eigen::Vector2d P = Ring[K % NK], Q = Ring[(K + 1) % NK];
+                    const double L = (Q - P).norm();
+                    if (L < 1e-3) continue;
+                    // The ground storey is another height: its windows in a piece of their own.
+                    if (Win.Bays > 0 && Z0 < ZSplit - 0.01 && Z1 > ZSplit + 0.01) {
+                        Quad(P, Q, Z0, ZSplit, T, T + L, Win, Pat.Ground);
+                        Quad(P, Q, ZSplit, Z1, T, T + L, Win, Pat.Typical);
+                    } else {
+                        Quad(P, Q, Z0, Z1, T, T + L, Win, Z0 < ZSplit - 0.01 ? Pat.Ground : Pat.Typical);
+                    }
+                    T += L;
+                }
             }
         };
         Walls(Shape.outer);
@@ -999,7 +1050,7 @@ bool ADestructCity::AddMassing(int32 I, TMap<int32, FCityBuf>& Out) const {
         }
     };
     const double H = DrawHeight(B);
-    const int32 L = FacadeLook(B, H);
+    const int32 L = FacadeLook(Pat.Front);
     // Walls go a metre into the ground, so a footprint on a slope has no gap under its high side.
     const double Base = B.groundZ - 1.0;
     if (PartsOf[I].Num() == 0) {
@@ -1027,6 +1078,13 @@ void ADestructCity::BuildBuildings() {
     BuildingBox.Init(FBox2D(ForceInit), NB);
     TileBuildings.Reset();
     TileBuildings.SetNum(TilesX * TilesY);
+    const double T0 = FPlatformTime::Seconds();
+    Patterns = MakeShared<FCityPatterns>();
+    Patterns->Of.SetNum(NB);
+    ParallelFor(NB, [&](int32 I) {
+        if (Map->buildings[I].outer.size() >= 3) Patterns->Of[I] = DestructFront::PatternOf(Map->buildings[I]);
+    });
+    UE_LOG(LogDestructCity, Log, TEXT("city: fronts of %d buildings worked out in %.0f ms"), NB, (FPlatformTime::Seconds() - T0) * 1000.0);
     int32 Failed = 0;
     for (int32 I = 0; I < NB; ++I) {
         const BuildingRecord& B = Map->buildings[I];
@@ -1070,7 +1128,12 @@ void ADestructCity::FillTileMesh(UProceduralMeshComponent* C, TMap<int32, FCityB
         if (B.T.Num() == 0) continue;
         if (SectionLooks) SectionLooks->Add(KV.Key);
         // Without collision here: each section made with it would cook the whole component's collision again.
-        C->CreateMeshSection(Section, B.V, B.T, B.N, B.UV, TArray<FColor>(), TArray<FProcMeshTangent>(), false);
+        if (B.Front[0].Num() && FrontMaterial) {
+            for (TArray<FVector2D>& F : B.Front) F.SetNumZeroed(B.V.Num());
+            C->CreateMeshSection(Section, B.V, B.T, B.N, B.Front[0], B.Front[1], B.Front[2], B.Front[3], TArray<FColor>(), TArray<FProcMeshTangent>(), false);
+        } else {
+            C->CreateMeshSection(Section, B.V, B.T, B.N, B.UV, TArray<FColor>(), TArray<FProcMeshTangent>(), false);
+        }
         C->SetMaterial(Section, Look(KV.Key));
         ++Section;
         Triangles += B.T.Num() / 3;
@@ -1427,6 +1490,7 @@ void ADestructCity::UpdateLive(double Now) {
         if (E.State != EState::Designing || !E.Future.IsReady()) continue;
         E.Design = E.Future.Get().Design;
         E.Frame = E.Future.Get().Frame;
+        E.Facade = E.Future.Get().Facade;
         E.Future = {};
         --L.InFlight;
         E.DesignSeconds = FPlatformTime::Seconds() - E.QueuedAt;
@@ -1579,10 +1643,23 @@ void ADestructCity::UpdateLive(double Now) {
         R.groundZ -= OriginZ;  // the designer's origin is where ToUE puts it: world z = 0 at OriginZ
         // The design (unless one was made before) and its frame set up, both off the game thread: the frame's static
         // solve and first 0.2 s are most of what spawning a building costs.
-        E.Future = Async(EAsyncExecution::Thread, [R, Made = E.Design]() -> FCityLive::FMade {
+        // Its facade is laid out there too, with no windows where a neighbour stands (copies: the thread may outlive the city).
+        DestructFront::FNearby Around;
+        const bool bFacade = CVarFacades.GetValueOnGameThread() != 0;
+        if (bFacade) {
+            TMap<int32, double> Near;
+            BuildingsNear(L, BuildingBox, BuildingBox[Best], 10.0, Near);
+            for (const auto& N : Near)
+                if (N.Key != Best) {
+                    const BuildingRecord& O = Map->buildings[N.Key];
+                    Around.Add({O.outer, O.groundZ + DrawHeight(O) - Map->buildings[Best].groundZ});
+                }
+        }
+        E.Future = Async(EAsyncExecution::Thread, [R, Made = E.Design, bFacade, Around = MoveTemp(Around)]() -> FCityLive::FMade {
             FCityLive::FMade Out;
-            Out.Design = Made ? Made : MakeShared<ArchetypeBuilding>(dc::structure::designArchetype(R));
+            Out.Design = Made ? Made : MakeShared<ArchetypeBuilding>(dc::structure::designArchetype(R, DestructFront::Options()));
             Out.Frame = ADestructBuilding::PrepareFrame(*Out.Design);
+            if (Out.Frame && bFacade) Out.Facade = ADestructBuilding::PrepareFacade(*Out.Design, *Out.Frame, Around);
             return Out;
         });
         E.State = EState::Designing;
@@ -1597,14 +1674,15 @@ void ADestructCity::GoLive(int32 I) {
     const double T0 = FPlatformTime::Seconds();
     ADestructBuilding* B = GetWorld()->SpawnActorDeferred<ADestructBuilding>(
         ADestructBuilding::StaticClass(), FTransform::Identity, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
-    if (!B || !B->SetArchetypeDesign(E.Design, E.Frame)) {
+    if (B && !E.Facade) B->Facade = EDestructFacade::None;  // (dc.City.Facades 0 when it was made)
+    if (!B || !B->SetArchetypeDesign(E.Design, E.Frame, E.Facade)) {
         if (B) B->Destroy();
         E.bFailed = true;
         E.State = EState::Massing;
         return;
     }
     B->FinishSpawning(B->ArchetypeTransform());
-    E.Frame.Reset();  // the building's own now
+    E.Frame.Reset(), E.Facade.Reset();  // the building's own now
     E.Actor = B;
     E.State = EState::Live;
     FVector Centre;
@@ -1995,6 +2073,7 @@ bool ADestructCity::RunCommand(UWorld* World, const TArray<FString>& A) {
                    I, R.id, R.floors, DrawHeight(R), E.bHeld ? TEXT(", held") : TEXT(""), B->IsAtRest() ? TEXT("at rest") : TEXT("moving"),
                    C->MembersDamaged(I), B->NumMembers(), Kg / 1000.0, E.StartKg > 0 ? 100.0 * Kg / E.StartKg : 0.0,
                    Centre.Z / 100.0, E.StartZ, Centre.Z / 100.0 - E.StartZ);
+            UE_LOG(LogDestructCity, Log, TEXT("DcScript: city building %d (built %d) has a %s"), I, R.yearBuilt, *B->DescribeFacade());
         }
         return true;
     }

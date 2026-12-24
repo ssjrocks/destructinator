@@ -18,6 +18,11 @@ class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UStaticMesh;
 struct FDestructFacade;
+struct FDestructFacadeLayout;
+struct FBuildingFront;
+namespace DestructFront {
+struct FNear;
+}
 
 namespace dc::physics {
 struct FrozenBox;
@@ -57,6 +62,9 @@ enum class EDestructFacade : uint8 {
     CurtainWall1960s,  // lower steel tower: bronze mullions, vision and spandrel glass
     GlassModern,       // concrete tower: slab-edge bands and floor-to-ceiling glass
     Precast1970s,      // block of flats: precast panels, aluminium windows
+    // City maps' too (DestructFront.h says which building gets which):
+    Postwar1950s,  // white, buff or red brick, or precast concrete, with aluminium windows
+    Sheeting,      // a shed: sheeting over a dwarf wall, a strip of windows under the eaves
 };
 
 UCLASS()
@@ -103,6 +111,7 @@ public:
     TArray<TObjectPtr<UInstancedStaticMeshComponent>> FacadeParts;
     EDestructFacade FacadeStyle() const;  // Facade, with Auto resolved
     int32 NumFacadeParts() const;         // standing (tests)
+    FString DescribeFacade() const;       // its style, and its panels whole, without glass and gone (tests)
 
     // --- Used by tools, the HUD and test scripts -------------------------------------------------
     // The member a hit on this building landed on, or INDEX_NONE.
@@ -179,11 +188,18 @@ public:
     bool SetBuildingRecord(const dc::map::BuildingRecord& Record);
     // The same with a design made elsewhere (the city designs on worker threads, docs/maps.md), and optionally its
     // frame already set up by PrepareFrame, which BeginPlay then takes as it is.
+    // LaidOut: its facade, from PrepareFacade (else it is laid out as the building spawns).
     bool SetArchetypeDesign(TSharedPtr<dc::structure::ArchetypeBuilding> Design,
-                            TSharedPtr<dc::structure::DynamicFrame> Prepared = nullptr);
+                            TSharedPtr<dc::structure::DynamicFrame> Prepared = nullptr,
+                            TSharedPtr<FDestructFacadeLayout> LaidOut = nullptr);
     // The frame BeginPlay makes of a design (its static equilibrium, then 0.2 s settled), on any thread: the slow part
     // of spawning one (a brick building's stiff walls take the 0.2 s in small steps, 80-130 ms).
     static TSharedPtr<dc::structure::DynamicFrame> PrepareFrame(const dc::structure::ArchetypeBuilding& Design);
+    // The design's facade (DestructFacade.cpp), laid out on that frame, on any thread. Near: the buildings that stand
+    // round it, which block its windows.
+    static TSharedPtr<FDestructFacadeLayout> PrepareFacade(const dc::structure::ArchetypeBuilding& Design,
+                                                           const dc::structure::DynamicFrame& Prepared,
+                                                           const TArray<DestructFront::FNear>& Near);
     // Where the design stands: its grid's corner in map metres as DcConvert's ToUE takes them (x east, y north, the
     // record's groundZ), turned by the grid's yaw. Identity without a record.
     FTransform ArchetypeTransform() const;
@@ -266,7 +282,8 @@ private:
     // within the breach thrown out; false if the breach doesn't reach it.
     // Cells are drawn as Shape (brickwork as a few bricks with its courses across local axis UpIdx, the rest as broken
     // chunks).
-    bool SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat, int32 UpIdx = 2);
+    bool SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat, int32 UpIdx = 2,
+                       const FKitLook* Wall = nullptr);
     struct FBreach {
         FVector At = FVector::ZeroVector;  // component space, cm
         double RadiusCm = 0, ChargeKg = 0;
@@ -281,6 +298,8 @@ private:
     TSharedPtr<dc::structure::ArchetypeBuilding> ArchetypeDesign;  // from a map record: kept through Design()
     TSharedPtr<dc::structure::DynamicFrame> Frame;
     TSharedPtr<dc::structure::DynamicFrame> PreparedFrame;  // SetArchetypeDesign's, until BeginPlay
+    TSharedPtr<FDestructFacadeLayout> PreparedFacade;       // the same
+    TSharedPtr<FBuildingFront> Front;                       // an archetype building's look, from its record
     static dc::structure::DynamicSettings FrameSettings();
     static void Settle(dc::structure::DynamicFrame& F);
     FVector Centre = FVector::ZeroVector;  // core coordinates of the building's centre, m
@@ -382,6 +401,8 @@ private:
     // Frame's look with MemberLook's colour (and its plain surface when utilisation is shown).
     static FKitLook WithColour(const FKitLook& Frame, const float* Colour);
     EKitSurface MemberSurface(int32 Member) const;
+    // A map building's outer brick wall: its front's colour and surface; else null.
+    const FKitLook* OuterWall(int32 Member) const;
     friend struct FDestructFacade;
     TSharedPtr<FDestructFacade> Facades;
 

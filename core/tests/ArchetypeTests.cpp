@@ -284,3 +284,40 @@ TEST(midtown_footprints_get_sensible_grids_and_members) {
         CHECK(b.designUtilisation > 0.3 && b.designUtilisation <= 1.0);
     }
 }
+
+TEST(a_city_building_stands_inside_its_outline) {
+    // ArchetypeOptions::insetEdge: the outer columns and walls stand back from the footprint's outline by about half
+    // their size and the cladding, by the same on every side, and the building still stands under its loads; layoutOnly
+    // gives the same grid, bays and storeys without a design.
+    for (const Case& k : archetypeCases()) {
+        ArchetypeOptions o;
+        o.insetEdge = true;
+        if (k.expect == Archetype::Supertall) o.designPasses = 1;  // (its grid is what's checked)
+        const ArchetypeBuilding b = designArchetype(k.rec, o);
+        o.layoutOnly = true;
+        const ArchetypeBuilding l = designArchetype(k.rec, o);
+        const ArchetypeBuilding flush = designArchetype(k.rec, [] { ArchetypeOptions p; p.layoutOnly = true; return p; }());
+        std::printf("    %s: outer lines %.2f m in\n", k.name, b.inset);
+        CHECK(b.inset > 0.15 && b.inset < 1.4 && flush.inset == 0.0);
+        CHECK_NEAR(b.gridX.front(), b.inset, 1e-9);
+        CHECK_NEAR(b.gridX.back(), flush.gridX.back() - b.inset, 1e-9);
+        CHECK_NEAR(b.gridY.front(), b.inset, 1e-9);
+        CHECK_NEAR(b.gridY.back(), flush.gridY.back() - b.inset, 1e-9);
+        CHECK(l.model.members.empty() && l.gridX == b.gridX && l.gridY == b.gridY && l.bays == b.bays && l.levels == b.levels);
+        CHECK(l.seed == b.seed && l.choice.archetype == b.choice.archetype);
+        if (o.designPasses == 1) continue;
+        CHECK(!b.model.members.empty() && b.designUtilisation > 0.3 && b.designUtilisation <= 1.0 && b.serviceUtilisation < 1.0);
+        // Nothing of it stands outside: half a column (or wall) out from the outer lines at most reaches the outline.
+        double out = 0;
+        for (std::size_t i = 0; i < b.model.members.size(); ++i) {
+            const Member& m = b.model.members[i];
+            if (b.parts[i] != Part::Column && b.parts[i] != Part::Facade) continue;
+            const Section& s = b.model.sections[m.section];
+            const Vector3d& p = b.model.nodes[m.n0].pos;
+            const double half = 0.5 * (b.parts[i] == Part::Column ? std::max(s.depth, s.width) : s.width);
+            out = std::max({out, half - p.x(), half - p.y(), p.x() + half - flush.gridX.back(), p.y() + half - flush.gridY.back()});
+        }
+        std::printf("      its columns or walls reach %.2f m past the outline\n", out);
+        CHECK(out < 0.15);
+    }
+}

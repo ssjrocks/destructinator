@@ -3,7 +3,8 @@
 #
 # Exit 1 (and say which) if a game seems to be running on the GPU: any Windows program (.exe, whatever its
 # size: a game can hold only 2 GB), a native game or emulator (RetroArch held 422 MiB), or any other process
-# holding over 4 GiB of video memory, except our own Unreal processes. Reads nvidia-smi's full process table, which also lists graphics-only (G) processes that
+# holding over 4 GiB of video memory, except our own Unreal processes: those on an invisible display, which
+# tools/offscreen.sh starts without WAYLAND_DISPLAY. One that has it is on the desktop: someone is playing. Reads nvidia-smi's full process table, which also lists graphics-only (G) processes that
 # --query-compute-apps leaves out. Exit 0 if the GPU is free for a test run.
 set -uo pipefail
 command -v nvidia-smi >/dev/null || exit 0
@@ -13,7 +14,11 @@ busy=""
 while read -r pid mib; do
     cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-400)
     [[ -z $cmd ]] && continue
-    [[ $cmd =~ $own ]] && continue
+    if [[ $cmd =~ $own ]]; then
+        tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -q '^WAYLAND_DISPLAY=' || continue
+        busy="pid $pid, ${mib} MiB, on the desktop: ${cmd:0:100}"
+        break
+    fi
     shopt -s nocasematch
     if [[ $cmd =~ \.exe || $cmd =~ $games ]] || (( mib > 4096 )); then
         busy="pid $pid, ${mib} MiB: ${cmd:0:100}"

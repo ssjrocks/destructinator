@@ -4,7 +4,9 @@
 #include "DcConvert.h"
 #include "DestructBuilding.h"
 #include "DestructDebris.h"
+#include "DestructFront.h"
 #include "Physics/Blast.h"
+#include "Structure/ArchetypeDesigner.h"
 #include "Structure/BlockDesigner.h"
 #include "Structure/DynamicFrame.h"
 #include "Structure/TowerDesigner.h"
@@ -68,6 +70,13 @@ const FKitLook kSilver = Look(0.62f, 0.63f, 0.64f, 1.f, 0.28f, EKitSurface::Meta
 const FKitLook kBrownAlu = Look(0.10f, 0.07f, 0.045f, 0.8f, 0.4f, EKitSurface::Metal);       // 1970s bronze anodising
 const FKitLook kFlashing = Look(0.55f, 0.55f, 0.55f, 1.f, 0.45f, EKitSurface::Metal);
 const FKitLook kWhiteBand = Look(0.55f, 0.55f, 0.52f, 0.f, 0.8f, EKitSurface::Render);
+const FKitLook kCommonBrick = Look(0.30f, 0.17f, 0.12f, 0.f, 0.9f, EKitSurface::Brick);     // party walls, plain and rough
+// Map buildings' curtain walls (DestructFront.h, GlassBlue and GlassGreen), near their massing's colours.
+const FKitLook kGreyGlass = Look(0.022f, 0.028f, 0.034f, 0.f, 0.04f, EKitSurface::Glass);
+const FKitLook kGreenGlass = Look(0.022f, 0.032f, 0.026f, 0.f, 0.04f, EKitSurface::Glass);
+const FKitLook kBlueSpandrel = Look(0.045f, 0.060f, 0.080f, 0.f, 0.12f, EKitSurface::Glass);
+const FKitLook kGreenSpandrel = Look(0.050f, 0.075f, 0.060f, 0.f, 0.12f, EKitSurface::Glass);  // Lever House's green
+const FKitLook kSlateAlu = Look(0.09f, 0.095f, 0.10f, 0.8f, 0.4f, EKitSurface::Metal);       // dark grey anodising
 const FKitLook kPrecast = Look(0.42f, 0.40f, 0.36f, 0.f, 0.9f, EKitSurface::Precast);
 
 // kg per m^3 of the part's box (as drawn: frames and glass stand for their real mass over the box they fill).
@@ -78,14 +87,39 @@ constexpr double kBandKg = 1500.0;
 constexpr double kFrameKg = 300.0;    // window frames: about 25 kg/m^2 of window, 8 cm deep
 constexpr double kMullionKg = 600.0;  // extrusions: about 15 kg/m for a 10 x 25 cm mullion
 constexpr double kSheetKg = 250.0;    // a pressed-metal cornice over its box
+constexpr double kBlockKg = 1000.0;   // a party wall over its box: brick outside, hollow tile behind
+constexpr double kShedKg = 100.0;     // sheeting, insulation and girts over their box (about 12 kg/m^2)
+
+// A wall's material: its look, its weight and the debris it breaks into.
+struct FWallMat {
+    FKitLook Look;
+    double Kg = kStoneKg;
+    EKitMesh Falls = EKitMesh::Chunk;
+};
+FWallMat WallMat(const FKitLook& L) {
+    switch (L.Surface) {
+        case EKitSurface::Brick: return {L, kBrickKg, EKitMesh::BrickCluster};
+        case EKitSurface::Terracotta: return {L, kTerracottaKg, EKitMesh::Chunk};
+        case EKitSurface::Granite: return {L, kGraniteKg, EKitMesh::Chunk};
+        case EKitSurface::Precast: return {L, kPrecastKg, EKitMesh::Chunk};
+        default: return {L, kStoneKg, EKitMesh::Chunk};
+    }
+}
+
+// What a masonry front is made of (Masonry1930s): the test tower's, or a map building's by its wall.
+struct FMasonry {
+    FWallMat Pier = WallMat(kLimestone), Spandrel = WallMat(kBuffBrick), Base = WallMat(kGranite), BaseHead = {kLimestone, kGraniteKg, EKitMesh::Chunk},
+             Crown = WallMat(kTerracotta);
+    int32 CrownStoreys = 2;
+};
+// The glass and metal of a curtain wall.
+struct FCurtain {
+    FKitLook Bars = kBronze, Vision = kBronzeGlass, Spandrel = kSpandrelGlass;
+};
 
 }  // namespace
 
-void FDestructFacade::Corners(const FPanel& P, FVector Out[4]) const {
-    for (int32 K = 0; K < 4; ++K) Out[K] = B.NodeLocal(P.N[K]);
-}
-
-FTransform FDestructFacade::PartTransform(const FPanel& Pn, const FVector P[4], const FPart& Pt) const {
+FTransform FDestructFacadeLayout::PartTransform(const FPanel& Pn, const FVector P[4], const FPart& Pt) {
     // Bilinear across the panel (beyond it, carried on): the part's centre and the panel's axes there, X along it, Y out
     // and Z up; the part keeps its size.
     const FVector3f C = 0.5f * (Pt.Lo + Pt.Hi);
@@ -99,31 +133,26 @@ FTransform FDestructFacade::PartTransform(const FPanel& Pn, const FVector P[4], 
     return FTransform(Q, FMath::Lerp(Bot, Top, T) + Y * (C.Y * 100.0), FVector(Pt.Hi - Pt.Lo));
 }
 
-void FDestructFacade::Create() {
-    Panels.Reset();
-    Parts.Reset();
-    Placed.Reset();
-    LatePanels.Reset();
-    Pending.Reset();
-    PanelsOn.Reset();
-    NumStanding = 0;
-    for (UInstancedStaticMeshComponent* C : B.FacadeParts)
-        if (C) C->ClearInstances();
-    const EDestructFacade Style = B.FacadeStyle();
-    if (Style == EDestructFacade::None || !B.Frame || B.FacadeParts.Num() != UE_ARRAY_COUNT(kMeshes) || !DestructKit::IsMade())
-        return;
-    const Model& M = B.Frame->model();
+void FDestructFacadeLayout::LayOut(const FSource& Src) {
+    const double T0 = FPlatformTime::Seconds();
+    Style = Src.Style;
+    if (Style == EDestructFacade::None) return;
+    const Model& M = Src.M;
 
     // The faces: lines the panels hang between (one node a floor level each, bottom first; and the half width of what
     // stands on the line, m), the way out (core axes), and whether the face's corner pieces wrap round the corners.
     struct FLine {
         TArray<uint32> Nodes;
         double Half = 0;
+        bool bInner = false;  // at a face's end: an inner corner (an L's), where the next face comes towards the viewer
     };
     struct FFace {
         TArray<FLine> Lines;
         Eigen::Vector3d Out = Eigen::Vector3d::UnitY();
         bool bWrap = false, bFront = true;
+        bool bSolid = false;  // a brick bearing wall: no openings, its windows are set on its face
+        double End = 0;       // bSolid: m from the last lines (the middles of the wall's strips) to the corners
+        bool bGable = false;  // a portal frame's end wall, up to its roof's slope
     };
     TArray<FFace> Faces;
     // Nodes by where they stand (as designed, to 5 mm), lowest first.
@@ -137,32 +166,51 @@ void FDestructFacade::Create() {
         L.Half = Half;
         return L;
     };
+    // Members by their ends, for what each panel hangs on.
+    TMap<uint64, int32> Between;
+    Between.Reserve(int32(M.members.size()));
+    auto Ends = [](uint32 A, uint32 C) { return (uint64(FMath::Min(A, C)) << 32) | FMath::Max(A, C); };
+    for (int32 I = 0; I < int32(M.members.size()); ++I) Between.Add(Ends(M.members[I].n0, M.members[I].n1), I);
+    // The widest column on the faces' lines, m.
+    auto Widest = [&] {
+        double W = 0;
+        for (const FFace& F : Faces)
+            for (const FLine& L : F.Lines)
+                for (int32 K = 0; K + 1 < L.Nodes.Num(); ++K)
+                    if (const int32* Mem = Between.Find(Ends(L.Nodes[K], L.Nodes[K + 1])); Mem && M.members[*Mem].role == MemberRole::Column) {
+                        const Section& Sec = M.sections[M.members[*Mem].section];
+                        W = FMath::Max3(W, Sec.depth, Sec.width);
+                    }
+        return W;
+    };
     double Wall = 0;           // a wall building's facade wall, m thick (the walk-up's: per storey)
     double Out0 = 0;           // a framed building's cladding: m out from the column lines to its back
     double Band = 0, Parapet = 0.9;
-    if (B.Tower) {
-        const int32 NX = B.Tower->spec.baysX, NY = B.Tower->spec.baysY, NF = B.Tower->spec.floors;
+    FMasonry Masonry;
+    FCurtain Curtain;
+    FWallMat Panel1 = WallMat(kPrecast);  // the post-war styles' wall
+    FKitLook TenementTrim = kBrownstone;
+    bool bBands = true;  // GlassModern: slab-edge bands (else spandrel glass over the floors' edges)
+    const FBuildingFront Plain;
+    const FBuildingFront& Front = Src.Front ? *Src.Front : Plain;
+    int32 NumBays = 0;  // panels in all, for how many windows each gets
+    if (Src.Tower) {
+        const int32 NX = Src.Tower->spec.baysX, NY = Src.Tower->spec.baysY, NF = Src.Tower->spec.floors;
         auto Line = [&](int32 I, int32 J) {
             FLine L;
-            for (int32 Lv = 0; Lv <= NF; ++Lv) L.Nodes.Add(B.Tower->node(I, J, Lv));
+            for (int32 Lv = 0; Lv <= NF; ++Lv) L.Nodes.Add(Src.Tower->node(I, J, Lv));
             return L;
         };
-        FFace Front, Back, Left, Right;
-        Front.Out = -Eigen::Vector3d::UnitY(), Back.Out = Eigen::Vector3d::UnitY();
+        FFace North, South, Left, Right;
+        North.Out = -Eigen::Vector3d::UnitY(), South.Out = Eigen::Vector3d::UnitY();
         Left.Out = -Eigen::Vector3d::UnitX(), Right.Out = Eigen::Vector3d::UnitX();
-        Front.bWrap = Back.bWrap = true;
-        for (int32 I = 0; I <= NX; ++I) Front.Lines.Add(Line(I, 0)), Back.Lines.Add(Line(I, NY));
+        North.bWrap = South.bWrap = true;
+        for (int32 I = 0; I <= NX; ++I) North.Lines.Add(Line(I, 0)), South.Lines.Add(Line(I, NY));
         for (int32 J = 0; J <= NY; ++J) Left.Lines.Add(Line(0, J)), Right.Lines.Add(Line(NX, J));
-        Faces = {Front, Back, Left, Right};
-        // Clear of the widest perimeter column (JointWidth: a node's widest column, m), and 5 cm more.
-        float Widest = 0;
-        for (const FFace& F : Faces)
-            for (const FLine& L : F.Lines)
-                for (const uint32 N : L.Nodes)
-                    if (B.JointWidth.IsValidIndex(int32(N))) Widest = FMath::Max(Widest, B.JointWidth[int32(N)]);
-        Out0 = 0.5 * Widest + 0.05;
-    } else if (B.WalkupDesign) {
-        const Walkup& Wk = *B.WalkupDesign;
+        Faces = {North, South, Left, Right};
+        Out0 = 0.5 * Widest() + 0.05;  // clear of the widest perimeter column, and 5 cm more
+    } else if (Src.Walkup) {
+        const Walkup& Wk = *Src.Walkup;
         const WalkupSpec& Sp = Wk.spec;
         const double TTop = Wk.thickness.back();
         const int32 NW = Sp.windows;
@@ -176,8 +224,8 @@ void FDestructFacade::Create() {
         }
         Parapet = Sp.parapet;
         Band = FMath::Max(0.2, 0.5 * (Sp.storeyHeight - Sp.windowHeight));
-    } else if (B.BlockDesign) {
-        const BlockSpec& Sp = B.BlockDesign->spec;
+    } else if (Src.Block) {
+        const BlockSpec& Sp = Src.Block->spec;
         const double Pier = FMath::Max(0.3, Sp.bay - 2.0 * Sp.windowWidth - Sp.crossWall);  // as designBlock
         for (const double Y : {0.0, Sp.depth}) {
             FFace F;
@@ -191,34 +239,131 @@ void FDestructFacade::Create() {
         }
         Wall = Sp.facadeWall, Parapet = Sp.parapet;
         Band = FMath::Max(0.2, Sp.storeyHeight - Sp.windowHeight);  // the spandrel, centred on each floor
+    } else if (Src.Archetype) {
+        // A map building: every edge between a bay built and one left out, in straight runs, is a face.
+        const ArchetypeBuilding& D = *Src.Archetype;
+        const std::vector<double>&GX = D.gridX, &GY = D.gridY;
+        const int32 NX = int32(GX.size()) - 1, NY = int32(GY.size()) - 1;
+        const bool bBrick = D.choice.archetype == Archetype::BrickJoist;
+        const WalkupSpec Wk;  // its windows and storeys (designArchetype's brick buildings)
+        const double Typical = D.levels.size() > 2 ? D.levels[2] - D.levels[1] : D.levels.back() - D.levels[0];
+        // Along: 0 for the faces along x (on the y lines), 1 for those along y.
+        for (const int32 Along : {0, 1}) {
+            const std::vector<double>&A = Along ? GY : GX, &C = Along ? GX : GY;
+            const int32 NA = Along ? NY : NX, NC = Along ? NX : NY;
+            auto Bay = [&](int32 K, int32 Side) { return Along ? D.bay(Side, K) : D.bay(K, Side); };  // Side: which side of the line
+            for (int32 J = 0; J <= NC; ++J)
+                for (int32 K = 0; K < NA;) {
+                    const bool bLow = Bay(K, J - 1), bHigh = Bay(K, J);
+                    if (bLow == bHigh) {
+                        ++K;
+                        continue;
+                    }
+                    int32 End = K + 1;
+                    while (End < NA && Bay(End, J - 1) == bLow && Bay(End, J) == bHigh) ++End;
+                    FFace F;
+                    const double Sign = bLow ? 1.0 : -1.0;  // out, away from the bay built
+                    F.Out = Along ? Eigen::Vector3d(Sign, 0, 0) : Eigen::Vector3d(0, Sign, 0);
+                    const int32 Outside = bLow ? J : J - 1;
+                    const bool bInner0 = Bay(K - 1, Outside), bInner1 = Bay(End, Outside);
+                    auto Line = [&](double T, double Half) { return Along ? LineAt(C[J], T, Half) : LineAt(T, C[J], Half); };
+                    if (bBrick && Along == 0) {
+                        // Bearing walls: a strip at the middle of each bay.
+                        F.bSolid = true;
+                        for (int32 I = K; I < End; ++I) F.Lines.Add(Line(0.5 * (A[I] + A[I + 1]), 0.0));
+                        F.End = 0.5 * (A[1] - A[0]);
+                    } else if (bBrick) {
+                        // A front of piers and windows (every node line on it that stands on the ground), or a party wall.
+                        for (const auto& [Pos, Nodes] : At) {
+                            const Eigen::Vector3d& N = M.nodes[Nodes[0]].pos;
+                            if (FMath::Abs(N.x() - C[J]) > 0.003 || N.y() < A[K] - 0.5 || N.y() > A[End] + 0.5 || N.z() > 1e-6 || Nodes.Num() < 2) continue;
+                            const int32* Mem = Between.Find(Ends(Nodes[0], Nodes[1]));
+                            if (!Mem) continue;
+                            FLine L;
+                            L.Nodes = Nodes, L.Half = 0.5 * M.sections[M.members[*Mem].section].depth;
+                            F.Lines.Add(MoveTemp(L));
+                        }
+                    } else {
+                        for (int32 I = K; I <= End; ++I) F.Lines.Add(Line(A[I], 0.0));
+                        F.bWrap = Along == 0;
+                        F.bGable = D.choice.archetype == Archetype::SteelPortal && Along == 1;
+                    }
+                    if (F.Lines.Num()) {
+                        F.Lines[0].bInner = bInner0, F.Lines.Last().bInner = bInner1;
+                        // Which of its fronts faces the street: one with nothing standing 9 m out from its middle.
+                        if (Src.Near) {
+                            const double Mid = 0.5 * (A[K] + A[End]), Off = C[J] + Sign * 9.0;
+                            const Eigen::Vector3d Pt = D.toMap(Along ? Eigen::Vector3d(Off, Mid, 0) : Eigen::Vector3d(Mid, Off, 0));
+                            F.bFront = DestructFront::TopAt(*Src.Near, Pt.x(), Pt.y()) < 3.0;
+                        }
+                        Faces.Add(MoveTemp(F));
+                    }
+                    K = End;
+                }
+        }
+        if (bBrick) {
+            Parapet = Wk.parapet;
+            Band = FMath::Max(0.2, 0.5 * (Typical - Wk.windowHeight));
+            if (Front.Wall == EFrontWall::Limestone) TenementTrim = kLimestone;
+        }
+        // The cladding's face comes to the footprint's outline, or as far out as clears the columns.
+        double Deep = 0.3;
+        const FKitLook& WallL = DestructFront::WallLook(Front.Wall);
+        switch (Style) {
+            case EDestructFacade::Masonry1930s:
+                Deep = 0.42;
+                Masonry.Pier = Masonry.Spandrel = WallMat(WallL);
+                Masonry.Crown = WallMat(Front.Wall == EFrontWall::Limestone ? kLimestone : kTerracotta);
+                if (Front.Wall != EFrontWall::Limestone) Masonry.Base = Masonry.BaseHead;
+                if (Front.Wall == EFrontWall::Brownstone) Masonry.Crown = Masonry.Pier;
+                Masonry.CrownStoreys = D.choice.floors >= 12 ? 2 : D.choice.floors >= 5 ? 1 : 0;
+                break;
+            case EDestructFacade::CurtainWall1960s:
+                Deep = 0.25;
+                if (Front.Wall == EFrontWall::GlassGreen) Curtain = {kSilver, kGreenGlass, kGreenSpandrel};
+                else Curtain = {kSlateAlu, kGreyGlass, kBlueSpandrel};
+                break;
+            case EDestructFacade::GlassModern:
+                bBands = Front.bBands;
+                Curtain = Front.Wall == EFrontWall::GlassGreen ? FCurtain{kSilver, kGreenGlass, kGreenSpandrel}
+                                                               : FCurtain{kSilver, kBlueGlass, kBlueSpandrel};
+                break;
+            case EDestructFacade::Postwar1950s:
+            case EDestructFacade::Sheeting: Panel1 = WallMat(WallL); break;
+            default: break;
+        }
+        Out0 = bBrick ? 0.0 : FMath::Max(0.5 * Widest() + 0.05, D.inset - Deep);
+        Reach = float(Out0 + Deep);
+        NumBays = DestructFront::PerimeterBays(D) * D.choice.floors;
     }
 
-    // Members by their ends, for what each panel hangs on.
-    TMap<uint64, int32> Between;
-    for (int32 I = 0; I < int32(M.members.size()); ++I) {
-        const uint32 A = M.members[I].n0, C = M.members[I].n1;
-        Between.Add((uint64(FMath::Min(A, C)) << 32) | FMath::Max(A, C), I);
-    }
-
-    TArray<FTransform> Xf[UE_ARRAY_COUNT(kMeshes)];
-    TArray<int32> PartOf[UE_ARRAY_COUNT(kMeshes)];
+    TArray<int32> PartOf[kNumMeshes];
     for (FFace& F : Faces) {
         const FVector OutUE = dc::ue::DirToUE(F.Out);
         // Along the face so that its panels' frames (X along, Y out, Z up) are right-handed: X = Out x Up.
         const FVector Along = FVector::CrossProduct(OutUE, FVector::UpVector);
         F.Lines.RemoveAll([](const FLine& L) { return L.Nodes.Num() < 2; });
         F.Lines.Sort([&](const FLine& A, const FLine& C) {
-            return FVector::DotProduct(B.NodeLocal(A.Nodes[0]), Along) < FVector::DotProduct(B.NodeLocal(C.Nodes[0]), Along);
+            return FVector::DotProduct(Src.Node(A.Nodes[0]), Along) < FVector::DotProduct(Src.Node(C.Nodes[0]), Along);
         });
         const int32 NL = F.Lines.Num();
+        // Whether the panels run against the grid's axis (which strips of a bearing wall have windows goes by the grid).
+        const bool bAgainst = NL > 1 && (M.nodes[F.Lines.Last().Nodes[0]].pos - M.nodes[F.Lines[0].Nodes[0]].pos).sum() < 0;
         for (int32 A = 0; A + 1 < NL; ++A) {
             const FLine &L = F.Lines[A], &R = F.Lines[A + 1];
             const int32 NS = FMath::Min(L.Nodes.Num(), R.Nodes.Num()) - 1;
+            // What stands against this bay blocks its windows up to its roof.
+            double BlockedTo = -1e9;
+            if (Src.Archetype && Src.Near) {
+                const Eigen::Vector3d Mid = 0.5 * (M.nodes[L.Nodes[0]].pos + M.nodes[R.Nodes[0]].pos) + F.Out * (Src.Archetype->inset + 1.2);
+                const Eigen::Vector3d Pt = Src.Archetype->toMap(Mid);
+                BlockedTo = DestructFront::TopAt(*Src.Near, Pt.x(), Pt.y());
+            }
             for (int32 S = 0; S < NS; ++S) {
                 FPanel Pn;
                 Pn.N[0] = L.Nodes[S], Pn.N[1] = R.Nodes[S], Pn.N[2] = L.Nodes[S + 1], Pn.N[3] = R.Nodes[S + 1];
                 FVector P[4];
-                Corners(Pn, P);
+                for (int32 K = 0; K < 4; ++K) P[K] = Src.Node(Pn.N[K]);
                 const double W = FVector::Dist(P[0], P[1]) / 100.0, H = FVector::Dist(P[0], P[2]) / 100.0;
                 if (W < 0.3 || H < 1.0) continue;
                 Pn.W0 = static_cast<float>(W), Pn.H0 = static_cast<float>(H);
@@ -226,6 +371,7 @@ void FDestructFacade::Create() {
                 for (int32 K = 0; K < 4; ++K) Pn.Synced[K] = FVector3f(P[K]);
                 const bool bFirst = A == 0, bLast = A + 2 == NL, bTop = S + 1 == NS;
                 const double HL = L.Half, HR = R.Half;
+                const bool bBlocked = 0.5 * (M.nodes[Pn.N[0]].pos.z() + M.nodes[Pn.N[2]].pos.z()) < BlockedTo;
 
                 auto Add = [&](int32 Mesh, EKind Kind, EKitMesh Falls, double U0, double U1, double W0, double W1, double V0,
                                double V1, const FKitLook& Lk, double Density) {
@@ -237,55 +383,88 @@ void FDestructFacade::Create() {
                     Pt.Mesh = static_cast<uint8>(Mesh), Pt.Kind = Kind, Pt.Falls = Falls;
                     Parts.Add(Pt);
                 };
+                auto Clad = [&](int32 Mesh, double U0, double U1, double W0, double W1, double V0, double V1, const FWallMat& Mt) {
+                    Add(Mesh, EKind::Cladding, Mt.Falls, U0, U1, W0, W1, V0, V1, Mt.Look, Mt.Kg);
+                };
                 auto Glass = [&](double U0, double U1, double W0, double W1, double V0, double V1, const FKitLook& Lk) {
                     Add(kGlass, EKind::Glass, EKitMesh::GlassShard, U0, U1, W0, W1, V0, V1, Lk, kGlassKg);
                 };
                 // A window: its frame, the glass in it and (Sill > 0) a sill of that depth out from Face.
-                auto Window = [&](double U0, double U1, double V0, double V1, double At, const FKitLook& Frame, const FKitLook& Gl,
+                auto Window = [&](double U0, double U1, double V0, double V1, double Set, const FKitLook& Frame, const FKitLook& Gl,
                                   double Face, double Sill, const FKitLook& SillLook, double SillKg) {
-                    Add(3, EKind::Frame, EKitMesh::WindowFrame, U0, U1, At - 0.04, At + 0.04, V0, V1, Frame, kFrameKg);
-                    Glass(U0 + 0.03, U1 - 0.03, At - 0.005, At + 0.005, V0 + 0.03, V1 - 0.03, Gl);
+                    Add(3, EKind::Frame, EKitMesh::WindowFrame, U0, U1, Set - 0.04, Set + 0.04, V0, V1, Frame, kFrameKg);
+                    Glass(U0 + 0.03, U1 - 0.03, Set - 0.005, Set + 0.005, V0 + 0.03, V1 - 0.03, Gl);
                     if (Sill > 0)
-                        Add(0, EKind::Cladding, EKitMesh::Chunk, U0 - 0.05, U1 + 0.05, At - 0.04, Face + Sill, V0 - 0.07, V0, SillLook, SillKg);
+                        Add(0, EKind::Cladding, EKitMesh::Chunk, U0 - 0.05, U1 + 0.05, Set - 0.04, Face + Sill, V0 - 0.07, V0, SillLook, SillKg);
                 };
-                // The extent of a run along the panel: to the next panel's, or round the corner at the face's ends.
-                auto Ext0 = [&](double Wrap, double NoWrap) { return bFirst ? (F.bWrap ? -Wrap : -NoWrap) : 0.0; };
-                auto Ext1 = [&](double Wrap, double NoWrap) { return bLast ? W + (F.bWrap ? Wrap : NoWrap) : W; };
+                // The extent of a run along the panel: to the next panel's, or round the corner at the face's ends (at an
+                // inner corner, back to where the next face stands).
+                auto Ext0 = [&](double Wrap, double NoWrap) {
+                    if (!bFirst) return 0.0;
+                    return L.bInner ? (F.bWrap ? NoWrap : Wrap) : (F.bWrap ? -Wrap : -NoWrap);
+                };
+                auto Ext1 = [&](double Wrap, double NoWrap) {
+                    if (!bLast) return W;
+                    return R.bInner ? W - (F.bWrap ? NoWrap : Wrap) : W + (F.bWrap ? Wrap : NoWrap);
+                };
+                // Where a bay's windows may begin and end: half a pier in from its column lines, and clear of the next
+                // face at an inner corner.
+                auto In0 = [&](double Half, double Deep) { return bFirst && L.bInner ? FMath::Max(Half, Out0 + Deep + 0.2) : Half; };
+                auto In1 = [&](double Half, double Deep) { return W - (bLast && R.bInner ? FMath::Max(Half, Out0 + Deep + 0.2) : Half); };
 
-                switch (Style) {
+                // A city building's glass goes round its outer corners: a pane between the last column line and the corner
+                // on each face, a slim post at the corner (the wrapping face's), a mullion on the last column line.
+                auto CornerPanes = [&](double Plane, double V0, double V1, const FKitLook& Lk) {
+                    if (bFirst && !L.bInner) Glass(-Plane, -0.03, Plane - 0.005, Plane + 0.005, V0, V1, Lk);
+                    if (bLast && !R.bInner) Glass(W + 0.03, W + Plane, Plane - 0.005, Plane + 0.005, V0, V1, Lk);
+                };
+                auto CornerPosts = [&](double To, double Wide, double D0, double D1, double V0, double V1, const FKitLook& Lk, bool bPosted) {
+                    if (!Src.Front) return;
+                    if (bLast && !bPosted) Add(0, EKind::Frame, EKitMesh::Box, W - 0.5 * Wide, W + 0.5 * Wide, D0, D1, V0, V1, Lk, kMullionKg);
+                    if (!F.bWrap) return;
+                    if (bFirst && !L.bInner) Add(0, EKind::Frame, EKitMesh::Box, -To, -To + Wide, D0, D1, V0, V1, Lk, kMullionKg);
+                    if (bLast && !R.bInner) Add(0, EKind::Frame, EKitMesh::Box, W + To - Wide, W + To, D0, D1, V0, V1, Lk, kMullionKg);
+                };
+
+                if (bBlocked && !F.bSolid && Style != EDestructFacade::Tenement1900) {
+                    // Against a neighbour: a plain wall of common brick, a little inside the lot line.
+                    Pn.GlassDrift = Pn.FrameDrift = 0.045f, Pn.GlassKPa = Pn.FrameKPa = 30.f;
+                    Pn.Module = static_cast<float>(W);
+                    Add(0, EKind::Cladding, EKitMesh::BrickCluster, Ext0(Out0 + 0.2, Out0), Ext1(Out0 + 0.2, Out0), Out0, Out0 + 0.2, 0,
+                        bTop ? H + 0.9 : H, kCommonBrick, kBlockKg);
+                } else switch (Style) {
                     case EDestructFacade::Masonry1930s: {
-                        // Limestone piers on the column lines, buff brick spandrels between them, five steel windows a
-                        // bay between narrower piers; a polished granite base storey; the top two storeys in glazed
-                        // terracotta under a crown cornice.
+                        // Piers on the column lines (the test tower's of limestone), spandrels between them (of buff
+                        // brick), steel windows, about five to a 9 m bay, between narrower piers; a polished granite base
+                        // storey; the top storeys in glazed terracotta under a crown cornice.
                         Pn.GlassDrift = 0.012f, Pn.FrameDrift = 0.045f, Pn.GlassKPa = 6.f, Pn.FrameKPa = 30.f;
-                        const bool bBase = S == 0, bCrown = S + 2 >= NS;
-                        const FKitLook& PierL = bBase ? kGranite : bCrown ? kTerracotta : kLimestone;
-                        const FKitLook& SpL = bBase ? kGranite : bCrown ? kTerracotta : kBuffBrick;
-                        const double PierKg = bBase ? kGraniteKg : bCrown ? kTerracottaKg : kStoneKg;
-                        const double SpKg = bBase ? kGraniteKg : bCrown ? kTerracottaKg : kBrickKg;
-                        const EKitMesh SpFalls = bBase || bCrown ? EKitMesh::Chunk : EKitMesh::BrickCluster;
+                        const bool bBase = S == 0, bCrown = S + Masonry.CrownStoreys >= NS;
+                        const FWallMat& PierM = bBase ? Masonry.Base : bCrown ? Masonry.Crown : Masonry.Pier;
+                        const FWallMat& SpM = bBase ? Masonry.Base : bCrown ? Masonry.Crown : Masonry.Spandrel;
                         constexpr double Pw = 0.9, Dp = 0.35, Proud = 0.1, Inner = 0.4;
                         const double Face = Out0 + Dp, E = Out0 + Dp + Proud;
-                        Add(1, EKind::Cladding, EKitMesh::Chunk, bFirst ? Ext0(E, Out0) : -0.5 * Pw, 0.5 * Pw, Out0, E, 0, H, PierL, PierKg);
-                        if (bLast) Add(1, EKind::Cladding, EKitMesh::Chunk, W - 0.5 * Pw, Ext1(E, Out0), Out0, E, 0, H, PierL, PierKg);
-                        const int32 NWin = FMath::Max(1, FMath::RoundToInt((W - Pw) / 1.75));
-                        const double WW = (W - Pw - (NWin - 1) * Inner) / NWin;
+                        const double B0 = In0(0.5 * Pw, Dp + Proud), B1 = In1(0.5 * Pw, Dp + Proud);
+                        Clad(1, bFirst ? Ext0(E, Out0) : -0.5 * Pw, B0, Out0, E, 0, H, PierM);
+                        if (bLast) Clad(1, B1, Ext1(E, Out0), Out0, E, 0, H, PierM);
+                        const int32 NWin = Src.Front ? DestructFront::WindowsAcross(Front, W, NumBays) : FMath::Max(1, FMath::RoundToInt((W - Pw) / 1.75));
+                        const double WW = (B1 - B0 - (NWin - 1) * Inner) / NWin;
+                        if (WW < 0.3) break;
                         Pn.Module = static_cast<float>(WW);
                         const double VS = bBase ? 0.6 : 0.9, VH = bBase ? H - 0.5 : H - 0.9;
-                        Add(0, EKind::Cladding, SpFalls, 0.5 * Pw, W - 0.5 * Pw, Out0, Face, 0, VS, SpL, SpKg);
-                        Add(0, EKind::Cladding, SpFalls, 0.5 * Pw, W - 0.5 * Pw, Out0, Face, VH, H, bBase ? kLimestone : SpL, SpKg);
+                        Clad(0, B0, B1, Out0, Face, 0, VS, SpM);
+                        Clad(0, B0, B1, Out0, Face, VH, H, bBase ? Masonry.BaseHead : SpM);
                         for (int32 K = 0; K < NWin; ++K) {
-                            const double X0 = 0.5 * Pw + K * (WW + Inner), X1 = X0 + WW;
-                            if (K > 0) Add(1, EKind::Cladding, EKitMesh::Chunk, X0 - Inner, X0, Out0, Face + 0.05, VS, VH, PierL, PierKg);
+                            const double X0 = B0 + K * (WW + Inner), X1 = X0 + WW;
+                            if (K > 0) Clad(1, X0 - Inner, X0, Out0, Face + 0.05, VS, VH, PierM);
                             Window(X0, X1, VS, VH, Out0 + 0.14, bBase ? kBronze : kSteelSash, kClearGlass, Face, bBase ? 0.0 : 0.06,
                                    kLimestone, kStoneKg);
                         }
                         if (bTop) {
                             // A parapet over the roof and the crown's cornice along it.
                             const double U0 = Ext0(E, Out0), U1 = Ext1(E, Out0);
-                            Add(0, EKind::Cladding, EKitMesh::Chunk, U0, U1, Out0, Face, H, H + 1.2, kTerracotta, kTerracottaKg);
-                            Add(2, EKind::Cladding, EKitMesh::Cornice, U0, U1, Face - 0.1, Face + 0.55, H + 0.55, H + 1.3, kTerracotta,
-                                kTerracottaKg);
+                            const FWallMat& Cr = Masonry.Crown;
+                            Clad(0, U0, U1, Out0, Face, H, H + 1.2, Cr);
+                            Add(2, EKind::Cladding, EKitMesh::Cornice, U0, U1, Face - 0.1, Face + 0.55, H + 0.55, H + 1.3, Cr.Look, Cr.Kg);
                         }
                         break;
                     }
@@ -296,78 +475,192 @@ void FDestructFacade::Create() {
                         Pn.bGrid = true;
                         constexpr double Dc = 0.25, Mw = 0.1;
                         const double E = Out0 + Dc, GW = Out0 + 0.07;
-                        const int32 NM = FMath::Max(1, FMath::RoundToInt(W / 1.5));
+                        const int32 NM = Src.Front ? DestructFront::WindowsAcross(Front, W, NumBays) : FMath::Max(1, FMath::RoundToInt(W / 1.5));
                         const double MW = W / NM;
                         Pn.Module = static_cast<float>(MW);
                         const double VS = S == 0 ? 0.15 : 0.85, VH = H - 0.45;
-                        for (int32 K = 0; K < NM; ++K) {
+                        if (Src.Front) {
+                            // On a city building the spandrels run the bay in one piece, behind the mullions, and the
+                            // glass goes on round the corners.
+                            const double G0 = Ext0(GW, GW), G1 = Ext1(GW, GW);
                             if (S > 0)
-                                Add(0, EKind::Glass, EKitMesh::GlassShard, K * MW + 0.03, (K + 1) * MW - 0.03, GW - 0.006, GW + 0.006, 0, VS,
-                                    kSpandrelGlass, kGlassKg);
-                            Add(0, EKind::Glass, EKitMesh::GlassShard, K * MW + 0.03, (K + 1) * MW - 0.03, GW - 0.006, GW + 0.006, VH, H,
-                                kSpandrelGlass, kGlassKg);
+                                Add(0, EKind::Glass, EKitMesh::GlassShard, G0, G1, GW - 0.006, GW + 0.006, -0.45, VS, Curtain.Spandrel, kGlassKg);
+                            if (bTop)
+                                Add(0, EKind::Glass, EKitMesh::GlassShard, G0, G1, GW - 0.006, GW + 0.006, VH, H, Curtain.Spandrel, kGlassKg);
+                            CornerPanes(GW, VS + 0.03, VH - 0.03, Curtain.Vision);
+                        } else {
+                            for (int32 K = 0; K < NM; ++K) {
+                                if (S > 0)
+                                    Add(0, EKind::Glass, EKitMesh::GlassShard, K * MW + 0.03, (K + 1) * MW - 0.03, GW - 0.006, GW + 0.006, 0, VS,
+                                        Curtain.Spandrel, kGlassKg);
+                                Add(0, EKind::Glass, EKitMesh::GlassShard, K * MW + 0.03, (K + 1) * MW - 0.03, GW - 0.006, GW + 0.006, VH, H,
+                                    Curtain.Spandrel, kGlassKg);
+                            }
                         }
-                        for (int32 K = 0; K < NM; ++K) Glass(K * MW + 0.03, (K + 1) * MW - 0.03, GW - 0.005, GW + 0.005, VS + 0.03, VH - 0.03, kBronzeGlass);
-                        for (int32 K = bFirst ? 1 : 0; K < NM; ++K)
-                            Add(0, EKind::Frame, EKitMesh::Box, K * MW - 0.5 * Mw, K * MW + 0.5 * Mw, Out0, E, 0, H, kBronze, kMullionKg);
-                        if (bFirst) Add(0, EKind::Frame, EKitMesh::Box, Ext0(E, Out0), 0.5 * Mw, Out0, E, 0, H, kBronze, kMullionKg);
-                        if (bLast) Add(0, EKind::Frame, EKitMesh::Box, W - 0.5 * Mw, Ext1(E, Out0), Out0, E, 0, H, kBronze, kMullionKg);
+                        for (int32 K = 0; K < NM; ++K)
+                            Glass(K * MW + 0.03, (K + 1) * MW - 0.03, GW - 0.005, GW + 0.005, VS + 0.03, VH - 0.03, Curtain.Vision);
+                        const bool bPost0 = bFirst && (!Src.Front || L.bInner), bPost1 = bLast && (!Src.Front || R.bInner);
+                        for (int32 K = bPost0 ? 1 : 0; K < NM; ++K)
+                            Add(0, EKind::Frame, EKitMesh::Box, K * MW - 0.5 * Mw, K * MW + 0.5 * Mw, Out0, E, 0, H, Curtain.Bars, kMullionKg);
+                        if (bPost0) Add(0, EKind::Frame, EKitMesh::Box, Ext0(E, Out0), FMath::Max(0.5 * Mw, Ext0(E, Out0) + Mw), Out0, E, 0, H, Curtain.Bars, kMullionKg);
+                        if (bPost1) Add(0, EKind::Frame, EKitMesh::Box, FMath::Min(W - 0.5 * Mw, Ext1(E, Out0) - Mw), Ext1(E, Out0), Out0, E, 0, H, Curtain.Bars, kMullionKg);
+                        CornerPosts(E, Mw, Out0, E, 0, H, Curtain.Bars, bPost1);
                         for (const double V : {VS, VH})
-                            if (V > 0.2) Add(0, EKind::Frame, EKitMesh::Box, 0, W, Out0 + 0.02, Out0 + 0.14, V - 0.04, V + 0.04, kBronze, kMullionKg);
+                            if (V > 0.2) Add(0, EKind::Frame, EKitMesh::Box, 0, W, Out0 + 0.02, Out0 + 0.14, V - 0.04, V + 0.04, Curtain.Bars, kMullionKg);
                         if (bTop) {
                             Add(0, EKind::Glass, EKitMesh::GlassShard, Ext0(E, Out0), Ext1(E, Out0), GW - 0.006, GW + 0.006, H, H + 1.0,
-                                kSpandrelGlass, kGlassKg);
-                            Add(0, EKind::Frame, EKitMesh::Box, Ext0(E, Out0), Ext1(E, Out0), Out0 - 0.1, E + 0.02, H + 1.0, H + 1.08, kBronze,
+                                Curtain.Spandrel, kGlassKg);
+                            Add(0, EKind::Frame, EKitMesh::Box, Ext0(E, Out0), Ext1(E, Out0), Out0 - 0.1, E + 0.02, H + 1.0, H + 1.08, Curtain.Bars,
                                 kMullionKg);
                         }
                         break;
                     }
                     case EDestructFacade::GlassModern: {
                         // White slab-edge bands at every floor and floor-to-ceiling glass between them, with slim
-                        // aluminium mullions.
+                        // aluminium mullions; an office's floors are behind spandrel glass instead of the bands.
                         Pn.GlassDrift = 0.035f, Pn.FrameDrift = 0.07f, Pn.GlassKPa = 12.f, Pn.FrameKPa = 40.f;
                         Pn.bGrid = true;
                         Pn.ArealKg = 25.f;  // insulated glass units, heat-strengthened
                         constexpr double Db = 0.3, Dm = 0.17;
-                        const double E = Out0 + Db, GW = Out0 + 0.085;
+                        // (An office's glass stands where the bands' face would.)
+                        const double Back = bBands ? 0.0 : Db - Dm;
+                        const double E = Out0 + Db, GW = Out0 + Back + 0.085;
                         const double U0 = Ext0(E, Out0), U1 = Ext1(E, Out0);
-                        if (S > 0) Add(0, EKind::Cladding, EKitMesh::Chunk, U0, U1, Out0, E, -0.2, 0.3, kWhiteBand, kBandKg);
-                        if (bTop) Add(0, EKind::Cladding, EKitMesh::Chunk, U0, U1, Out0, E, H - 0.2, H + 0.9, kWhiteBand, kBandKg);
-                        const int32 NM = FMath::Max(1, FMath::RoundToInt(W / 1.5));
+                        const FKitLook& Vision = Src.Front ? Curtain.Vision : kBlueGlass;
+                        if (bBands) {
+                            if (S > 0) Add(0, EKind::Cladding, EKitMesh::Chunk, U0, U1, Out0, E, -0.2, 0.3, kWhiteBand, kBandKg);
+                            if (bTop) Add(0, EKind::Cladding, EKitMesh::Chunk, U0, U1, Out0, E, H - 0.2, H + 0.9, kWhiteBand, kBandKg);
+                        } else {
+                            const double G0 = Ext0(GW, GW), G1 = Ext1(GW, GW);
+                            if (S > 0) Add(0, EKind::Glass, EKitMesh::GlassShard, G0, G1, GW - 0.006, GW + 0.006, -0.2, 0.3, Curtain.Spandrel, kGlassKg);
+                            if (bTop) {
+                                Add(0, EKind::Glass, EKitMesh::GlassShard, G0, G1, GW - 0.006, GW + 0.006, H - 0.2, H + 0.9, Curtain.Spandrel, kGlassKg);
+                                Add(0, EKind::Frame, EKitMesh::Box, U0, U1, Out0 + Back - 0.05, E + 0.02, H + 0.9, H + 0.98, Curtain.Bars, kMullionKg);
+                            }
+                        }
+                        const int32 NM = Src.Front ? DestructFront::WindowsAcross(Front, W, NumBays) : FMath::Max(1, FMath::RoundToInt(W / 1.5));
                         const double MW = W / NM, V0 = S > 0 ? 0.3 : 0.0, V1 = H - 0.2;
+                        const double B0 = bBands ? V0 : S > 0 ? -0.2 : 0.0;  // the mullions run on past the spandrels
                         Pn.Module = static_cast<float>(MW);
-                        for (int32 K = 0; K < NM; ++K) Glass(K * MW + 0.02, (K + 1) * MW - 0.02, GW - 0.005, GW + 0.005, V0, V1, kBlueGlass);
-                        for (int32 K = bFirst ? 1 : 0; K < NM; ++K)
-                            Add(0, EKind::Frame, EKitMesh::Box, K * MW - 0.025, K * MW + 0.025, Out0 + 0.05, Out0 + Dm, V0, V1, kSilver, kMullionKg);
-                        if (bFirst) Add(0, EKind::Frame, EKitMesh::Box, Ext0(Out0 + Dm, Out0), 0.03, Out0, Out0 + Dm, V0, V1, kSilver, kMullionKg);
-                        if (bLast) Add(0, EKind::Frame, EKitMesh::Box, W - 0.03, Ext1(Out0 + Dm, Out0), Out0, Out0 + Dm, V0, V1, kSilver, kMullionKg);
+                        for (int32 K = 0; K < NM; ++K) Glass(K * MW + 0.02, (K + 1) * MW - 0.02, GW - 0.005, GW + 0.005, V0, V1, Vision);
+                        const bool bPost0 = bFirst && (!Src.Front || L.bInner), bPost1 = bLast && (!Src.Front || R.bInner);
+                        const double F1 = Out0 + Back + Dm;
+                        for (int32 K = bPost0 ? 1 : 0; K < NM; ++K)
+                            Add(0, EKind::Frame, EKitMesh::Box, K * MW - 0.025, K * MW + 0.025, Out0 + Back + 0.05, F1, B0, V1, kSilver, kMullionKg);
+                        const double C0 = Ext0(F1, Out0), C1 = Ext1(F1, Out0);
+                        if (bPost0) Add(0, EKind::Frame, EKitMesh::Box, C0, FMath::Max(0.03, C0 + 0.06), Out0, F1, B0, V1, kSilver, kMullionKg);
+                        if (bPost1) Add(0, EKind::Frame, EKitMesh::Box, FMath::Min(W - 0.03, C1 - 0.06), C1, Out0, F1, B0, V1, kSilver, kMullionKg);
+                        if (Src.Front) {
+                            CornerPanes(GW, V0, V1, Vision);
+                            CornerPosts(F1, 0.06, F1 - 0.12, F1, B0, V1, kSilver, bPost1);
+                        }
+                        break;
+                    }
+                    case EDestructFacade::Postwar1950s: {
+                        // Brick (white, buff or red) with wide aluminium windows in pairs of bays; an office's or a
+                        // school's wall of precast concrete, narrower windows in a tight grid. Shop windows at the street.
+                        Pn.GlassDrift = 0.012f, Pn.FrameDrift = 0.045f, Pn.GlassKPa = 6.f, Pn.FrameKPa = 30.f;
+                        constexpr double Dp = 0.3;
+                        const double Face = Out0 + Dp;
+                        const bool bGridWall = Front.Wall == EFrontWall::Concrete;
+                        const int32 NWin = DestructFront::WindowsAcross(Front, W, NumBays);
+                        const double Pier = bGridWall ? 0.45 : FMath::Max(0.6, W / NWin - 2.1);
+                        const double B0 = In0(0.5 * Pier, Dp), B1 = In1(0.5 * Pier, Dp);
+                        const double WW = (B1 - B0 - (NWin - 1) * Pier) / NWin;
+                        const double VS = S == 0 ? 0.5 : bGridWall ? 0.8 : 0.9, VH = H - 0.45;
+                        Pn.Module = static_cast<float>(FMath::Max(WW, 0.3));
+                        const double U0 = Ext0(Face, Out0), U1 = Ext1(Face, Out0);
+                        Clad(0, U0, U1, Out0, Face, S == 0 ? 0.0 : -0.45, VS, S == 0 ? WallMat(kGranite) : Panel1);
+                        if (bTop) {
+                            Clad(0, U0, U1, Out0, Face, VH, H + 0.9, Panel1);
+                            Add(0, EKind::Frame, EKitMesh::Box, U0, U1, Out0 - 0.02, Face + 0.03, H + 0.9, H + 0.96, kFlashing, kSheetKg);
+                        }
+                        Clad(0, bFirst ? U0 : -0.5 * Pier, B0, Out0, Face, VS, VH, Panel1);
+                        if (bLast) Clad(0, B1, U1, Out0, Face, VS, VH, Panel1);
+                        if (WW < 0.3) break;
+                        for (int32 K = 0; K < NWin; ++K) {
+                            const double X0 = B0 + K * (WW + Pier);
+                            if (K > 0) Clad(0, X0 - Pier, X0, Out0, Face, VS, VH, Panel1);
+                            Window(X0, X0 + WW, VS, VH, Face - 0.14, kSilver, kClearGlass, Face, 0, kFlashing, kSheetKg);
+                        }
+                        break;
+                    }
+                    case EDestructFacade::Sheeting: {
+                        // A shed: a dwarf wall of brick, coloured sheeting on girts over it, a strip of windows under the
+                        // eaves; the end walls go up to the roof's slope in steps.
+                        Pn.GlassDrift = 0.015f, Pn.FrameDrift = 0.08f, Pn.GlassKPa = 5.f, Pn.FrameKPa = 12.f;
+                        const double Face = Out0 + 0.12;
+                        const double U0 = Ext0(Face, Out0), U1 = Ext1(Face, Out0);
+                        FKitLook Sheet = Panel1.Look;
+                        Sheet.Surface = EKitSurface::Metal, Sheet.Roughness = 0.5f;
+                        auto Skin = [&](double X0, double X1, double V0, double V1) {
+                            Add(0, EKind::Cladding, EKitMesh::Box, X0, X1, Out0, Face, V0, V1, Sheet, kShedKg);
+                        };
+                        const double VH = H - 0.6, VS = FMath::Max(1.0, VH - 1.3);
+                        Add(0, EKind::Cladding, EKitMesh::BrickCluster, U0, U1, Out0, Face + 0.1, 0, 1.0, kCommonBrick, kBrickKg);
+                        const int32 NWin = DestructFront::WindowsAcross(Front, W, NumBays);
+                        Pn.Module = static_cast<float>(W / NWin);
+                        const int32 Step = FMath::Max(1, FMath::DivideAndRoundUp(NWin, 4));  // (sheets no wider than a lorry's load)
+                        for (int32 K = 0; K < NWin; K += Step)
+                            Skin(K == 0 ? U0 : K * W / NWin, K + Step >= NWin ? U1 : (K + Step) * W / NWin, 1.0, VS);
+                        for (int32 K = 0; K < NWin; ++K)
+                            Window(K * W / NWin, (K + 1) * W / NWin, VS, VH, Out0 + 0.06, kSilver, kClearGlass, Face, 0, kFlashing, kSheetKg);
+                        Skin(U0, U1, VH, H + 0.1);
+                        if (bTop && F.bGable) {
+                            const double Rise = 0.5 * W * FMath::Tan(FMath::DegreesToRadians(6.0));  // as designArchetype's portals
+                            constexpr int32 NG = 8;
+                            for (int32 K = 0; K < NG; ++K) {
+                                const double Mid = (K + 0.5) / NG;
+                                Skin(K * W / NG, (K + 1) * W / NG, H + 0.1, H + 0.1 + Rise * (1.0 - FMath::Abs(2.0 * Mid - 1.0)));
+                            }
+                        }
                         break;
                     }
                     case EDestructFacade::Tenement1900: {
                         // Sash windows set back in the brick, brownstone sills and lintels; at the street a door and shop
                         // windows in painted cast iron; a pressed-metal cornice on brackets along the top of the front.
                         Pn.GlassDrift = 0.01f, Pn.FrameDrift = 0.04f, Pn.GlassKPa = 6.f, Pn.FrameKPa = 25.f;
-                        const double T2 = 0.5 * B.WalkupDesign->thickness[FMath::Min(S, int32(B.WalkupDesign->thickness.size()) - 1)];
-                        const double U0 = HL, U1 = W - HR;
+                        double T2 = 0.1;
+                        if (Src.Walkup) T2 = 0.5 * Src.Walkup->thickness[FMath::Min(S, int32(Src.Walkup->thickness.size()) - 1)];
+                        else if (const int32* Mem = Between.Find(Ends(Pn.N[0], Pn.N[2]))) T2 = 0.5 * M.sections[M.members[*Mem].section].width;
                         const double VB = S == 0 ? 0.0 : Band, VT = H - Band;
+                        if (F.bSolid) {
+                            // A bearing wall in the strips it is simulated in, solid: its windows are set on its face,
+                            // every second strip (the wall behind them carries on, as the design has it).
+                            constexpr double WinW = 0.91;
+                            Pn.Module = static_cast<float>(WinW);
+                            if (!bBlocked && ((bAgainst ? NL - 2 - A : A) + (NL - 2) / 2) % 2 == 0) {
+                                const double X0 = 0.5 * (W - WinW), V0 = S == 0 ? 0.9 : VB;
+                                Window(X0, X0 + WinW, V0, VT, T2 + 0.015, kGreenPaint, kClearGlass, T2, 0.1, TenementTrim, kStoneKg);
+                                Add(0, EKind::Cladding, EKitMesh::Chunk, X0 - 0.12, X0 + WinW + 0.12, T2, T2 + 0.08, VT, VT + 0.28, TenementTrim, kStoneKg);
+                            }
+                            if (bTop && !bBlocked) {
+                                const double C0 = bFirst ? -F.End - T2 : 0.0, C1 = bLast ? W + F.End + T2 : W;
+                                if (F.bFront) Add(2, EKind::Cladding, EKitMesh::Cornice, C0, C1, T2, T2 + 0.6, H - 0.05, H + Parapet, kPressedMetal, kSheetKg);
+                                else Add(0, EKind::Cladding, EKitMesh::Chunk, C0, C1, -T2 - 0.03, T2 + 0.03, H + Parapet, H + Parapet + 0.06, TenementTrim, kStoneKg);
+                            }
+                            break;
+                        }
+                        const double U0 = HL, U1 = W - HR;
+                        if (U1 - U0 < 0.4) break;  // a party wall: no openings
                         Pn.Module = static_cast<float>(U1 - U0);
                         const double Set = T2 - 0.15;  // the window, 15 cm back from the face
                         if (S == 0 && F.bFront) {
                             if (A == (NL - 1) / 2) {
                                 Add(0, EKind::Frame, EKitMesh::Box, U0, U1, T2 - 0.25, T2 - 0.2, 0, 2.3, kDoor, 700.0);
-                                Window(U0, U1, 2.3, VT, Set, kGreenPaint, kClearGlass, T2, 0, kBrownstone, kStoneKg);
+                                Window(U0, U1, 2.3, VT, Set, kGreenPaint, kClearGlass, T2, 0, TenementTrim, kStoneKg);
                             } else {
                                 Add(0, EKind::Frame, EKitMesh::Box, U0, U1, T2 - 0.3, T2 - 0.1, 0, 0.5, kGreenPaint, 500.0);
-                                Window(U0, U1, 0.5, VT, Set, kGreenPaint, kClearGlass, T2, 0, kBrownstone, kStoneKg);
+                                Window(U0, U1, 0.5, VT, Set, kGreenPaint, kClearGlass, T2, 0, TenementTrim, kStoneKg);
                             }
                         } else if (S == 0) {
                             // At the back of the ground storey: a painted panel up to the sill, a window over it.
                             Add(0, EKind::Frame, EKitMesh::Box, U0, U1, T2 - 0.3, T2 - 0.1, 0, 0.9, kGreenPaint, 500.0);
-                            Window(U0, U1, 0.9, VT, Set, kGreenPaint, kClearGlass, T2, 0.06, kBrownstone, kStoneKg);
+                            Window(U0, U1, 0.9, VT, Set, kGreenPaint, kClearGlass, T2, 0.06, TenementTrim, kStoneKg);
                         } else {
-                            Window(U0, U1, VB, VT, Set, kGreenPaint, kClearGlass, T2, 0.06, kBrownstone, kStoneKg);
+                            Window(U0, U1, VB, VT, Set, kGreenPaint, kClearGlass, T2, 0.06, TenementTrim, kStoneKg);
                         }
-                        Add(0, EKind::Cladding, EKitMesh::Chunk, U0 - 0.12, U1 + 0.12, T2 - 0.05, T2 + 0.03, VT, VT + 0.28, kBrownstone, kStoneKg);
+                        Add(0, EKind::Cladding, EKitMesh::Chunk, U0 - 0.12, U1 + 0.12, T2 - 0.05, T2 + 0.03, VT, VT + 0.28, TenementTrim, kStoneKg);
                         if (bTop) {
                             const double C0 = bFirst ? -HL : 0.0, C1 = bLast ? W + HR : W;
                             if (F.bFront) {
@@ -376,7 +669,7 @@ void FDestructFacade::Create() {
                                     Add(0, EKind::Cladding, EKitMesh::Box, X - 0.07, X + 0.07, T2, T2 + 0.45, H - 0.6, H - 0.05, kPressedMetal, 400.0);
                                 if (bLast) Add(0, EKind::Cladding, EKitMesh::Box, W - 0.07, W + 0.07, T2, T2 + 0.45, H - 0.6, H - 0.05, kPressedMetal, 400.0);
                             } else {
-                                Add(0, EKind::Cladding, EKitMesh::Chunk, C0, C1, -T2 - 0.03, T2 + 0.03, H + Parapet, H + Parapet + 0.06, kBrownstone,
+                                Add(0, EKind::Cladding, EKitMesh::Chunk, C0, C1, -T2 - 0.03, T2 + 0.03, H + Parapet, H + Parapet + 0.06, TenementTrim,
                                     kStoneKg);
                             }
                         }
@@ -409,25 +702,57 @@ void FDestructFacade::Create() {
                 // What it hangs on: the members along its four edges.
                 const uint32 Edges[4][2] = {{Pn.N[0], Pn.N[1]}, {Pn.N[2], Pn.N[3]}, {Pn.N[0], Pn.N[2]}, {Pn.N[1], Pn.N[3]}};
                 for (const auto& E : Edges)
-                    if (const int32* Mem = Between.Find((uint64(FMath::Min(E[0], E[1])) << 32) | FMath::Max(E[0], E[1])))
-                        PanelsOn.Add(*Mem, Pid);
+                    if (const int32* Mem = Between.Find(Ends(E[0], E[1]))) PanelsOn.Add(*Mem, Pid);
                 Panels.Add(Pn);
                 for (int32 I = Pn.First; I < Pn.First + Pn.Count; ++I) {
                     FPart& Pt = Parts[I];
                     const FTransform T = PartTransform(Pn, P, Pt);
                     DestructKit::SetFrame(Pt.Look, T);
-                    Pt.Instance = Xf[Pt.Mesh].Add(T);
+                    Pt.Instance = Instances[Pt.Mesh].Add(T);
                     PartOf[Pt.Mesh].Add(I);
                     Placed.Add(T);
                 }
             }
         }
     }
+    for (int32 Mi = 0; Mi < kNumMeshes; ++Mi) {
+        Data[Mi].SetNumUninitialized(PartOf[Mi].Num() * kKitFloats);
+        for (int32 K = 0; K < PartOf[Mi].Num(); ++K) Parts[PartOf[Mi][K]].Look.Write(&Data[Mi][K * kKitFloats]);
+    }
+    Ms = (FPlatformTime::Seconds() - T0) * 1000.0;
+}
+
+void FDestructFacade::Corners(const FPanel& P, FVector Out[4]) const {
+    for (int32 K = 0; K < 4; ++K) Out[K] = B.NodeLocal(P.N[K]);
+}
+
+void FDestructFacade::Create(TSharedPtr<FDestructFacadeLayout> Prepared) {
+    Panels.Reset();
+    Parts.Reset();
+    Placed.Reset();
+    LatePanels.Reset();
+    Pending.Reset();
+    PanelsOn.Reset();
+    NumStanding = 0;
+    for (UInstancedStaticMeshComponent* C : B.FacadeParts)
+        if (C) C->ClearInstances();
+    const EDestructFacade Style = B.FacadeStyle();
+    if (Style == EDestructFacade::None || !B.Frame || B.FacadeParts.Num() != FDestructFacadeLayout::kNumMeshes || !DestructKit::IsMade()) return;
+    const double T0 = FPlatformTime::Seconds();
+    TSharedPtr<FDestructFacadeLayout> L = Prepared;
+    if (!L || L->Style != Style) {
+        L = MakeShared<FDestructFacadeLayout>();
+        FBuildingFront Front;
+        if (B.ArchetypeDesign) Front = DestructFront::Of(B.ArchetypeDesign->choice, B.ArchetypeDesign->seed);
+        L->LayOut({B.Frame->model(), [this](uint32 N) { return B.NodeLocal(N); }, Style, B.Tower.Get(), B.WalkupDesign.Get(), B.BlockDesign.Get(),
+                   B.ArchetypeDesign.Get(), B.ArchetypeDesign ? &Front : nullptr});
+    }
+    Panels = MoveTemp(L->Panels), Parts = MoveTemp(L->Parts), Placed = MoveTemp(L->Placed), PanelsOn = MoveTemp(L->PanelsOn);
     NumStanding = Parts.Num();
-    for (int32 Mi = 0; Mi < UE_ARRAY_COUNT(kMeshes); ++Mi) {
+    for (int32 Mi = 0; Mi < FDestructFacadeLayout::kNumMeshes; ++Mi) {
         UInstancedStaticMeshComponent* C = B.FacadeParts[Mi];
         if (!C) continue;
-        C->SetStaticMesh(DestructKit::Mesh(kMeshes[Mi]));
+        C->SetStaticMesh(DestructKit::Mesh(FDestructFacadeLayout::kMeshes[Mi]));
         C->SetMaterial(0, DestructKit::Material());
         C->SetNumCustomDataFloats(kKitFloats);
         if (Mi == kGlass) {
@@ -437,18 +762,19 @@ void FDestructFacade::Create() {
             C->bAffectDistanceFieldLighting = false;
             C->bVisibleInRayTracing = false;
         }
-        if (Xf[Mi].IsEmpty()) continue;
-        C->PreAllocateInstancesMemory(Xf[Mi].Num());
-        C->AddInstances(Xf[Mi], false, false, false);
-        float Data[kKitFloats];
-        for (int32 K = 0; K < PartOf[Mi].Num(); ++K) {
-            Parts[PartOf[Mi][K]].Look.Write(Data);
-            C->SetCustomData(K, MakeArrayView(Data, kKitFloats), false);
-        }
+        const TArray<FTransform>& Xf = L->Instances[Mi];
+        if (Xf.IsEmpty()) continue;
+        C->PreAllocateInstancesMemory(Xf.Num());
+        C->AddInstances(Xf, false, false, false);
+        C->SetCustomData(0, Xf.Num() - 1, L->Data[Mi], false);
         C->MarkRenderStateDirty();
     }
-    UE_LOG(LogDestructFacade, Log, TEXT("%s: facade %s, %d panels, %d parts"), *B.GetName(),
-           *StaticEnum<EDestructFacade>()->GetNameStringByValue(int64(Style)), Panels.Num(), Parts.Num());
+    UE_LOG(LogDestructFacade, Log, TEXT("%s: facade %s, %d panels, %d parts (laid out in %.1f ms%s, all %.1f ms here)%s"), *B.GetName(),
+           *StaticEnum<EDestructFacade>()->GetNameStringByValue(int64(Style)), Panels.Num(), Parts.Num(), L->Ms,
+           L == Prepared ? TEXT(" on a worker") : TEXT(""), (FPlatformTime::Seconds() - T0) * 1000.0,
+           B.ArchetypeDesign && B.ArchetypeDesign->inset > 0 && L->Reach > 0
+               ? *FString::Printf(TEXT(", its face %.2f m outside the footprint"), L->Reach - B.ArchetypeDesign->inset)
+               : TEXT(""));
 }
 
 void FDestructFacade::Place(int32 Pid, const FVector P[4]) {

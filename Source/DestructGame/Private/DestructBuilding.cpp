@@ -6,6 +6,7 @@
 #include "DestructCrane.h"
 #include "DestructDebris.h"
 #include "DestructFacade.h"
+#include "DestructFront.h"
 #include "DestructKit.h"
 #include "DestructEffects.h"
 #include "DestructFire.h"
@@ -92,6 +93,8 @@ FKitLook KitLook(const FLook& L, EKitSurface Surface, const FTransform& Box) {
     return K;
 }
 
+FLook ColourOf(const FKitLook& K) { return {K.R, K.G, K.B, K.Metallic, K.Roughness}; }
+
 const FLook& LookOf(EDestructMaterial M) {
     switch (M) {
         case EDestructMaterial::Steel: return kSteel;
@@ -169,9 +172,9 @@ ADestructBuilding::ADestructBuilding() {
     Members = Make(TEXT("Members"));
     Slabs = Make(TEXT("Slabs"));
     NotchParts = Make(TEXT("NotchParts"));
-    for (int32 K = 0; K < UE_ARRAY_COUNT(FDestructFacade::kMeshes); ++K) {
-        UInstancedStaticMeshComponent* C = Make(*FString::Printf(TEXT("Facade%s"), DestructKit::MeshName(FDestructFacade::kMeshes[K])));
-        if (DestructKit::IsMade()) C->SetStaticMesh(DestructKit::Mesh(FDestructFacade::kMeshes[K]));
+    for (int32 K = 0; K < FDestructFacadeLayout::kNumMeshes; ++K) {
+        UInstancedStaticMeshComponent* C = Make(*FString::Printf(TEXT("Facade%s"), DestructKit::MeshName(FDestructFacadeLayout::kMeshes[K])));
+        if (DestructKit::IsMade()) C->SetStaticMesh(DestructKit::Mesh(FDestructFacadeLayout::kMeshes[K]));
         FacadeParts.Add(C);
     }
 }
@@ -234,11 +237,22 @@ bool ADestructBuilding::SetBuildingRecord(const dc::map::BuildingRecord& Record)
     return true;
 }
 
+TSharedPtr<FDestructFacadeLayout> ADestructBuilding::PrepareFacade(const dc::structure::ArchetypeBuilding& Design, const DynamicFrame& Prepared,
+                                                                   const TArray<DestructFront::FNear>& Near) {
+    auto L = MakeShared<FDestructFacadeLayout>();
+    const FBuildingFront Look = DestructFront::Of(Design.choice, Design.seed);
+    // (Centre is zero for these: the model's own axes are the actor's.)
+    L->LayOut({Prepared.model(), [&Prepared](uint32 N) { return ToUE(Prepared.position(N)); }, Look.Style, nullptr, nullptr, nullptr, &Design, &Look, &Near});
+    return L;
+}
+
 bool ADestructBuilding::SetArchetypeDesign(TSharedPtr<dc::structure::ArchetypeBuilding> Design,
-                                           TSharedPtr<DynamicFrame> Prepared) {
+                                           TSharedPtr<DynamicFrame> Prepared, TSharedPtr<FDestructFacadeLayout> LaidOut) {
     if (!Design || Design->model.members.empty() || Design->designUtilisation <= 0) return false;
     ArchetypeDesign = Design;
     PreparedFrame = Prepared;
+    PreparedFacade = LaidOut;
+    Front = MakeShared<FBuildingFront>(DestructFront::Of(Design->choice, Design->seed));
     return true;
 }
 
@@ -576,7 +590,8 @@ void ADestructBuilding::CreateInstances() {
     UpdateColours();
     // The facade, on the frame as it now stands.
     Facades = MakeShared<FDestructFacade>(*this);
-    Facades->Create();
+    Facades->Create(PreparedFacade);
+    PreparedFacade.Reset();
 
     // Every member plate and slab becomes a box that falling debris lands on.
     if (ADestructDebris* D = Debris()) {
@@ -868,7 +883,8 @@ void ADestructBuilding::MembersNear(const FVector& WorldLocation, double RadiusM
     for (const auto& [M, D] : Near) Out.Add({static_cast<int32>(M), D});
 }
 
-bool ADestructBuilding::SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat, int32 UpIdx) {
+bool ADestructBuilding::SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat, int32 UpIdx,
+                                      const FKitLook* Wall) {
     // The piece (component space, its scale its size in m) in cells of about 25 cm; those whose centre lies within
     // the breach fly out from the charge, the rest lie loose where they were (for the blast to push).
     if (Breach.RadiusCm <= 0) return false;
@@ -907,7 +923,7 @@ bool ADestructBuilding::SpawnBreached(const FTransform& Piece, double Kg, const 
                 // Brickwork comes away as a few bricks still bedded together, concrete as broken lumps.
                 const bool bBrick = Mat == EDestructMaterial::Masonry;
                 const FTransform Drawn = bBrick ? DestructKit::WithUpAxis(Frag, UpIdx) : Frag;
-                const int32 Slot = SpawnDebris(Drawn * ToWorld, CellKg, V, KitLook(LookOf(Mat), SurfaceOf(Mat), Drawn),
+                const int32 Slot = SpawnDebris(Drawn * ToWorld, CellKg, V, KitLook(Wall ? ColourOf(*Wall) : LookOf(Mat), Wall ? Wall->Surface : SurfaceOf(Mat), Drawn),
                                                bBrick ? EKitMesh::BrickFew : EKitMesh::Chunk, Spin);
                 if (bOut && Slot != INDEX_NONE && Breach.Fragments) Breach.Fragments->Add(static_cast<uint32>(Slot));
             }
@@ -954,16 +970,18 @@ void ADestructBuilding::SpawnMemberDebris(int32 Member, const DynamicEvent& Ev) 
         const int32 Up = Upright(M, Mem) ? 0 : 1;
         const int32 NL = FMath::Max(1, FMath::RoundToInt(L / 0.8)), ND = FMath::Max(1, FMath::RoundToInt(S.depth / 0.8));
         const double PL = L / NL, PD = S.depth / ND;
+        const FKitLook* Wall = OuterWall(Member);
         for (int32 I = 0; I < NL; ++I) {
             const double T = (I + 0.5) / NL;
             const FVector V = ToWorld.TransformVectorNoScale(FMath::Lerp(VA, VB, T));
             for (int32 J = 0; J < ND; ++J) {
                 const FVector Off = Q.RotateVector(FVector((T - 0.5) * L * 100.0, ((J + 0.5) / ND - 0.5) * S.depth * 100.0, 0));
                 const FTransform Piece(Q, Mid + Off, FVector(PL, PD, S.width));
-                if (SpawnBreached(Piece, Kg / (NL * ND), V, Mat, Up)) continue;
+                if (SpawnBreached(Piece, Kg / (NL * ND), V, Mat, Up, Wall)) continue;
                 // Bricks still bedded together, with their courses level as the wall was built.
                 const FTransform Drawn = DestructKit::WithUpAxis(Piece, Up);
-                SpawnDebris(Drawn * ToWorld, Kg / (NL * ND), V, KitLook(LookOf(Mat), EKitSurface::Brick, Drawn), EKitMesh::BrickCluster);
+                SpawnDebris(Drawn * ToWorld, Kg / (NL * ND), V,
+                            KitLook(Wall ? ColourOf(*Wall) : LookOf(Mat), Wall ? Wall->Surface : EKitSurface::Brick, Drawn), EKitMesh::BrickCluster);
             }
         }
         return;
@@ -1198,6 +1216,7 @@ void ADestructBuilding::MemberLook(int32 I, bool bFresh, float* Out) const {
     if (bShowUtilisation) L = UtilisationLook(St);
     else if (bFresh) L = Mat == EDestructMaterial::Steel ? kCutSteel : Mat == EDestructMaterial::Concrete ? kFreshConcrete
                          : Mat == EDestructMaterial::Masonry ? kFreshBrick : kFreshTimber;
+    else if (const FKitLook* Wall = OuterWall(I)) L = ColourOf(*Wall);
     else L = Mat == EDestructMaterial::Steel ? Lerp(kSteel, kCutSteel, static_cast<float>(1.0 - St.remaining)) : LookOf(Mat);
     Out[0] = L.R, Out[1] = L.G, Out[2] = L.B, Out[3] = L.Metallic, Out[4] = L.Roughness;
     Out[5] = bShowUtilisation ? 0.f : -1.f;  // (WithColour: a plain surface, or the instance's own)
@@ -1222,11 +1241,13 @@ EKitSurface ADestructBuilding::MemberSurface(int32 Member) const {
     if (BlockDesign && BlockDesign->facade.size() > size_t(Member) && BlockDesign->facade[Member] &&
         FacadeStyle() == EDestructFacade::Precast1970s)
         return EKitSurface::Precast;
+    if (const FKitLook* Wall = OuterWall(Member)) return Wall->Surface;
     return SurfaceOf(ToMaterial(M.materials[M.members[Member].material].kind));
 }
 
 EDestructFacade ADestructBuilding::FacadeStyle() const {
     if (Facade != EDestructFacade::Auto) return Facade;
+    if (Front) return Front->Style;
     switch (System) {
         case EDestructSystem::BrickWalkup: return EDestructFacade::Tenement1900;
         case EDestructSystem::SteelFrame: return Floors >= 20 ? EDestructFacade::Masonry1930s : EDestructFacade::CurtainWall1960s;
@@ -1237,6 +1258,20 @@ EDestructFacade ADestructBuilding::FacadeStyle() const {
 }
 
 int32 ADestructBuilding::NumFacadeParts() const { return Facades ? Facades->Standing() : 0; }
+
+FString ADestructBuilding::DescribeFacade() const {
+    if (!Facades || Facades->NumPanels() == 0) return TEXT("no facade");
+    return FString::Printf(TEXT("facade %s: %d panels, %d without glass, %d gone; %d of %d parts"),
+                           *StaticEnum<EDestructFacade>()->GetNameStringByValue(int64(FacadeStyle())), Facades->NumPanels(),
+                           Facades->PanelsWithoutGlass(), Facades->PanelsGone(), Facades->Standing(), Facades->NumParts());
+}
+
+const FKitLook* ADestructBuilding::OuterWall(int32 Member) const {
+    if (!Front || !ArchetypeDesign || Facade == EDestructFacade::None || ArchetypeDesign->choice.archetype != dc::structure::Archetype::BrickJoist) return nullptr;
+    const auto& Parts = ArchetypeDesign->parts;
+    if (Member < 0 || size_t(Member) >= Parts.size() || Parts[Member] != dc::structure::ArchetypeBuilding::Part::Facade) return nullptr;
+    return &DestructFront::WallLook(Front->Wall);
+}
 
 void ADestructBuilding::MarkDamage(int32 Member, const FVector& WorldPoint, const FVector& WorldNormal, float WidthCm) {
     if (!Frame || Member < 0 || Member >= NumMembers() || Frame->member(static_cast<uint32>(Member)).failed) return;

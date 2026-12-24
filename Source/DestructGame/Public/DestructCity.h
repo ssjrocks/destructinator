@@ -3,8 +3,8 @@
 // A real place loaded from a map file (maps/<id>.dcmap, docs/maps.md) and assembled at run time, with no editor
 // work per place: terrain, roadbeds with lane and crossing markings, sidewalks with their kerbs, parks, street
 // furniture and parked cars as instanced props, and every building as massing extruded from its footprint to its
-// real height (to its OSM parts' heights where it has them), with a plain facade look by era and use until the
-// archetype structures and the building kit replace it. Sun, sky and fog come with it.
+// real height (to its OSM parts' heights where it has them), its era's windows drawn on its walls, until the
+// archetype structure with its facade takes its place near the player. Sun, sky and fog come with it.
 //
 // The game mode spawns it before the player when the level URL or the command line says DcMap=<id>
 // (tools/game.sh --map "/Engine/Maps/Entry?DcMap=bryant-park"); OpenMap travels to a map that way.
@@ -48,6 +48,7 @@ struct FDestructMapInfo {
 struct FCityBuf;
 struct FCityLive;
 struct FCityMeshes;
+struct FCityPatterns;
 
 UCLASS()
 class DESTRUCTGAME_API ADestructCity : public AActor {
@@ -133,6 +134,7 @@ private:
 
     TSharedPtr<dc::map::MapFile> Map;
     TSharedPtr<FCityMeshes> Meshes;  // geometry being gathered, per tile and look
+    TSharedPtr<FCityPatterns> Patterns;  // each building's look and windows
     TSharedPtr<FCityLive> Live;      // each building's state: massing, being designed, live
     int32 TilesX = 1, TilesY = 1;
     bool bFlipWinding = false;
@@ -157,6 +159,8 @@ private:
     TArray<TObjectPtr<UMaterialInstanceDynamic>> Looks;
     UPROPERTY()
     TObjectPtr<UMaterialInterface> BaseMaterial;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> FrontMaterial;  // the buildings' walls: windows by their UVs (M_CityFront), or null
     UPROPERTY()
     TObjectPtr<UStaticMesh> Cube;
     UPROPERTY()

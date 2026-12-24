@@ -527,6 +527,7 @@ struct Fit {
     std::vector<std::vector<Vec2>> holes;
     std::vector<std::uint8_t> party;
     double Lx = 0, Ly = 0;
+    double inset = 0;  // of the outer grid lines, m (ArchetypeOptions::insetEdge)
 };
 
 // Turns the footprint into the frame of its smallest enclosing rectangle (rotating calipers over the hull's edges),
@@ -587,12 +588,29 @@ double insideShare(const Fit& f, double x0, double y0, double x1, double y1) {
     return a / std::max(1e-12, (x1 - x0) * (y1 - y0));
 }
 
-// Grid lines dividing [0, L] into equal parts, as many as L / target rounds to (at least `atLeast`).
-std::vector<double> gridLines(double L, double target, int atLeast = 1) {
-    const int n = std::max(atLeast, static_cast<int>(std::lround(L / target)));
+// Grid lines dividing [inset, L - inset] into equal parts, as many as its length / target rounds to (at least `atLeast`).
+std::vector<double> gridLines(double L, double target, double inset, int atLeast = 1) {
+    const double l = L - 2.0 * inset;
+    const int n = std::max(atLeast, static_cast<int>(std::lround(l / target)));
     std::vector<double> v(n + 1);
-    for (int i = 0; i <= n; ++i) v[i] = L * i / n;
+    for (int i = 0; i <= n; ++i) v[i] = inset + l * i / n;
     return v;
+}
+
+// What stands outside the outer columns' (or walls') centre lines, m: half the column, about as wide as its floors make
+// it, 5 cm clear of it, and the era's cladding; half a brick wall. The sizes aren't known before the design: where a
+// column comes out wider, the facade stands out by the rest.
+double edgeInset(Archetype a, int floors, double L) {
+    double d = 0;
+    switch (a) {
+        case Archetype::BrickJoist: d = 0.20; break;  // half of a 16 in wall
+        case Archetype::SteelPortal: d = 0.35; break;  // half a rafter-deep column, girts and sheeting
+        case Archetype::RivetedSteel: d = 0.5 * std::clamp(0.42 + 0.018 * floors, 0.45, 1.20) + 0.05 + 0.42; break;
+        case Archetype::SteelCoreOffice: d = 0.5 * std::clamp(0.40 + 0.018 * floors, 0.45, 1.20) + 0.05 + 0.27; break;
+        case Archetype::Supertall: d = 0.5 * std::clamp(0.015 * floors, 0.90, 1.40) + 0.05 + 0.30; break;
+        case Archetype::FlatSlab: d = 0.5 * std::clamp(0.35 + 0.018 * floors, 0.40, 1.00) + 0.05 + 0.30; break;
+    }
+    return std::min(d, 0.12 * L);  // (a sliver of a lot)
 }
 
 // Marks the bays at least half inside the footprint (with none, the one most inside).
@@ -1285,9 +1303,9 @@ void buildBrick(Ctx& c, const Fit& fit) {
     Model& m = c.m;
     const int F = out.choice.floors;
     const WalkupSpec ws;  // its loads, openings and storeys
-    out.gridX = gridLines(fit.Lx, ws.stripLength, 2);
-    out.gridY = gridLines(fit.Ly, 1e9);
-    for (int n = 2; out.gridY[1] - out.gridY[0] > 7.7; ++n) out.gridY = gridLines(fit.Ly, fit.Ly / n);
+    out.gridX = gridLines(fit.Lx, ws.stripLength, fit.inset, 2);
+    out.gridY = gridLines(fit.Ly, 1e9, fit.inset);
+    for (int n = 2; out.gridY[1] - out.gridY[0] > 7.7; ++n) out.gridY = gridLines(fit.Ly, fit.Ly / n, fit.inset);
     markBays(fit, out);
     const std::vector<double>& X = out.gridX;
     const std::vector<double>& Y = out.gridY;
@@ -1299,6 +1317,7 @@ void buildBrick(Ctx& c, const Fit& fit) {
     const double typical = std::clamp((out.choice.height - ws.parapet) / (F - 1 + ground), 2.8, 4.2);
     out.levels.assign(F + 1, 0.0);
     for (int l = 1; l <= F; ++l) out.levels[l] = (ground + (l - 1)) * typical;
+    if (c.opt.layoutOnly) return;
     const std::vector<double>& z = out.levels;
     const double height = z[F] + ws.parapet;
     std::vector<double> thick(F);
@@ -1356,7 +1375,7 @@ void buildBrick(Ctx& c, const Fit& fit) {
                 const double own = end ? s - 0.5 * t : s;
                 const std::uint32_t a = c.node(xm, Y[j], z[st]), b = c.node(xm, Y[j], z[st + 1]);
                 c.member(a, b, m.addSection(makeMasonryRect(brick, s, t, false, rho * t * own * clear)), mb, MemberRole::Wall, Vec3::UnitX(),
-                         j == 0 || j == ny ? Part::Facade : Part::Wall);
+                         out.bay(i, j - 1) != out.bay(i, j) ? Part::Facade : Part::Wall);
             }
         for (const Front& f : fronts) {
             const std::uint32_t sec = m.addSection(makeMasonryRect(brick, f.pier, t, false, rho * t * f.pier * clear));
@@ -1399,7 +1418,7 @@ void buildBrick(Ctx& c, const Fit& fit) {
                 while (i + 1 < nx && X[i + 1] < xm) ++i;
                 if (!out.bay(i, j - 1) && !out.bay(i, j)) continue;
                 const std::uint32_t na = c.node(xs[a], Y[j], z[l]), nb = c.node(xs[a + 1], Y[j], z[l]);
-                c.member(na, nb, solidSec, mb, MemberRole::Wall, Vec3::UnitZ(), j == 0 || j == ny ? Part::Facade : Part::Wall);
+                c.member(na, nb, solidSec, mb, MemberRole::Wall, Vec3::UnitZ(), out.bay(i, j - 1) != out.bay(i, j) ? Part::Facade : Part::Wall);
             }
         }
         // Fronts: spandrels from corner to piers to corner (a solid band in a party wall), through the tie's anchor.
@@ -1472,9 +1491,9 @@ void buildBrick(Ctx& c, const Fit& fit) {
 void buildPortal(Ctx& c, const Fit& fit) {
     ArchetypeBuilding& out = c.out;
     Model& m = c.m;
-    out.gridX = gridLines(fit.Lx, 6.5);
-    out.gridY = gridLines(fit.Ly, 1e9);
-    for (int n = 2; out.gridY[1] - out.gridY[0] > 30.0; ++n) out.gridY = gridLines(fit.Ly, fit.Ly / n);
+    out.gridX = gridLines(fit.Lx, 6.5, fit.inset);
+    out.gridY = gridLines(fit.Ly, 1e9, fit.inset);
+    for (int n = 2; out.gridY[1] - out.gridY[0] > 30.0; ++n) out.gridY = gridLines(fit.Ly, fit.Ly / n, fit.inset);
     markBays(fit, out);
     const std::vector<double>& X = out.gridX;
     const std::vector<double>& Y = out.gridY;
@@ -1482,6 +1501,7 @@ void buildPortal(Ctx& c, const Fit& fit) {
     const double span = Y[1] - Y[0], rise = 0.5 * span * std::tan(6.0 * kPi / 180.0);
     const double eaves = std::clamp(out.choice.height - rise, 4.0, 15.0);
     out.levels = {0.0, eaves};
+    if (c.opt.layoutOnly) return;
     // Roof: sheeting, insulation, purlins and services 0.45 kPa; roof live load 0.96 kPa (ASCE 7 Table 4.3-1); wall
     // sheeting and girts 0.25 kPa.
     const double deadRoof = 0.45e3, liveRoof = 0.96e3, cladding = 0.25e3;
@@ -1612,7 +1632,10 @@ ArchetypeBuilding designArchetype(const map::BuildingRecord& record, const Arche
         out.choice.archetype = static_cast<Archetype>(opt.forceArchetype);
     ArchetypeChoice& ch = out.choice;
     Ctx c(record, opt, out);
-    const Fit fit = fitFrame(record, out);
+    Fit fit = fitFrame(record, out);
+    if (opt.insetEdge) fit.inset = edgeInset(ch.archetype, ch.floors, std::min(fit.Lx, fit.Ly));
+    out.inset = fit.inset;
+    out.seed = record.bin ? record.bin : record.id + 7919u;
     const int year = ch.year;
     const double fyBar = year < 1960 ? 276e6 : 420e6;  // intermediate grade (40 ksi) bars before the 1960s, grade 60 since
     if (fit.Lx >= 3.0 && fit.Ly >= 3.0) switch (ch.archetype) {
@@ -1697,14 +1720,15 @@ ArchetypeBuilding designArchetype(const map::BuildingRecord& record, const Arche
                     setLevels(out, F, ch.height, 1.0, 2.7, 4.5);
                     break;
             }
-            out.gridX = gridLines(fit.Lx, targetX > 0 ? targetX : target);
-            out.gridY = gridLines(fit.Ly, targetY > 0 ? targetY : target);
+            out.gridX = gridLines(fit.Lx, targetX > 0 ? targetX : target, fit.inset);
+            out.gridY = gridLines(fit.Ly, targetY > 0 ? targetY : target, fit.inset);
             markBays(fit, out);
-            buildFrame(c, fs);
+            if (!opt.layoutOnly) buildFrame(c, fs);
             break;
         }
     }
     out.code = c.code.name;
+    if (opt.layoutOnly) return out;
     if (out.model.members.empty()) {
         out.summary = "nothing built: the footprint is too small";
         return out;

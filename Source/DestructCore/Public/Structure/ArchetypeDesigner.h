@@ -60,6 +60,12 @@ struct ArchetypeOptions {
     int designPasses = 10;    // analysis-and-resize rounds at most
     // Share of the design live load in the loads the game analyses (ASCE 7's extraordinary-event combination: 0.5 L).
     double liveFraction = 0.5;
+    // Sets the outer columns and walls back from the footprint's outline by what stands outside their centres (half
+    // the column, then the cladding), so that the building's face comes to the outline and its columns stay on its own
+    // lot (ArchetypeBuilding::inset). Off: centred on the outline.
+    bool insetEdge = false;
+    // Only the choice, the grid, the bays and the levels (microseconds): no members, nothing designed.
+    bool layoutOnly = false;
 };
 
 struct DC_API ArchetypeBuilding {
@@ -79,6 +85,8 @@ struct DC_API ArchetypeBuilding {
     std::vector<double> gridX, gridY;
     std::vector<std::uint8_t> bays;
     bool bay(int i, int j) const;
+    double inset = 0;         // m from the footprint's enclosing rectangle in to the outer grid lines (insetEdge)
+    std::uint32_t seed = 0;   // the record's own number (BIN, else its id): for what varies between buildings of a kind
     double floorArea = 0;  // m^2 of bays built, per floor
     std::vector<double> levels;  // floor levels above the ground, m: 0 the ground ... the roof
     int coreI0 = 0, coreI1 = 0, coreJ0 = 0, coreJ1 = 0;  // the core's grid bounds (none: all 0)

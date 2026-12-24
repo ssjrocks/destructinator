@@ -13,26 +13,33 @@
 #include "CoreMinimal.h"
 #include "DestructKit.h"
 
-class ADestructBuilding;
+enum class EDestructFacade : uint8;
 
-struct FDestructFacade {
+class ADestructBuilding;
+struct FBuildingFront;
+namespace dc::structure {
+struct ArchetypeBuilding;
+struct Block;
+struct Model;
+struct Tower;
+struct Walkup;
+}
+namespace DestructFront {
+struct FNear;
+}
+
+// A facade laid out: its panels, their parts and what the kit's components are filled with. It is worked out from the
+// structure alone, so any thread may make it (the city's design threads do, docs/maps.md); the game thread only fills
+// the components.
+struct FDestructFacadeLayout {
     // The kit meshes the parts are drawn with, a component each (ADestructBuilding::FacadeParts). The last is the glass:
     // one-faced panes, seen only from outside, that cast no shadow and aren't in Lumen's or the ray tracing scene, so
     // the rooms behind keep their daylight and the player inside sees out.
     static constexpr EKitMesh kMeshes[] = {EKitMesh::Box, EKitMesh::BoxChamfer, EKitMesh::Cornice, EKitMesh::WindowFrame,
                                            EKitMesh::GlassPane};
+    static constexpr int32 kNumMeshes = 5;
     static constexpr int32 kGlass = 4;
 
-    explicit FDestructFacade(ADestructBuilding& InB) : B(InB) {}
-    void Create();          // lays the facade out on the frame as it stands
-    void Sync(bool bAll);   // follows the frame (from SyncInstances); breaks what it has distorted too far
-    void DrawLate();        // the moves Sync held back (ADestructBuilding::bDrawLate)
-    void Tick();            // breaks whose time has come (a blast's wave reaches far panes later)
-    void ApplyBlast(const FVector& WorldLocation, double KgTnt);
-    void MemberGone(int32 Member);  // a member the facade hangs on has gone
-    int32 Standing() const { return NumStanding; }
-
-private:
     enum class EKind : uint8 { Glass, Frame, Cladding };  // how a part breaks: glass first, the rest together
     struct FPart {
         FVector3f Lo, Hi;  // as built: m along the panel from its left anchors, out from their plane, up from its bottom
@@ -58,6 +65,57 @@ private:
         bool bLate = false;
         FVector3f Synced[4];
     };
+
+    // What to lay it out on: the structure, where its nodes stand now (component space, cm), and the designer's own
+    // layout (one of the four).
+    struct FSource {
+        const dc::structure::Model& M;
+        TFunctionRef<FVector(uint32)> Node;
+        EDestructFacade Style;
+        const dc::structure::Tower* Tower = nullptr;
+        const dc::structure::Walkup* Walkup = nullptr;
+        const dc::structure::Block* Block = nullptr;
+        const dc::structure::ArchetypeBuilding* Archetype = nullptr;
+        const FBuildingFront* Front = nullptr;                 // an archetype building's look
+        const TArray<DestructFront::FNear>* Near = nullptr;    // what stands round it, which blocks its windows
+    };
+    void LayOut(const FSource& S);
+
+    EDestructFacade Style = EDestructFacade(0);
+    TArray<FPanel> Panels;
+    TArray<FPart> Parts;
+    TArray<FTransform> Placed;         // per part (component space)
+    TMultiMap<int32, int32> PanelsOn;  // member -> the panels hanging on it
+    TArray<FTransform> Instances[kNumMeshes];
+    TArray<float> Data[kNumMeshes];    // the instances' custom data, kKitFloats each
+    float Reach = 0;                   // m the cladding's face stands out from the outer column (or wall) lines
+    double Ms = 0;                     // what laying it out took
+
+    // The parts' places on their panel, whose anchors are at P now.
+    static FTransform PartTransform(const FPanel& Pn, const FVector P[4], const FPart& Pt);
+};
+
+struct FDestructFacade {
+    static constexpr int32 kGlass = FDestructFacadeLayout::kGlass;
+
+    explicit FDestructFacade(ADestructBuilding& InB) : B(InB) {}
+    // Takes a layout made for the frame as it stands, or lays the facade out now.
+    void Create(TSharedPtr<FDestructFacadeLayout> Prepared = nullptr);
+    void Sync(bool bAll);   // follows the frame (from SyncInstances); breaks what it has distorted too far
+    void DrawLate();        // the moves Sync held back (ADestructBuilding::bDrawLate)
+    void Tick();            // breaks whose time has come (a blast's wave reaches far panes later)
+    void ApplyBlast(const FVector& WorldLocation, double KgTnt);
+    void MemberGone(int32 Member);  // a member the facade hangs on has gone
+    int32 Standing() const { return NumStanding; }
+    int32 NumParts() const { return Parts.Num(); }
+    int32 NumPanels() const { return Panels.Num(); }
+    int32 PanelsWithoutGlass() const { return BrokenGlass; }  // (those that have lost everything too)
+    int32 PanelsGone() const { return BrokenAll; }
+
+private:
+    using EKind = FDestructFacadeLayout::EKind;
+    using FPart = FDestructFacadeLayout::FPart;
+    using FPanel = FDestructFacadeLayout::FPanel;
     struct FBlast {
         FVector At;  // component space, cm
         double Kg;
@@ -71,7 +129,9 @@ private:
     };
 
     void Corners(const FPanel& P, FVector Out[4]) const;  // the anchors now, component space, cm
-    FTransform PartTransform(const FPanel& Pn, const FVector P[4], const FPart& Pt) const;
+    static FTransform PartTransform(const FPanel& Pn, const FVector P[4], const FPart& Pt) {
+        return FDestructFacadeLayout::PartTransform(Pn, P, Pt);
+    }
     void Place(int32 Panel, const FVector P[4]);  // its parts' transforms, drawn now or late
     void Apply(int32 Panel);
     // Breaks the panel to State Want (its glass; or everything). False if this frame's debris is spent: try again.
