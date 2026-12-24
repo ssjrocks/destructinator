@@ -152,6 +152,10 @@ void layOut(const TowerSpec& spec, Tower& t, const Framing& f) {
                                     t.node(i, j + 1, level)});
     }
 
+    m.panelBars = spec.slabMesh * spec.slabThickness;
+    m.panelBarFy = spec.fyRebar;
+    m.panelDeck = spec.deckSheet;
+    m.panelDeckFy = spec.fyDeck;
     if (spec.diaphragm) {
         // Each bay's slab as an X of pinned struts, members of its panel (they go when it does). Their width makes
         // the X as strong as the slab, and as stiff in shear as the slab cracked (a quarter of G t, an estimate). For
@@ -326,6 +330,7 @@ TowerSpec concreteTowerSpec() {
     TowerSpec spec;
     spec.slabThickness = 0.2;
     spec.deadLoad = 0.2 * 2400.0 * 9.81 + 1.5e3;
+    spec.deckSheet = 0.0;    // cast on formwork
     spec.slabMesh = 0.0018;  // ACI 318-19 24.4.3.2: at least 0.18 % of the slab each way (shrinkage and temperature)
     return spec;
 }

@@ -58,6 +58,11 @@ struct TowerSpec {
     // hang (catenary action) instead of dragging those columns in.
     bool diaphragm = true;
     double slabMesh = 0.001;
+    // A steel tower's composite deck: its sheet, m^2 per m of width along its ribs (the x bays' way), and its yield
+    // strength. 20 gage sheet is 0.91 mm thick (0.0358 in); taken flat (its ribs' slopes add a fifth or so) and at the
+    // lowest structural grade's 275 MPa (SS Grade 40), for the laps at its supports (estimates).
+    double deckSheet = 0.00091;
+    double fyDeck = 275e6;
     // Steel beams: how far a beam's end turns past yield at its column before the connection breaks (rad), the
     // beams' material's rotation capacity. Under a lost column the beams also stretch, and their connections turn
     // further than a seismic test's: NIST TN 1669 pushed down the middle column of full-scale two-bay assemblies from
