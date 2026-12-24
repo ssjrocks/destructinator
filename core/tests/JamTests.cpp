@@ -174,6 +174,8 @@ TEST(debris_journal_from_the_game) {
     int advances = 0;
     float fastest = 0;
     const char* threads = std::getenv("DC_JOURNAL_THREADS");
+    const char* fromText = std::getenv("DC_JOURNAL_FROM");
+    const int from = fromText ? std::atoi(fromText) : 0;
     std::string last;
     const bool ok = DebrisWorld::replayJournal(
         path,
@@ -184,6 +186,11 @@ TEST(debris_journal_from_the_game) {
             if (sp > fastest) fastest = sp;
             if (advances % 300 == 0)
                 std::printf("    at %d: awake %u frozen %u of %u\n", advances, unsigned(w.activePieces()), unsigned(w.frozenPieces()), unsigned(w.pieceCount()));
+            // DC_JOURNAL_SOLID=N, with DC_JOURNAL_FROM=A: what lies on solid N, each advance from A on.
+            if (const char* solid = std::getenv("DC_JOURNAL_SOLID"); solid && advances >= from)
+                for (const SolidLoad& l : w.solidLoads())
+                    if (l.solid == std::uint32_t(std::atol(solid)))
+                        std::printf("    load %d: %.0f kg at (%.2f %.2f %.3f)\n", advances, double(l.mass), double(l.point.x()), double(l.point.y()), double(l.point.z()));
             if (sp > 40) std::printf("    advance %d: fastest %.1f m/s, %u pieces\n", advances, double(sp), unsigned(w.pieceCount()));
             if (advances % 300 == 0) last = w.describeAwake(1);
         },
