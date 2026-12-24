@@ -177,8 +177,10 @@ reach goes live past that, up to 16. An untouched building at rest that nothing 
 massing and keeps its design for the next time; a damaged one stays live. `dc.City.Breakable 0` turns it off (and
 sends the untouched ones back).
 
-On a city map the debris world has no flat ground. The ground tiles round the player and round each live building
-(each 250 m tile's terrain, streets, sidewalks and kerbs as one fixed triangle mesh) and the massing of every
+On a city map the debris world has no flat ground, only a floor 100 m down for what gets past the city's. The ground
+tiles round the player, each vehicle, what the spawn menu places and each live building (each 250 m tile's terrain,
+streets, sidewalks and kerbs as one fixed triangle mesh; `ADestructDebris::CoverGround`,
+`ADestructCity::CoverDebrisGround`) and the massing of every
 building within reach of a live one go into it as mesh solids (`ADestructDebris::AddMeshSolid`,
 `DebrisWorld::addMeshSolid`), so rubble lands on the street, the terrain and the buildings next door; a building going
 live takes its massing's solid out and one going back puts it in again. A mesh solid is solid from one side only, so
@@ -189,22 +191,27 @@ debris world with it.
 A live building's frame stands on level ground at its record's ground height, the lowest ground round it, while the
 terrain under its footprint follows the slope (on Bryant Park up to 1.9 m higher at the back of the 6-storey
 building). So when a building goes live its footprint is levelled in its tiles' terrain, as a real building's ground
-floor is cut into a slope: the grid's triangles that the footprint's edge crosses are split down to 25 cm and every
-vertex inside it is set to the floor, which keeps the mesh closed, with a steep band 25 cm wide for the cut. The tile's
+floor is cut into a slope, and so is the ground round it out to 1.5 m, as an excavation is dug wider than its walls: the
+members on the outline are centred on it, and at a corner most of a column lies outside it. Without the margin, a
+corner column of that building, cut free, lay 1.4 m into the hillside behind the mesh's one-sided faces and fell
+through it to the floor 100 m down, in 3 of 3 runs. The grid's triangles that the levelled ground's edge crosses are
+split down to 25 cm and every vertex in it is set to the floor, which keeps the mesh closed, with a steep band 25 cm
+wide for the cut (tiles with 8 footprints levelled have up to 29 000 triangles, from 25 000). The tile's
 terrain section and its debris solid are made again on a worker thread, and the old ones stay until the new are in.
 The footprint stays levelled after the building goes back to massing.
 
 Script commands (map metres): `citybuilding X Y` makes the building at that point live and keeps it so,
 `citycut X Y S0 S1` cuts every column and wall of its storeys S0 to S1 (0 the ground storey), `cityaim X Y S` stands
-the player on the ground 1.2 m outside its nearest standing column of storey S and aims at it, `citydebris X Y R` logs
-the debris within R m against all of it, `cityinfo` each live building's state (at rest, members damaged or gone, the
+the player on the ground 1.2 m outside its nearest standing column of storey S and aims at it, `citydebris X Y R [Z]`
+logs the debris within R m against all of it and what lies under world height Z m (20 m below the map's origin unless
+given, which only what went through the ground reaches), `cityinfo` each live building's state (at rest, members damaged or gone, the
 frame's mass and how far its centre has moved since it went live) and the swap counts and times, and `citywait S`
 waits until the designs asked for are live and their ground is made. `tools/scripts/city_break.txt` (in
 `tools/test_game.sh`) first has a sedan stand on West 40th Street on Bryant Park and drive off along it on the mesh
 ground. Then the player burns into a ground-storey column of the 6-storey building of 1930 on the south side of that
 street with the thermal lance for 3 s, from the sidewalk 1.0 m away (one member damaged), and the building is brought
 down by cutting its two lowest storeys; the test checks that it falls, that its neighbours stand and that its pile
-comes to rest on the street and its own site. `bench_city_live.txt` measures Midtown's frame time with buildings live round the player.
+comes to rest on the street and its own site, none of it through the ground. `bench_city_live.txt` measures Midtown's frame time with buildings live round the player.
 
 Measured on Bryant Park (headless, from the script's start on the park side of West 40th Street): 8 buildings go
 live round the player, each
@@ -216,10 +223,13 @@ the 0.2 s, whose stiff walls take small steps); now 1-11 ms. Rebuilding a tile's
 solids takes 1-2 ms more (up to 6.5 ms in Midtown). Levelling a footprint is the slow part, so it waits: the tile's
 terrain and its welded debris mesh are made on a worker (4-9 ms; Midtown's tiles of up to 30 000 triangles, up to
 21 ms), and in later frames its terrain section goes in (2-3 ms) and then its debris solid (3-7 ms; up to 18 ms in
-Midtown with the PC's other jobs running, as Jolt builds the mesh on the game thread). Cut through its two lowest storeys, the 6-storey building's frame comes down 13 m and its 8
+Midtown with the PC's other jobs running, as Jolt builds the mesh on the game thread). With the 1.5 m margin, measured
+on Bryant Park with the PC loaded (load average 20-26 from other test runs), a worker took up to 22 ms, a terrain
+section up to 13 ms and a debris solid up to 25 ms; these were not measured again unloaded. Cut through its two lowest storeys, the 6-storey building's frame comes down 13 m and its 8
 neighbours stand untouched, in each of the runs below. In 5 runs with its footprint levelled, its 113-157 t of debris
 (177-199 pieces) all lay within 40 m of it on the street and its site, and everything was at rest 23-34 s after the
-cut; before the footprint was levelled, in 2 of 3 runs the wreck was still moving 2 minutes after the cut, waking
+cut (in 3 more with the 1.5 m margin and the city's ground over main's floor: 131-140 t, 187-194 pieces, all within
+40 m, none through the ground, at rest 20-24 s after the cut); before the footprint was levelled, in 2 of 3 runs the wreck was still moving 2 minutes after the cut, waking
 under the debris on the sloping ground above it. The sedan on the street's mesh stands with its wheels down (tilted
 5.7 degrees, as the street's cross slope there is 5.2) and reaches 47 km/h in 4 s flat out, 28 m along the street.
 A live building at rest costs no simulation time (0.00 ms a frame for all 8).

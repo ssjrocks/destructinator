@@ -110,6 +110,22 @@ bool SegmentCrossesTriangle(const FVector2D& A, const FVector2D& B, const FVecto
     return Cross(P, Q) || Cross(Q, R) || Cross(R, P);
 }
 
+double SegmentDistance(const FVector2D& P, const FVector2D& A, const FVector2D& B) {
+    const FVector2D AB = B - A;
+    const double L2 = AB.SizeSquared();
+    const double T = L2 > 0 ? FMath::Clamp(FVector2D::DotProduct(P - A, AB) / L2, 0.0, 1.0) : 0.0;
+    return FVector2D::Distance(P, A + AB * T);
+}
+
+// How far triangle PQR comes to segment AB (0 where they touch).
+double SegmentTriangleDistance(const FVector2D& A, const FVector2D& B, const FVector2D& P, const FVector2D& Q, const FVector2D& R) {
+    if (SegmentCrossesTriangle(A, B, P, Q, R)) return 0.0;
+    return FMath::Min(FMath::Min3(SegmentDistance(P, A, B), SegmentDistance(Q, A, B), SegmentDistance(R, A, B)),
+                      FMath::Min3(FMath::Min(SegmentDistance(A, P, Q), SegmentDistance(B, P, Q)),
+                                  FMath::Min(SegmentDistance(A, Q, R), SegmentDistance(B, Q, R)),
+                                  FMath::Min(SegmentDistance(A, R, P), SegmentDistance(B, R, P))));
+}
+
 double BoxDistance(const FBox2D& B, const FVector2D& P) {
     const double DX = FMath::Max3(B.Min.X - P.X, 0.0, P.X - B.Max.X), DY = FMath::Max3(B.Min.Y - P.Y, 0.0, P.Y - B.Max.Y);
     return FMath::Sqrt(DX * DX + DY * DY);
@@ -720,23 +736,48 @@ void ADestructCity::TerrainTile(int32 Tile, const TArray<int32>& Dug, FCityBuf& 
         const double X = FMath::Lerp(X0, X1, double(I) / NX), Y = FMath::Lerp(Y0, Y1, double(J) / NY);
         return FVector(X, Y, Ter.height(X, Y) - 0.05);
     };
-    // The footprints of buildings that went live are levelled to their record's groundZ, where their frames stand: the
-    // ground floor is level and the slope is cut back round it (or the floor stands proud of a falling street). The
-    // grid's triangles that a footprint's edge crosses are split down to 25 cm, so the cut is a near-vertical band that
-    // keeps the mesh closed: every vertex inside a footprint sits at its floor, every other on the terrain. (Dug: those
-    // buildings whose bounds reach into the tile. Runs on a worker: it reads only what Load made.)
+    // The footprints of buildings that went live are levelled to their record's groundZ, where their frames stand, and
+    // the ground round them out to kDigMargin, as a building's excavation is dug wider than its walls: the slope is
+    // cut back round it (or the floor stands proud of a falling street). Without the margin the members on the outline
+    // (centred on it) stood half in the hillside: a corner column of Bryant Park's 6-storey building, cut free, lay
+    // 1.4 m into the terrain, behind the mesh's one-sided faces, and fell through it. The grid's triangles that the
+    // levelled ground's edge crosses are split down to 25 cm, so the cut is a near-vertical band that keeps the mesh
+    // closed: every vertex in levelled ground sits at its floor (the lowest, where two overlap), every other on the
+    // terrain. (Dug: those buildings whose bounds reach into the tile. Runs on a worker: it reads only what Load made.)
+    constexpr double kDigMargin = 1.5;  // m
     const FVector Up(0, 0, 1);
+    auto InFootprint = [&](const BuildingRecord& R, double X, double Y) {
+        if (!InRing(R.outer, X, Y)) return false;
+        for (const auto& H : R.holes)
+            if (InRing(H, X, Y)) return false;
+        return true;
+    };
+    auto ForRings = [](const BuildingRecord& R, auto&& Fn) {
+        Fn(R.outer);
+        for (const auto& H : R.holes) Fn(H);
+    };
+    // How far (X, Y) is from footprint R's outline (its holes' too), out to Max.
+    auto OutlineDistance = [&](const BuildingRecord& R, const FVector2D& P, double Max) {
+        double D = Max;
+        ForRings(R, [&](const std::vector<Eigen::Vector2d>& Ring) {
+            for (size_t K = 0; K < Ring.size(); ++K) {
+                const Eigen::Vector2d &A = Ring[K], &Bv = Ring[(K + 1) % Ring.size()];
+                D = FMath::Min(D, SegmentDistance(P, FVector2D(A.x(), A.y()), FVector2D(Bv.x(), Bv.y())));
+            }
+        });
+        return D;
+    };
     auto Floor = [&](const FVector& P, double& Z) {
+        bool bAny = false;
+        const FVector2D Q(P.X, P.Y);
         for (const int32 I : Dug) {
+            if (BoxDistance(BuildingBox[I], Q) >= kDigMargin) continue;
             const BuildingRecord& R = Map->buildings[I];
-            if (!BuildingBox[I].IsInside(FVector2D(P.X, P.Y)) || !InRing(R.outer, P.X, P.Y)) continue;
-            bool bHole = false;
-            for (const auto& H : R.holes) bHole |= InRing(H, P.X, P.Y);
-            if (bHole) continue;
-            Z = R.groundZ - 0.05;
-            return true;
+            if (!InFootprint(R, P.X, P.Y) && OutlineDistance(R, Q, kDigMargin) >= kDigMargin) continue;
+            Z = bAny ? FMath::Min(Z, double(R.groundZ) - 0.05) : double(R.groundZ) - 0.05;
+            bAny = true;
         }
-        return false;
+        return bAny;
     };
     auto Emit = [&](const FVector* P, const FVector* N) {
         FVector W[3], WN[3];
@@ -748,26 +789,41 @@ void ADestructCity::TerrainTile(int32 Tile, const TArray<int32>& Dug, FCityBuf& 
         }
         FCityMeshes::Tri(B, bFlipWinding, W[0], W[1], W[2], WN[0], WN[1], WN[2]);
     };
-    // Whether a footprint's edge crosses the triangle or a corner of one lies in it.
+    // Whether the levelled ground's edge may cross the triangle: it comes within kDigMargin of a footprint's outline
+    // and isn't wholly levelled (inside the footprint, or every point of it within the margin: its corners within
+    // the margin less half its longest side, which bounds how far a point of a right triangle is from its corners).
     auto Crossed = [&](const FVector* P) {
-        const FBox2D TB(FVector2D(FMath::Min3(P[0].X, P[1].X, P[2].X), FMath::Min3(P[0].Y, P[1].Y, P[2].Y)),
-                        FVector2D(FMath::Max3(P[0].X, P[1].X, P[2].X), FMath::Max3(P[0].Y, P[1].Y, P[2].Y)));
-        auto Ring = [&](const std::vector<Eigen::Vector2d>& R) {
-            for (size_t K = 0; K < R.size(); ++K) {
-                const FVector2D A(R[K].x(), R[K].y()), Bv(R[(K + 1) % R.size()].x(), R[(K + 1) % R.size()].y());
-                if (FMath::Max(A.X, Bv.X) < TB.Min.X || FMath::Min(A.X, Bv.X) > TB.Max.X || FMath::Max(A.Y, Bv.Y) < TB.Min.Y ||
-                    FMath::Min(A.Y, Bv.Y) > TB.Max.Y)
-                    continue;
-                if (SegmentCrossesTriangle(A, Bv, FVector2D(P[0]), FVector2D(P[1]), FVector2D(P[2]))) return true;
-            }
-            return false;
-        };
+        const FVector2D T[3] = {FVector2D(P[0]), FVector2D(P[1]), FVector2D(P[2])};
+        const FBox2D TB(FVector2D(FMath::Min3(T[0].X, T[1].X, T[2].X), FMath::Min3(T[0].Y, T[1].Y, T[2].Y)),
+                        FVector2D(FMath::Max3(T[0].X, T[1].X, T[2].X), FMath::Max3(T[0].Y, T[1].Y, T[2].Y)));
+        const double Half = 0.5 * FMath::Sqrt(FMath::Max3(FVector2D::DistSquared(T[0], T[1]), FVector2D::DistSquared(T[1], T[2]),
+                                                           FVector2D::DistSquared(T[2], T[0])));
         for (const int32 I : Dug) {
-            if (!BuildingBox[I].Intersect(TB)) continue;
+            if (!BuildingBox[I].ExpandBy(kDigMargin).Intersect(TB)) continue;
             const BuildingRecord& R = Map->buildings[I];
-            if (Ring(R.outer)) return true;
-            for (const auto& H : R.holes)
-                if (Ring(H)) return true;
+            double Near = kDigMargin + 1;
+            bool bOneSide = false;  // every corner within the margin of one side of the outline: all of it is
+            ForRings(R, [&](const std::vector<Eigen::Vector2d>& Ring) {
+                for (size_t K = 0; K < Ring.size() && !bOneSide; ++K) {
+                    const FVector2D A(Ring[K].x(), Ring[K].y()), Bv(Ring[(K + 1) % Ring.size()].x(), Ring[(K + 1) % Ring.size()].y());
+                    if (FMath::Max(A.X, Bv.X) < TB.Min.X - kDigMargin || FMath::Min(A.X, Bv.X) > TB.Max.X + kDigMargin ||
+                        FMath::Max(A.Y, Bv.Y) < TB.Min.Y - kDigMargin || FMath::Min(A.Y, Bv.Y) > TB.Max.Y + kDigMargin)
+                        continue;
+                    Near = FMath::Min(Near, SegmentTriangleDistance(A, Bv, T[0], T[1], T[2]));
+                    bOneSide = FMath::Max3(SegmentDistance(T[0], A, Bv), SegmentDistance(T[1], A, Bv), SegmentDistance(T[2], A, Bv)) <=
+                               kDigMargin;  // (the distance to a segment is convex)
+                }
+            });
+            if (bOneSide) continue;
+            if (Near >= kDigMargin) continue;  // all of it inside the footprint or all outside, beyond the margin
+            if (Near > 0 && InFootprint(R, T[0].X, T[0].Y)) continue;  // inside, the outline not crossing it
+            // Wholly levelled: a point outside nearest a corner inside is within Half of the outline, and one nearest
+            // a corner in the margin within that corner's distance and Half.
+            bool bAllNear = Half <= kDigMargin;
+            for (int32 K = 0; K < 3 && bAllNear; ++K)
+                bAllNear = InFootprint(R, T[K].X, T[K].Y) || OutlineDistance(R, T[K], kDigMargin) <= kDigMargin - Half;
+            if (bAllNear) continue;
+            return true;
         }
         return false;
     };
@@ -1896,8 +1952,10 @@ bool ADestructCity::RunCommand(UWorld* World, const TArray<FString>& A) {
                I, Best, S, At.X / 100, At.Y / 100, At.Z / 100, Stand.X / 100, Stand.Y / 100, Stand.Z / 100);
         return true;
     }
-    if (Cmd == TEXT("citydebris") && A.Num() == 4) {
-        // citydebris X Y R: the debris within R m across the ground of map point (X, Y), against all of it.
+    if (Cmd == TEXT("citydebris") && (A.Num() == 4 || A.Num() == 5)) {
+        // citydebris X Y R [Z]: the debris within R m across the ground of map point (X, Y), against all of it, and
+        // what lies under world height Z m (default 20 m below the map's origin, which only what went through the
+        // ground reaches: it lies on the floor 100 m down, ADestructDebris::CoverGround).
         const ADestructDebris* D = ADestructDebris::Get(World);
         double Kg = 0, AllKg = 0;
         FVector Centre, AllCentre;
@@ -1905,6 +1963,9 @@ bool ADestructCity::RunCommand(UWorld* World, const TArray<FString>& A) {
         const int32 All = D ? D->MassNear(C->ToWorld(F(1), F(2), C->OriginZ), 1e6, AllKg, AllCentre) : 0;
         UE_LOG(LogDestructCity, Log, TEXT("DcScript: city debris within %.0f m of (%.1f, %.1f): %d of %d pieces, %.0f of %.0f t"),
                F(3), F(1), F(2), N, All, Kg / 1000.0, AllKg / 1000.0);
+        const double Under = A.Num() == 5 ? F(4) : -20.0;
+        if (D)
+            UE_LOG(LogDestructCity, Log, TEXT("DcScript: city debris under %.1f m: %s"), Under, *D->DescribeBelow(Under * 100.0, 8));
         return true;
     }
     if (Cmd == TEXT("cityinfo") && A.Num() == 1) {

@@ -65,6 +65,8 @@ public:
     // DebrisWorld::applyBlast), except the slots in Skip. Returns how many moved.
     int32 ApplyBlast(const FVector& WorldLocation, double KgTnt, TArray<uint32> Skip = {});
     FString DescribeAwake(int32 N) const;  // up to N awake pieces, one per line (diagnostics)
+    // The pieces whose centre is under world height ZCm: how many, their mass, and up to N of them (where, how big).
+    FString DescribeBelow(double ZCm, int32 N) const;
     FString DescribeSolid(int32 Id) const;  // the pieces touching a solid (diagnostics)
     FString DescribeFar(const FVector& Centre, double RadiusM, int32 N) const;  // pieces far from Centre (cm)
     // Pieces within RadiusM across the ground from Centre (cm): how many, their mass and its centre (cm).

@@ -17,7 +17,9 @@ its place.
   the terrain under it follows the slope. With the terrain left as it was, the wreck of Bryant Park's 6-storey
   building lay under the debris world's ground, up to 1.9 m of it at the back, and the debris on top kept waking it:
   in 2 of 3 runs it was still moving 2 minutes after the cut. With the footprint levelled, as a ground floor is cut
-  into a slope, 4 of 4 came to rest within 34 s. The grid's triangles the footprint's edge crosses are split to 25 cm
+  into a slope, 4 of 4 came to rest within 34 s. The ground round it is levelled too, out to 1.5 m: the members on the
+  outline are centred on it, and a corner column, cut free, lay 1.4 m into the hillside behind the mesh's one-sided
+  faces and fell through it (3 of 3 runs); with the margin, none of 3. The grid's triangles the footprint's edge crosses are split to 25 cm
   rather than cut out, so the mesh stays closed: a hole with a separate floor would leave seams and gaps debris
   catches on or falls through.
 - **Ground work on workers.** Levelling a tile and welding its debris mesh took 13-63 ms of a go-live on the game

@@ -186,6 +186,25 @@ FString ADestructDebris::DescribeAwake(int32 N) const {
     return Sim ? FString(UTF8_TO_TCHAR(Sim->describeAwake(N).c_str())) : FString();
 }
 
+FString ADestructDebris::DescribeBelow(double ZCm, int32 N) const {
+    Join();
+    if (!Sim) return TEXT("0 pieces");
+    int32 Count = 0;
+    double Kg = 0;
+    FString List;
+    for (int32 S = 0; S < SlotSize.Num(); ++S) {
+        if (!Sim->hasPiece(static_cast<uint32>(S))) continue;
+        const Eigen::Vector3f P = Sim->pose(static_cast<uint32>(S)).p;
+        if (P.z() * 100.0 >= ZCm) continue;
+        ++Count;
+        Kg += SlotMass.IsValidIndex(S) ? SlotMass[S] : 0.0;
+        if (Count <= N && SlotSize.IsValidIndex(S))
+            List += FString::Printf(TEXT("; at (%.1f, %.1f, %.1f) m, %.2f x %.2f x %.2f m"), P.x(), P.y(), P.z(), SlotSize[S].X,
+                                    SlotSize[S].Y, SlotSize[S].Z);
+    }
+    return FString::Printf(TEXT("%d pieces, %.1f t%s"), Count, Kg / 1000.0, *List);
+}
+
 FString ADestructDebris::DescribeSolid(int32 Id) const {
     Join();
     return Sim && Id >= 0 ? FString(UTF8_TO_TCHAR(Sim->describeSolid(uint32(Id)).c_str())) : FString();

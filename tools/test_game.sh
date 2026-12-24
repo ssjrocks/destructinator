@@ -674,6 +674,7 @@ else
     check2 "its pile rests on the street"         "$(echo "${lowv:--99 99}" | awk '{print ($1 >= -4 && $2 <= 0.5)}')" "${pile:-no debrisinfo}"
     near=$(grep -oE 'city debris within 40 m .*' "$log" | tail -1 | sed -E 's/.*: ([0-9]+) of ([0-9]+) pieces, ([0-9]+) of ([0-9]+) t$/\3 \4/')
     check2 "mostly on its own site"               "$(echo "${near:-0 0}" | awk '{print ($2 > 0 && $1 >= 0.8 * $2)}')" "t within 40 m, of all: ${near:-?}"
+    expect "and nothing goes through the ground"  "city debris under -20\.0 m: 0 pieces"
     errors
 fi
 
