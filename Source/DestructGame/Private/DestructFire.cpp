@@ -29,6 +29,9 @@ TAutoConsoleVariable<float> CVarFireSpeed(TEXT("dc.Fire.Speed"), 1.f,
 TAutoConsoleVariable<int32> CVarFireDebug(TEXT("dc.Fire.Debug"), 0,
                                           TEXT("1: draw each building's rooms on fire, their smoke, open windows, flames and hot members."));
 
+TAutoConsoleVariable<int32> CVarStandInFlames(TEXT("dc.Fire.StandInFlames"), 1,
+                                              TEXT("0: leave out the simple glows for building fires (something else draws their flames)."));
+
 constexpr double kStep = 1.0;          // s of fire time per core step
 constexpr double kHold = 2.0;          // s: an AddExposure holds this long without a fresh one
 constexpr double kBudget = 0.004;      // s of wall clock per tick at most
@@ -360,6 +363,7 @@ int32 UDestructFire::BurningCount(UWorld* World) {
 }
 
 void UDestructFire::DrawFlames(float Dt) {
+    if (CVarStandInFlames.GetValueOnGameThread() == 0) return;
     FlameTimer += Dt;
     if (FlameTimer < 0.2f) return;
     FlameTimer = 0;
@@ -386,12 +390,12 @@ void UDestructFire::DrawFlames(float Dt) {
     Openings(Os);
     for (const FFireOpeningView& O : Os) {
         if (O.FlameW <= 0 || O.FlameLengthCm <= 0) continue;
-        // Flames out of the window, up the facade (EN 1991-1-2 Annex B's length above the soffit).
+        // Flames out of the window, up the facade, as long, as far out and as deep as EN 1991-1-2 Annex B has them.
         const int32 N = FMath::Clamp(static_cast<int32>(O.FlameLengthCm / 100.0) + 1, 1, 5);
         const FVector Side = FVector::CrossProduct(O.Normal, FVector::UpVector).GetSafeNormal();
         for (int32 K = 0; K < N; ++K) {
             const double Along = FMath::FRand() * O.FlameLengthCm;
-            const FVector P = FVector(O.Centre.X, O.Centre.Y, O.SoffitZ) + O.Normal * (30.0 + 0.3 * Along) +
+            const FVector P = FVector(O.Centre.X, O.Centre.Y, O.SoffitZ) + O.Normal * (O.FlameOutCm + FMath::FRandRange(-0.4, 0.4) * O.FlameDepthCm) +
                               FVector::UpVector * Along + Side * FMath::FRandRange(-0.4, 0.4) * O.WidthCm;
             FX->Glow(P, static_cast<float>(60.0 + 0.2 * O.WidthCm), Flame, 6e3f, 0.3f);
         }
@@ -854,6 +858,8 @@ void UDestructFire::Openings(TArray<FFireOpeningView>& Out) const {
         O.NeutralZ = B->ModelToWorld(FVector(S.x, S.y, St.neutralPlane)).Z;
         O.FlameW = St.flameHrr;
         O.FlameLengthCm = 100.0 * St.flameLength;
+        O.FlameOutCm = 100.0 * St.flameOut;
+        O.FlameDepthCm = 100.0 * St.flameDepth;
         O.FlameK = St.flameT;
         Out.Add(O);
     }
