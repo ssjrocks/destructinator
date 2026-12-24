@@ -3,6 +3,7 @@
 # drives along it (and away, so the tank goes where it stood). The Ships tab has no boat here.
 cam -118.2 -160.6 -1.8 -15 -61
 wait 0.1
+fuelwind 2 0
 ui spawn sedan
 wait 2
 carinfo

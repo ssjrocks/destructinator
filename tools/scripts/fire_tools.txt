@@ -5,6 +5,7 @@
 # (3) A Molotov thrown at the ground and the torch on a gasoline spill: burning pools. (4) The thermal lance held up
 # under the brick walk-up's (building 3) timber floor: the room catches.
 waitshaders 600
+fuelwind 2 0
 wait 2
 firewindow 0 0 3 0.6
 tool 5

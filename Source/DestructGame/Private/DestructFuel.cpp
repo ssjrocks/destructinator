@@ -16,6 +16,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInterface.h"
 #include "SoftBody/Vehicle.h"
@@ -134,12 +135,23 @@ double ADestructFuel::GroundZ(const FVector& At) const {
 }
 
 Eigen::Vector3d ADestructFuel::WindCore() const {
-    return DirToCore(FRotator(0, WindYaw, 0).Vector()) * WindSpeed;
+    return DirToCore(FRotator(0, WindYaw, 0).Vector()) * FMath::Max(0.0, WindSpeed);
 }
 
 void ADestructFuel::SetWind(double SpeedMs, double TowardYawDeg) {
-    WindSpeed = FMath::Max(0.0, SpeedMs);
-    WindYaw = TowardYawDeg;
+    // One wind for the world: dc.Wind.Speed and dc.Wind.Direction (DestructDust.cpp), which the dust and smoke follow too.
+    if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("dc.Wind.Speed"))) V->Set(float(SpeedMs), ECVF_SetByConsole);
+    if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("dc.Wind.Direction"))) V->Set(float(TowardYawDeg), ECVF_SetByConsole);
+    FollowWind();
+}
+
+void ADestructFuel::FollowWind() {
+    static IConsoleVariable* const Speed = IConsoleManager::Get().FindConsoleVariable(TEXT("dc.Wind.Speed"));
+    static IConsoleVariable* const Toward = IConsoleManager::Get().FindConsoleVariable(TEXT("dc.Wind.Direction"));
+    const double Ms = Speed ? FMath::Max(0.0, double(Speed->GetFloat())) : WindSpeed, Yaw = Toward ? double(Toward->GetFloat()) : WindYaw;
+    if (Ms == WindSpeed && Yaw == WindYaw) return;
+    WindSpeed = Ms;
+    WindYaw = Yaw;
     const Eigen::Vector3d W = WindCore();
     for (FSpill& S : Spills) {
         S.Grid->settings().windSpeed = WindSpeed;
@@ -160,6 +172,7 @@ ADestructFuel::FSpill& ADestructFuel::SpillFor(ProductId Product, const FVector&
     S.Product = Product;
     const Eigen::Vector3d C = ToCore(Near);
     const Eigen::Vector2d Origin(C.x() - 0.5 * kSpillCells * kSpillCell, C.y() - 0.5 * kSpillCells * kSpillCell);
+    FollowWind();
     SpillSettings Set;
     Set.windSpeed = WindSpeed;
     S.Grid = MakeUnique<SpillGrid>(kSpillCells, kSpillCells, kSpillCell, Origin, product(Product), Set);
@@ -712,7 +725,8 @@ void ADestructFuel::Rupture(FTank& T) {
     F.DurationS = O.fireballDuration;
     F.EmissivePowerWm2 = O.fireballEmissivePower;
     FireballList.Add(F);
-    if (ADestructEffects* FX = ADestructEffects::Get(GetWorld()))
+    // A stand-in glow, where the effects don't draw fireballs themselves (DestructFireFX.cpp).
+    if (ADestructEffects* FX = ADestructEffects::Get(GetWorld()); FX && !FX->DrawsFires())
         FX->Glow(F.Centre(), float(50.0 * F.DiameterM), FLinearColor(1.0f, 0.5f, 0.12f), 2e4f, float(F.DurationS));
     Explode(T.Base, O.tntEquivalent, TEXT("BLEVE"));
     // The fireball lights every spill and cloud it reaches.
@@ -870,6 +884,7 @@ void ADestructFuel::HeatMembers(double Dt) {
 }
 
 void ADestructFuel::StepWorld(double Dt) {
+    FollowWind();
     Time += Dt;
     StepTanks(Dt);
     for (FSpill& S : Spills) {
@@ -983,7 +998,7 @@ void ADestructFuel::DrawSpills() {
 void ADestructFuel::DrawFlames(float Dt) {
     // Stand-in flames until the effects stream draws them (docs/fuel.md): glows through each pool fire's tilted cylinder.
     ADestructEffects* FX = Fires.Num() ? ADestructEffects::Get(GetWorld()) : nullptr;
-    if (!FX) return;
+    if (!FX || FX->DrawsFires()) return;  // stand-in flames, where the effects don't draw them (DestructFireFX.cpp)
     auto Rand = [this]() {
         FlameRand = FMath::Frac(FlameRand * 997.0f + 0.1234f);
         return FlameRand;

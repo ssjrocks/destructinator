@@ -64,6 +64,7 @@ public:
     void Advance(double Seconds);
     // A steel member whose temperature is logged with Describe (scripts).
     void Watch(ADestructBuilding* Building, int32 Member);
+    // The world's wind, which the dust and smoke follow too (dc.Wind.Speed, dc.Wind.Direction): m/s, toward degrees.
     void SetWind(double SpeedMs, double TowardYawDeg);
     double GroundZ(const FVector& At) const;  // the ground's height under a world point (cm), by a trace down
     FString Describe() const;
@@ -160,6 +161,7 @@ private:
     void DrawSpills();
     void DrawFlames(float Dt);
     Eigen::Vector3d WindCore() const;
+    void FollowWind();  // the world's wind (dc.Wind.Speed, dc.Wind.Direction), to the spills and clouds if it changed
 
     TArray<FTank> Tanks;
     TArray<FSpill> Spills;
@@ -169,7 +171,7 @@ private:
     TArray<FFlashFireView> FlashList;
     TMap<TPair<ADestructBuilding*, int32>, FHeated> Heated;
     TPair<TWeakObjectPtr<ADestructBuilding>, int32> Watched;
-    double WindSpeed = 2.0, WindYaw = 0.0;
+    double WindSpeed = -1.0, WindYaw = 0.0;  // the wind the spills and clouds were last given (-1: none yet)
     double Time = 0, HeatTimer = 0, LogTimer = 0, DrawTimer = 0;
     float FlameRand = 0.37f;
 

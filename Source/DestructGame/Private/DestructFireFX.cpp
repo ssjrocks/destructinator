@@ -187,13 +187,19 @@ void ADestructEffects::GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke
             // Soot out: the smoke's volume flow (its density from its temperature) times its soot (its extinction
             // over soot's mass extinction).
             if (R) Smk.Soot += Out * Tu / (kAmbient * 1.204) * R->Extinction / kSootExtinction;
-            const double Heat = Out * 1005 * FMath::Max(Tu - kAmbient, 0.0) + FMath::Max(O.FlameW, 0.0);
+            // The flames' heat: the fire model's burning outside, or, for a room burning short of air, the Annex B flame
+            // its length stands for (B.4.1 turned round: Q = Av 0.45 sqrt(g heq) ((LL/heq + 1)/2.37)^1.5 MW).
+            const double Heq = FMath::Max(O.SoffitZ - O.SillZ, 10.0) / 100.0, LL = FMath::Max(O.FlameLengthCm, 0.0) / 100.0;
+            const double Flame = LL > 0.1 ? FMath::Max(O.FlameW, 1e6 * O.WidthCm / 100.0 * Heq * 0.45 * FMath::Sqrt(9.81 * Heq) *
+                                                                   FMath::Pow((LL / Heq + 1) / 2.37, 1.5))
+                                          : 0.0;
+            const double Heat = Out * 1005 * FMath::Max(Tu - kAmbient, 0.0) + Flame;
             Smk.Hrr += Heat;
             Width2 += FMath::Square(O.WidthCm / 100.0);
             FVector Top(O.Centre.X, O.Centre.Y, O.SoffitZ + FMath::Max(O.FlameLengthCm, 0.0));
             TopSum += Top * Heat;
             TopW += Heat;
-            if (O.FlameW <= 0 || O.FlameLengthCm <= 10) continue;
+            if (Flame <= 0) continue;
             const FVector T(-N.Y, N.X, 0);
             FRun* Run = nullptr;
             for (FRun& Q : Runs) {
@@ -214,10 +220,10 @@ void ADestructEffects::GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke
                 Run->A0 = -0.5 * O.WidthCm, Run->A1 = 0.5 * O.WidthCm;
                 Run->Sill = O.SillZ, Run->Soffit = O.SoffitZ;
             }
-            Run->Neutral += FMath::Clamp(O.NeutralZ, O.SillZ, O.SoffitZ) * O.FlameW;
-            Run->LengthW += O.FlameLengthCm * O.FlameW;
-            Run->KW += O.FlameK * O.FlameW;
-            Run->W += O.FlameW;
+            Run->Neutral += FMath::Clamp(O.NeutralZ, O.SillZ, O.SoffitZ) * Flame;
+            Run->LengthW += O.FlameLengthCm * Flame;
+            Run->KW += O.FlameK * Flame;
+            Run->W += Flame;
         }
         for (const FRun& Q : Runs) {
             // EN 1991-1-2 Annex B, no forced draught: out of the openings' upper part (above the neutral plane), about
