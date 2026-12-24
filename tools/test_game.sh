@@ -501,7 +501,8 @@ expect "the keys tab lists the player's keys"    'DcUI: line Pause menu: Escape'
 expect "and the tool wheel's"                    'DcUI: line Tool wheel: hold, point with the mouse, let go: T, Middle mouse'
 expect "Back goes back to the pause menu"        'DcUI: screen pause \(paused\), map TestBlock, tool 3'
 expect "the spawn menu lists props"              'DcUI: line \[Concrete block\] 1\.00 x 1\.00 x 1\.00 m, 2400 kg'
-expect "and the rest for later"                  'DcUI: line \[Vehicles\] \(greyed out\)'
+expect "with tabs for vehicles, fuel and ships"  'DcUI: line \[Ships\]$'
+expect "and the rest for later"                  'DcUI: line \[Aircraft\] \(greyed out\)'
 expect "a prop card drops the prop"              'DcUI: notice: Spawned: Concrete block, 2400 kg'
 expect "into the debris world"                   'DcScript: 1 debris pieces'
 expect "Back to the menu opens the test block, the script carrying on" 'DcScript: carrying on from command [0-9]+ on TestBlock'
@@ -612,8 +613,10 @@ expect "in it, the HUD has the driving keys"      'DcUI: hint "W drive   S brake
 dr=$(grep -oE 'car: sedan [-0-9.]+ km/h \(top [0-9.]+\).*at \([-0-9.]+, [-0-9.]+' "$log" | sed -n '1p;$p' | sed -E 's/.*top ([0-9.]+)\).*at \([-0-9.]+, ([-0-9.]+)/\1 \2/' | tr '\n' ' ')
 check2 "it drives off along its length"           "$(echo "$dr" | awk '{print ($3 >= 30 && $4 - $2 >= 20)}')" "top km/h, y before and after: ${dr:-?}"
 after "and G gets out again"                      'DcUI: hint "W drive' 'DcUI: hint "G get in the sedan'
-count "the Fuel tab has a storage tank of each product" 'DcUI: line \[[A-Za-z ]+ tank\] A vertical storage tank 6 m across' 6
-count "and the LPG and butane tanks"              'DcUI: line \[[A-Za-z ()]+\] A pressure tank \(bullet\)' 2
+nf=$(grep -oE 'DcUI: line \[[A-Za-z ]+ tank\] A vertical storage tank 6 m across' "$log" | sort -u | wc -l)
+check2 "the Fuel tab has a storage tank of each product" "$([ "$nf" -eq 6 ] && echo 1 || echo 0)" "$nf of 6"
+nl=$(grep -oE 'DcUI: line \[[A-Za-z ()]+\] A pressure tank \(bullet\)' "$log" | sort -u | wc -l)
+check2 "and the LPG and butane tanks"              "$([ "$nl" -eq 2 ] && echo 1 || echo 0)" "$nl of 2"
 fl=$(grep -oE 'fuel at [0-9]+ s: tank 0 .*' "$log" | head -1)
 check2 "the tanks and tankers hold their fuel"    "$(echo "$fl" | grep -qE 'tank 0 135\.72 m3 left.*tank 1 23440 kg at 7\.4 bar g.*tank 5 [0-9.]+ m3 left.*tank 6 [0-9]+ kg at 7\.4 bar g' && echo 1 || echo 0)" "${fl:0:200}"
 cars=$(sed -n '/DcScript: carinfo all/,/DcScript: fuelinfo/p' "$log" | grep -cE 'car: [a-z]+ .* ([0-9]) of \1 wheels down')
