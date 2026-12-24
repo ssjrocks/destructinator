@@ -12,10 +12,10 @@ The spawn menu (docs/ui.md) puts vehicles and tanks where the player looks, or s
   traces a 25 cm grid of lines there as well as Unreal's overlap.
 - **City ground as 4 m tiles laid near the player and the vehicles, from the game side.** Vehicles and debris live in
   the debris world, whose ground was the test block's flat slab: on a city map they stood up to 23 m off the drawn
-  street. A heightfield in `DebrisWorld` would be exact but that file is the main session's; boxes fitted to the
-  drawn ground (sidewalks and kerbs included) need only the existing `addSolid`, cost a few cm where a tile crosses a
-  kerb, and are laid on demand, so a 2 km map never needs its 270 000 tiles at once. If debris far from the player and
-  the cars ever matters, a heightfield is the better tool.
+  street. Boxes fitted to the drawn ground (sidewalks and kerbs included) need only `addSolid`, cost a few cm where a
+  tile crosses a kerb, and are laid on demand, so a 2 km map never needs its 270 000 tiles at once. They were written
+  before `addMeshSolid` ("a city's ground in the debris world is one-sided meshes") landed; the city's own triangles through it are exact and cover the whole
+  map, and should replace the tiles when the city's meshes go into the debris world.
 
 ## 2026-12-24: tools have settings, from makers' figures, and the defaults stay as they were
 
