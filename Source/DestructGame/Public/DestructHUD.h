@@ -58,7 +58,7 @@ public:
 
     // What the HUD shows, as text: the overlay draws it and tests read it (made once a frame).
     struct FHudText {
-        int32 ToolNumber = 0;  // 1 to 8; 0 without a player
+        int32 ToolNumber = 0;  // 1 to 9; 0 without a player
         FString ToolName, ToolSetting, ToolNote, ToolStatus;  // the setting: 5" (125 mm), what Shift and the wheel change
         TArray<TPair<FString, bool>> Modes;  // (text, a warning): time scale, frozen, free camera, crane, inspect
         bool bInspect = false;

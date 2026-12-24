@@ -660,3 +660,30 @@ TEST(a_blast_breaks_windows_by_its_overpressure) {
     CHECK(mid > 0 && mid < near);
     CHECK(far == 0);
 }
+
+TEST(a_line_through_a_window_finds_it_and_breaks_it) {
+    const auto t = smallSteelTower();
+    BuildingFire b(t.model, fireSpecFor(t.model));
+    const ZoneFire& z = b.zones();
+    // A window of the y = 0 facade: a line from 1 m outside to 1 m inside through its middle crosses it, at half way.
+    int w = -1;
+    for (int v = 0; v < z.ventCount() && w < 0; ++v)
+        if (!z.isLeak(v) && z.ventSpec(v).kind == VentKind::Window && z.ventSpec(v).ny < -0.5) w = v;
+    CHECK(w >= 0);
+    if (w < 0) return;
+    const VentSpec& s = z.ventSpec(w);
+    const double mz = 0.5 * (s.sill + s.soffit);
+    double at = -1;
+    const Eigen::Vector3d out(s.x, s.y - 1.0, mz), in(s.x, s.y + 1.0, mz);
+    CHECK(b.windowOn(out, in, &at) == w);
+    CHECK(std::abs(at - 0.5) < 1e-9);
+    CHECK(b.windowOn(in, out) == w);  // from inside too
+    // Below the sill, and short of the glass, it meets none.
+    CHECK(b.windowOn({s.x, s.y - 1.0, s.sill - 0.2}, {s.x, s.y + 1.0, s.sill - 0.2}) < 0);
+    CHECK(b.windowOn(out, {s.x, s.y - 0.1, mz}) < 0);
+    CHECK(!z.ventOpen(w));
+    CHECK(b.breakWindow(w));
+    CHECK(z.ventOpen(w));
+    CHECK(!b.breakWindow(w));
+    std::printf("    window %d of %d: %.1f m wide, sill %.1f m, head %.1f m\n", w, z.ventCount(), s.width, s.sill, s.soffit);
+}

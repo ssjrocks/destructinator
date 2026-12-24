@@ -78,6 +78,10 @@ public:
     bool isTimber(std::uint32_t member) const { return members_[member].kind == Heat::Timber; }
     // The compartment one of the member's faces looks into, the one nearest p (model coordinates), or -1.
     int roomNear(std::uint32_t member, const Eigen::Vector3d& p) const;
+    // The outside window whose opening the segment a to b crosses first (model coordinates), or -1; *t (if given)
+    // gets where along it, 0 at a to 1 at b. A tool's flame on the glass, a thrown bottle going through it.
+    int windowOn(const Eigen::Vector3d& a, const Eigen::Vector3d& b, double* t = nullptr) const;
+    bool breakWindow(int v);  // knocks its glass out (false if it was already out)
     void setProtection(bool on);  // strip the steel's fire protection (blast, impact) or put it back
     bool protection() const { return protect_; }
 

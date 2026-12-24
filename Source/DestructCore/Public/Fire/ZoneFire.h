@@ -118,7 +118,9 @@ public:
     const VentSpec& ventSpec(int v) const { return vents_[v].s; }
     bool isLeak(int v) const { return vents_[v].leak; }
     const CompartmentState& state(int c) const { return comps_[c].out; }
-    const VentState& vent(int v) const { return vents_[v].out; }
+    const VentState& vent(int v) const { return vents_[v].out; }  // as of the last step
+    bool ventOpen(int v) const { return vents_[v].open; }          // now, set since included
+    bool alight(int c) const { return comps_[c].phase != FirePhase::None; }  // now, lit since included
     double time() const { return time_; }
     bool active() const { return started_; }
 

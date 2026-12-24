@@ -45,6 +45,7 @@ struct FFireOpeningView {
 UCLASS()
 class DESTRUCTGAME_API UDestructFire : public UActorComponent {
     GENERATED_BODY()
+    friend class UDestructFireWorld;  // the fire tools break its windows and light its rooms
 
 public:
     UDestructFire();
@@ -130,7 +131,8 @@ private:
 };
 
 // Hands fires outside buildings (fuel's pool fires, fireballs and flash fires) to the buildings near them, once a
-// second, so that a burning spill or a car against a wall spreads into the building.
+// second, so that a burning spill or a car against a wall spreads into the building. And the player's fire tools:
+// what a torch's flame or a thrown bottle lights.
 UCLASS()
 class DESTRUCTGAME_API UDestructFireWorld : public UTickableWorldSubsystem {
     GENERATED_BODY()
@@ -141,8 +143,32 @@ public:
     virtual bool DoesSupportWorldType(const EWorldType::Type Type) const override {
         return Type == EWorldType::Game || Type == EWorldType::PIE;
     }
+    static UDestructFireWorld* Get(const UWorld* World);
+
+    // The oxy-fuel torch's or thermal lance's flame held from Eye to its Tip (world cm) for Dt s, on OnMember or
+    // OnSlab of OnBuilding if it is on one (docs/fire.md): a window's glass it is on cracks and falls out, then the
+    // room's contents it reaches catch; so do timber it is held on (a joist, floorboards) and a spill under it. Its
+    // status line, or empty.
+    FString ToolFlame(bool bLance, const FVector& Eye, const FVector& Tip, ADestructBuilding* OnBuilding, int32 OnMember,
+                      int32 OnSlab, float Dt);
+    // Puts the player Dist m out from the middle of window K of a storey's outside windows (inside, facing out, for
+    // a negative Dist), looking at it, the view pitched PitchDeg up: for scripts. False if there is no such window.
+    static bool AimAtWindow(ADestructBuilding* Building, int32 Storey, int32 K, double Dist, double PitchDeg);
+    // A thrown bottle going From To (world cm): the first window it meets on the way breaks, and it flies on into
+    // the room (true, with where it went through).
+    bool ThroughWindow(const FVector& From, const FVector& To, FVector& Broke);
+    // A Molotov bursting at At (world cm, Normal out of what it hit): in a room, the burning gasoline lights its
+    // contents; outside, it runs out into a burning pool on the ground. What it did, for the log and the HUD.
+    FString Burst(const FVector& At, const FVector& Normal, double VolumeM3);
 
 private:
+    // How long the tool's flame has stayed on one thing (a window, a room's contents, a timber member).
+    struct FDwell {
+        TWeakObjectPtr<ADestructBuilding> Building;
+        int32 What = INDEX_NONE;
+        double Seconds = 0, Last = -1;
+    } Dwell;
+    double HeldOn(ADestructBuilding* B, int32 What, double Dt);
     double Timer = 0;
     TSet<TWeakObjectPtr<ADestructBuilding>> Heated;  // buildings given fires outside last time
 };

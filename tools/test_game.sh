@@ -567,6 +567,27 @@ spread=$(grep -oE 'DcFire: building 0: .* at 1\.0 min: [0-9]+ rooms burning \([0
 check2 "and spreads across the floor"           "$(echo "${spread:-0 0 0}" | awk '{print ($1 >= 3 && $3 >= 200)}')" "rooms, MW, smoke C at 1 min: ${spread:-?}"
 errors
 
+# The player's fire tools (docs/fire.md): the torch through a tower window, then the room's fire 30 min on; inspect and
+# the HUD; a Molotov through a window, one on the ground; the torch on a spill; the lance on the walk-up's timber.
+run fire_tools "$@" || { echo "test_game: the fire_tools run failed" >&2; exit 1; }
+expect "fire_tools script ran to the end"        'DcScript: quit'
+after "the torch cracks a window's glass out"   'DcFire: DestructBuilding_2: window 7 of room 2' "DcFire: DestructBuilding_2: the torch's flame broke a window of room 2 \\(storey 0\\)"
+after "then lights the contents behind it"       "the torch's flame broke a window of room 2" 'DcFire: DestructBuilding_2: the torch lit room 2 \(storey 0\)'
+check2 "the room is lit once"                    "$(grep -c 'the torch lit room' "$log" | awk '{print ($1 == 1)}')" "$(grep -c 'the torch lit room' "$log") times"
+burn=$(grep -oE 'DcFire: building 0: .* at 30\.[0-9] min: [0-9]+ rooms burning .*hottest steel [0-9]+ C' "$log" | sed -E 's/.*: ([0-9]+) rooms burning \(([0-9.]+) MW\).*hottest steel ([0-9]+) C/\1 \2 \3/')
+check2 "30 min on it has spread and heats the steel" "$(echo "${burn:-0 0 0}" | awk '{print ($1 >= 3 && $2 >= 10 && $3 >= 80)}')" "rooms, MW, steel C: ${burn:-?}"
+expect "inspect shows a heated column's state"   'DcUI: line inspect fire: [0-9]+ C, strength [0-9]+ %, stiffness [0-9]+ % left'
+expect "the HUD says a building is on fire"      'DcUI: line mode ([0-9]+ BUILDINGS|A BUILDING IS) ON FIRE'
+expect "a Molotov breaks a window on its way"    'DcFire: DestructBuilding_5: a thrown bottle broke a window of room [0-9]+ \(storey 1\)'
+expect "and bursts in the room behind, lighting it" 'DcTool: the Molotov burst after [0-9.]+ s, [0-9.]+ m away, through a window: burst in room [0-9]+ of storey 1'
+mol=$(grep -oE 'DcFire: building 2: .* at 5\.0 min: [0-9]+ rooms burning \([0-9.]+ MW\)' "$log" | sed -E 's/.*: ([0-9]+) rooms burning \(([0-9.]+) MW\)/\1 \2/')
+check2 "which burns on"                          "$(echo "${mol:-0 0}" | awk '{print ($1 >= 1 && $2 >= 0.5)}')" "rooms, MW at 5 min: ${mol:-?}"
+expect "one on the ground is a burning pool"     'DcFire: a Molotov burst at .* m: 0\.75 L of gasoline alight on the ground'
+expect "the pool burns"                          'DcScript: fuel at 3 s: .* [1-9][0-9]* pool fires'
+expect "the torch lights a gasoline spill"       'tool status: the spill is alight'
+expect "the lance lights the walk-up's timber"   'DcFire: DestructBuilding_6: the thermal lance lit timber \((member|floor panel) [0-9]+\); room [0-9]+ \(storey 0\) alight'
+errors
+
 run archetypes "$@" || { echo "test_game: the archetypes run failed" >&2; exit 1; }
 expect "archetypes script ran to the end"       'DcScript: quit'
 # One "designed" line a building as it is spawned, then one state line each, at rest: members, gone, the most a node
