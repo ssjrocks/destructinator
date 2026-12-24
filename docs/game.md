@@ -1,7 +1,7 @@
 # The game: test block, player, tools
 
 What runs in Unreal today (M1, first pass): a test block with two steel-frame towers, a concrete tower and a
-brick walk-up whose structure is simulated live by DestructCore, a first-person player with seven tools, an inspect mode and time controls.
+brick walk-up whose structure is simulated live by DestructCore, a first-person player with nine tools, an inspect mode and time controls.
 Everything here was checked in scripted offscreen runs (below); nothing has been played by hand yet.
 
 ![The 10-storey steel tower felled with a notch cut in its columns on one side (the left), tools/scripts/notch_shots.txt: standing, 3 s after the cut, 6 s, and its rubble at 40 s](images/steel-tower-felled.jpg)
@@ -104,7 +104,7 @@ comes in. Script commands `boatinfo`, `boathole`, `boataim`, `boatrun` and `boat
 | WASD, mouse | move, look |
 | Space | jump |
 | F | free camera (fly, no collision); E / Q up and down |
-| 1-8, mouse wheel | pick a tool |
+| 1-9, mouse wheel | pick a tool |
 | Shift + mouse wheel | the tool's setting: a bigger or smaller disc, head, breaker, tip, rod, charge or ball (docs/tools.md) |
 | Ctrl + mouse wheel | with C4: its detonator's delay, 0 to 1000 ms |
 | T or middle mouse, held | the tool wheel: point at a tool with the mouse, let go to take it (let go in the middle to keep yours) |
@@ -114,7 +114,8 @@ comes in. Script commands `boatinfo`, `boathole`, `boataim`, `boatrun` and `boat
 | I or Tab | inspect: the member's role, section, grade, axial force, moment, utilisation, damage; members coloured by utilisation (blue -> green -> yellow -> red, magenta buckled or released) |
 | `,` / `.` / `/` | slower / faster / real time (0.01x to 4x) |
 | P | freeze all structures |
-| B | spawn menu: props (a concrete block, a floor slab, a steel plate, a timber beam, a pallet of bricks) dropped where you look |
+| B | spawn menu (docs/ui.md): props (a concrete block, a floor slab, a steel plate, a timber beam, a pallet of bricks) dropped where you look; the sedan, box truck, city bus, gasoline tanker and LPG truck, storage tanks of six fuels and LPG and butane tanks put on the ground where you look, side on (or a notice why not: no ground in reach, the basin, a slope, something in the way); the workboat's quay; Remove last and Remove all |
+| F1 | the key list (F1 or Esc closes it); Unreal's own F1-F5 view modes are off |
 | Esc | pause menu: resume, settings, report a problem, back to the main menu, quit |
 
 In the crane's cab:
@@ -143,10 +144,11 @@ sources). Every tool has others, chosen with Shift and the mouse wheel: docs/too
 | Sledgehammer | 2 m | none | 70 mm²/s | 0.7 blows a second, 50 N·s |
 | Jackhammer | 1.5 m | none | 1 100 mm²/s | |
 | Angle grinder | 1.2 m | 30 mm²/s | 100 mm²/s | in concrete, brick and timber only as deep as its disc reaches, 33 mm from each face |
-| Oxy-fuel torch | 1.2 m | 170 mm²/s | none | steel up to 38 mm thick; bigger tips cut thicker |
-| Thermal lance | 1.5 m | 300 mm²/s | 150 mm²/s | |
+| Oxy-fuel torch | 1.2 m | 170 mm²/s | none | steel up to 38 mm thick; bigger tips cut thicker. Its flame lights a window's room, timber and spills (below) |
+| Thermal lance | 1.5 m | 300 mm²/s | 150 mm²/s | like the torch, it lights what its flame is on (below) |
 | C4 | 2 m | 0.57 kg blocks, 1 to 16 a click | | the charge needed scales with the member's section, after published demolition tables; on a floor slab it blows a hole as large as its breach |
 | Wrecking ball | 150 m | crushes and breaks | crushes and breaks | a 2.7 t ball on a crane; see below |
+| Molotov | thrown, about 25 m | | | a bottle of gasoline with a burning rag; see below |
 | Tool power | | x1 to x100 | | `dc.ToolPower` (console) multiplies the cutting rates above; 1, real rates, by default. Not C4 or the ball |
 
 Checked by effect in `tools/scripts/tools.txt` on a 300 x 300 x 10 mm box column (11 600 mm²): the hammer
@@ -190,6 +192,14 @@ fragments it throws, and its blast pushes the frames, the debris and you, with a
 breach and throws the concrete out (three blocks: 0.9 m); a slab with more than 40 % of it gone falls.
 Checked in `tools/scripts/c4_walkup.txt` and in `tools.txt` (figures in docs/blast.md); `c4_walkup_video.txt`
 records it.
+
+**Fire** (docs/fire.md, "Starting fires in the game"): the torch and the lance light what their flame is on. On a
+window's glass it cracks out in 2 s (the lance 1 s), then a room's contents catch in 1 s; timber joists and floorboards
+catch in 6 s (3 s), and a spill at once. The **Molotov** (tool 9) throws a lit bottle of gasoline, 0.33, 0.75 or 1 L
+(Shift and the wheel), with each click. It breaks the first window it meets and lights the room it bursts in; outside it
+leaves a burning pool. Fires outside, a burning spill against a wall, spread into the building through its windows, and
+blasts break windows by their overpressure. Inspect mode shows a heated member's temperature and the strength it has
+left, and the HUD says when a building is on fire. Checked in `tools/scripts/fire_tools.txt` and `fire_outside.txt`.
 
 **In the hands**: each tool is held in view, built from simple shapes (`UDestructHeldTool`): the hammers swing
 with each blow (and at the air when nothing is in reach), the jackhammer shakes, the grinder's disc spins up and
@@ -241,7 +251,7 @@ low priority, stopped if a game appears on the GPU). Screenshots go to `Saved/Sc
 or more commands a line, split by `;`, and lines starting with `#` are comments. `debrisinfo` reports each
 building's motion (and what woke it), `debrisawake N` the N fastest debris pieces still awake in Jolt,
 `debrisfar B R N` how much debris lies more than R m from building B's centre, `spread B R` where building B's mass
-is (frame, debris within R m, both) off its centre, `fueltank`, `lpgtank`, `fueltanker`, `fuelload`, `aimtank`, `fuelpour`, `fuelignite`, `fuelstep`, `fuelwatch` and `fuelinfo` place, hole, light and step fuel (docs/fuel.md), `fire B STOREY FX FY [window]`, `firespeed`, `firestep`, `fireuse`, `fireprotect`, `fireinfo` and `firedebug` light, speed up and watch a building fire (docs/fire.md), `cutrange B I0 I1 J0 J1 S0 S1` cuts a range of what `cut` cuts. Run with `DC_DEBRIS_KICKS=1`, the
+is (frame, debris within R m, both) off its centre, `fueltank`, `lpgtank`, `fueltanker`, `fuelload`, `aimtank`, `fuelpour`, `fuelignite`, `fuelstep`, `fuelwatch` and `fuelinfo` place, hole, light and step fuel (docs/fuel.md), `fire B STOREY FX FY [window]`, `firespeed`, `firestep`, `fireuse`, `fireprotect`, `fireinfo`, `firewindow` and `firedebug` light, speed up, aim at and watch a building fire (docs/fire.md), `cutrange B I0 I1 J0 J1 S0 S1` cuts a range of what `cut` cuts. Run with `DC_DEBRIS_KICKS=1`, the
 log names every piece that gets faster than 25 m/s in one step and what it touched. With `DC_TRACE_AFTER=T`, the
 log follows the fastest frame node at T s of simulation (or, with `DC_TRACE_MIN=V`, the first after T faster than
 V m/s) and its neighbours every step for 3 s, or `DC_TRACE_FOR` s (`trace` lines:

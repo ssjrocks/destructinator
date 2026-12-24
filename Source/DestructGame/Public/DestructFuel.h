@@ -44,6 +44,9 @@ public:
     // their fuel's mass as its payload. The first tank's index, or INDEX_NONE.
     int32 AddVehicleTank(ADestructVehicle* Vehicle, dc::fuel::ProductId Product, double Fill);
     int32 NumTanks() const { return Tanks.Num(); }
+    // Takes a tank away, as if it had never been there (what it spilt and what burns stay). False if it's gone.
+    bool RemoveTank(int32 Tank);
+    bool TankGone(int32 Tank) const { return !Tanks.IsValidIndex(Tank) || Tanks[Tank].bGone; }
     int32 TankFromHit(const FHitResult& Hit) const;  // the tank a trace hit, or INDEX_NONE
     // The point on a tank's shell HeightM above its bottom on the side facing From (world, cm).
     FVector TankShellPoint(int32 Tank, double HeightM, const FVector& From) const;

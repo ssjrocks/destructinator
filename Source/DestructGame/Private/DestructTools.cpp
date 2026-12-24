@@ -33,6 +33,10 @@ const FDestructToolSpec kTools[] = {
     {TEXT("Wrecking ball"), TEXT("2.7 t ball on a truck crane: click the ground to bring it, a wall to rig it there; hold to haul the "
                                  "ball back, let go to swing; G gets in to drive it; right-click sends it away"),
      150.0f, {0.f, 0.f, 0.f, 0.f}, 0.f, 0.f},
+    // Thrown (ADestructCharacter::Throw): reach is about how far a throw carries.
+    {TEXT("Molotov"), TEXT("A bottle of gasoline with a burning rag: thrown, it bursts into a burning pool where it lands; "
+                           "through a window it lights the room behind"),
+     25.0f, {0.f, 0.f, 0.f, 0.f}, 0.f, 0.f},
 };
 static_assert(UE_ARRAY_COUNT(kTools) == static_cast<int>(EDestructTool::Count));
 
@@ -265,6 +269,25 @@ TArray<FDestructToolOption> MakeOptions(EDestructTool Tool) {
             L.Add(Ball(TEXT("2.7 t (6,000 lb)"), kBallKg));
             L.Add(Ball(TEXT("3.6 t (8,000 lb)"), 8000 * kLbKg));
             break;
+        case EDestructTool::Molotov: {
+            // Bottles of gasoline (0.74 kg/L), each with its glass's weight; lighter ones leave the hand faster (an
+            // overhand throw: about 18 m/s for a beer bottle, 14 m/s for a litre one).
+            auto Bottle = [](const TCHAR* Label, const TCHAR* What, double Litres, double GlassKg, double Speed) {
+                FDestructToolOption O;
+                O.Label = Label;
+                O.VolumeL = Litres;
+                O.MassKg = GlassKg + 0.74 * Litres;
+                O.SpeedMs = Speed;
+                O.ModelScale = FMath::Pow(Litres / 0.75, 1.0 / 3.0);
+                O.Note = FString::Printf(TEXT("%s, %.2f L of gasoline, %.1f kg: thrown at %.0f m/s with each click"), What, Litres,
+                                         O.MassKg, Speed);
+                return O;
+            };
+            L.Add(Bottle(TEXT("0.33 L"), TEXT("A beer bottle"), 0.33, 0.20, 18));
+            L.Add(Bottle(TEXT("0.75 L"), TEXT("A wine bottle"), 0.75, 0.45, 15));
+            L.Add(Bottle(TEXT("1 L"), TEXT("A litre bottle"), 1.0, 0.55, 14));
+            break;
+        }
         default:
             break;
     }
@@ -292,6 +315,7 @@ int32 DestructToolDefaultOption(EDestructTool Tool) {
         case EDestructTool::ThermalLance: return 1;  // 3/8"
         case EDestructTool::C4: return 0;            // one block
         case EDestructTool::WreckingBall: return 2;  // 2.7 t
+        case EDestructTool::Molotov: return 1;       // 0.75 L
         default: return INDEX_NONE;
     }
 }

@@ -13,6 +13,7 @@
 #include "DestructCharacter.h"
 #include "DestructCity.h"
 #include "DestructProps.h"
+#include "DestructSpawn.h"
 #include "DestructUserSettings.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -429,7 +430,10 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         // KG | car enter | car exit | car remove | car throttle|steer|handbrake V (held, through the driver's seat when
         // the player is in it). The car is the player's, else the last one spawned.
         const FString& Sub = A[1];
+        // (or, failing that, the last one the spawn menu put down)
         ADestructVehicle* Car = Player && Player->CurrentVehicle() ? Player->CurrentVehicle() : LastCar.Get();
+        if (!Car)
+            if (const UDestructSpawner* Sp = UDestructSpawner::Get(this)) Car = Sp->LastVehicle();
         FString Why;
         if (Sub == TEXT("spawn") && A.Num() == 6) {
             Car = ADestructVehicle::Spawn(GetWorld(), A[2], FVector(F(3), F(4), 0.0) * 100.0, F(5), Why);
@@ -482,6 +486,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("carinfo")) {
         // carinfo: the player's car, else the last one spawned (as the car commands take it); carinfo all: every car.
         ADestructVehicle* Current = Player && Player->CurrentVehicle() ? Player->CurrentVehicle() : LastCar.Get();
+        if (!Current)
+            if (const UDestructSpawner* Sp = UDestructSpawner::Get(this)) Current = Sp->LastVehicle();
         TArray<ADestructVehicle*> Cars = ADestructVehicle::All(GetWorld());
         if (A.Num() < 2) Cars = Current ? TArray<ADestructVehicle*>{Current} : TArray<ADestructVehicle*>{};
         for (const ADestructVehicle* V : Cars) UE_LOG(LogDestructScript, Log, TEXT("DcScript: car: %s"), *V->Describe());
@@ -844,60 +850,6 @@ void ADestructGameMode::QuitGame() {
     UKismetSystemLibrary::QuitGame(this, GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false);
 }
 
-bool ADestructGameMode::SpawnProp(int32 Index, FString& What) {
-    const TConstArrayView<FDestructProp> Props = DestructProps();
-    if (!Props.IsValidIndex(Index)) {
-        What = TEXT("no such prop");
-        return false;
-    }
-    const FDestructProp& Prop = Props[Index];
-    APlayerController* PC = GetWorld()->GetFirstPlayerController();
-    ADestructDebris* Debris = ADestructDebris::Get(GetWorld());
-    if (!PC || !Debris) {
-        What = TEXT("no player or no debris world");
-        return false;
-    }
-    FVector Eye;
-    FRotator View;
-    PC->GetPlayerViewPoint(Eye, View);
-    const FVector Dir = View.Vector();
-    constexpr double Reach = 800.0;  // cm
-    // The first thing in the way: the ground and other actors, or a building's structure.
-    FVector Hit = Eye + Dir * Reach, Normal = -Dir;
-    double Dist = Reach;
-    FHitResult WorldHit;
-    const FCollisionQueryParams Query(SCENE_QUERY_STAT(DcSpawnProp), false, PC->GetPawn());
-    if (GetWorld()->LineTraceSingleByChannel(WorldHit, Eye, Eye + Dir * Reach, ECC_Visibility, Query)) {
-        Dist = WorldHit.Distance;
-        Hit = WorldHit.ImpactPoint;
-        Normal = WorldHit.ImpactNormal;
-    }
-    ADestructDebris::FStructureHit StructureHit;
-    if (Debris->TraceStructure(Eye, Eye + Dir * Reach, StructureHit) && StructureHit.Distance < Dist) {
-        Dist = StructureHit.Distance;
-        Hit = StructureHit.Point;
-        Normal = StructureHit.Normal;
-    }
-    // Out from what it hit by half its size, so it starts clear; if that's on top of the player, a step ahead instead.
-    const FVector Half = Prop.SizeM * 50.0;  // cm
-    FVector At = Dist < Reach ? Hit + Normal * ((Normal.Z > 0.7 ? Half.Z : Half.GetMax()) + 5.0) : Hit;
-    const double Clear = Half.Size() + 80.0;
-    if (FVector::Dist(At, Eye) < Clear) {
-        FVector Ahead(Dir.X, Dir.Y, 0.0);
-        if (!Ahead.Normalize()) Ahead = FRotator(0.0, View.Yaw, 0.0).Vector();
-        At = Eye + Ahead * Clear;
-        At.Z = FMath::Max(At.Z, Hit.Z + Half.Z + 5.0);
-    }
-    const FTransform Pose(FRotator(0.0, View.Yaw, 0.0), At, Prop.SizeM);  // the debris world's scale is the size in m
-    if (Debris->AddPiece(Pose, Prop.MassKg, FVector::ZeroVector, TArrayView<const float>(Prop.Look, 5)) == INDEX_NONE) {
-        What = TEXT("the debris world is full");
-        return false;
-    }
-    What = FString::Printf(TEXT("%s, %.0f kg, at (%.1f, %.1f, %.1f) m"), *Prop.Name.ToString(), Prop.MassKg, At.X / 100,
-                           At.Y / 100, At.Z / 100);
-    return true;
-}
-
 bool ADestructGameMode::RunUi(const TArray<FString>& A) {
     ADestructHUD* H = Hud();
     APlayerController* PC = GetWorld()->GetFirstPlayerController();
@@ -914,6 +866,12 @@ bool ADestructGameMode::RunUi(const TArray<FString>& A) {
     FString Why;
     if (Sub == TEXT("state")) {
         UE_LOG(LogDestructScript, Log, TEXT("DcUI: %s"), *H->Describe());
+    } else if (Sub == TEXT("hint")) {  // the HUD's hint line, and the view mode (F1-F5 mustn't change it)
+        const UGameViewportClient* VC = GetWorld()->GetGameViewport();
+        const int32 Mode = VC ? VC->ViewModeIndex : -1;
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: hint \"%s\", view mode %s"), *H->HudText().Hint,
+               Mode == VMI_Lit ? TEXT("lit") : Mode == VMI_Wireframe || Mode == VMI_BrushWireframe ? TEXT("wireframe")
+                                                                                           : *FString::FromInt(Mode));
     } else if (Sub == TEXT("menu") && A.Num() == 3) {
         EDestructScreen S;
         if (!ADestructHUD::ScreenFromName(A[2], S)) return Fail(FString::Printf(TEXT("no screen called %s"), *A[2]));
@@ -962,10 +920,24 @@ bool ADestructGameMode::RunUi(const TArray<FString>& A) {
                FRotator::NormalizeAxis(R.Pitch - LookFrom.Pitch));
     } else if (Sub == TEXT("notice") && !Rest.IsEmpty()) {
         H->Notice(Rest);
-    } else if (Sub == TEXT("spawn") && A.Num() == 3) {
+    } else if ((Sub == TEXT("spawn") || Sub == TEXT("spawnfail")) && A.Num() == 3) {
+        // ui spawn ID: what the spawn menu would put where the player looks (UDestructSpawner::Catalog; a number is a
+        // prop); ui spawnfail ID: that it can't, and why.
+        UDestructSpawner* Sp = UDestructSpawner::Get(this);
+        const FString Id = A[2].IsNumeric() ? TEXT("prop") + A[2] : A[2];
         FString What;
-        if (!SpawnProp(FCString::Atoi(*A[2]), What)) return Fail(FString::Printf(TEXT("can't spawn prop %s: %s"), *A[2], *What));
-        UE_LOG(LogDestructScript, Log, TEXT("DcUI: spawned %s"), *What);
+        const bool bDone = Sp && Sp->Spawn(Id, What);
+        if (Sub == TEXT("spawn") && !bDone) return Fail(FString::Printf(TEXT("can't spawn %s: %s"), *Id, *What));
+        if (Sub == TEXT("spawnfail") && bDone) return Fail(FString::Printf(TEXT("spawned %s, which should have failed"), *Id));
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: %s %s: %s"), bDone ? TEXT("spawned") : TEXT("can't spawn"), *Id, *What);
+    } else if (Sub == TEXT("remove") && A.Num() == 3) {  // ui remove last|all
+        UDestructSpawner* Sp = UDestructSpawner::Get(this);
+        FString What;
+        if (!Sp) return false;
+        if (A[2] == TEXT("last")) Sp->RemoveLast(What);
+        else if (A[2] == TEXT("all")) Sp->RemoveAll(What);
+        else return false;
+        UE_LOG(LogDestructScript, Log, TEXT("DcUI: remove %s: %s; %d spawned things left"), *A[2], *What, Sp->NumSpawned());
     } else {
         return false;
     }

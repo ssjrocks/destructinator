@@ -170,6 +170,7 @@ Fires take tens of minutes, which is why the speed control exists.
 | `fireuse B USE` | dwelling, hospital, hotel, library, office, classroom, shopping, theatre, transport (before a fire) |
 | `fireprotect B 0\|1` | the steel's fire protection stripped or put back |
 | `fireinfo [B]` | a line per building: rooms burning, heat release, hottest smoke, windows broken, hottest steel and other members, members and floors given way |
+| `firewindow B STOREY K DIST [PITCH]` | the player DIST m out from the middle of window K of the storey's outside windows (in from it, facing out, if negative), looking at it, pitched PITCH degrees up: for the tools' scripts |
 | `firedebug 0\|1` | dc.Fire.Debug: rooms on fire (boxes), their smoke layers (shaded by temperature), broken windows, flames out of them, members over 100 °C coloured by temperature |
 
 The log (`DcFire:`) records:
@@ -190,7 +191,91 @@ The log (`DcFire:`) records:
 
 The core suite has the protected and office cases.
 
-There is no player tool yet. The `fire` command is the way to start one.
+### Starting fires in the game
+
+The player starts fires with the oxy-fuel torch, the thermal lance and the Molotov. Fires outside a building spread
+into it, and blasts break its windows. `UDestructFireWorld`, a world subsystem in DestructFire.cpp, does all of this.
+
+**The torch and the lance** (`ToolFlame`, called from `ADestructCharacter::UseTool` while either is held on) light
+what their flame is on. The flame's tip is on what the view meets within the tool's reach (1.2 m, 1.5 m), or at the
+end of the reach if it meets nothing. An oxy-fuel cutting flame is about 3,100 °C and puts megawatts per square metre
+on the spot it plays on; the lance's burning iron is hotter and its flame far bigger. What it does:
+
+- **A window's glass.** Held on the glass, the flame cracks it and the glass falls out: 2 s for the torch, 1 s for the
+  lance. Heating 6 mm of glass by 400 K takes about 5 MJ/m², a second or two at that flux.
+- **A room's contents.** Held for 1 s on what a room holds, the flame lights it. Paper, fabric and foam under such a
+  flame light in milliseconds (thermally thick piloted ignition, t = π/4 kρc (T_ig − T₀)²/q²). "What a room holds" is
+  anywhere up to 1.5 m above the floor, or within 1 m inside an open window (blinds, curtains, desks by it).
+- **Timber.** Held on a timber member or timber floorboards (the walk-up's joists and floors), the flame lights the
+  room it is in: 6 s for the torch, 3 s for the lance, enough to start charring and leave a flame on the wood that
+  stays.
+- **A spill.** Held on a spill, the flame lights it through fuel's `Ignite`.
+
+On steel, concrete and brick the tools only cut. Each light, and each window broken, is logged (`DcFire: ... the
+torch lit room 2 (storey 0)`), and the tool's status line says what the flame is doing.
+
+**The Molotov** (tool 9) is a bottle of gasoline, 0.33, 0.75 or 1 L, with a burning rag. Each click throws one
+along the view at 18, 15 or 14 m/s. The bottle flies under gravity and drag (Cd 0.8 on its side's area, tumbling at
+two turns a second).
+
+- **Through a window.** The first window it meets on the way breaks (`ThroughWindow`), and it flies on into the room
+  at 70 % of its speed.
+- **Where it bursts.** It bursts on the first thing it hits (`Burst`). In a room, its burning gasoline lights the
+  contents, and the room's fire grows from there. Outside, the gasoline runs down to the ground and burns there: it
+  is poured into fuel's spill model and lit.
+
+**Fires outside a building.** Once a second, `UDestructFireWorld` hands fuel's pool fires, fireballs and flash fires
+to the buildings within their reach. A pool fire reaches as far as its flames give 5 kW/m² as a point source
+radiating 30 % of its heat, and never less than 3 diameters plus its flame length plus 5 m. Each outside window and
+door then takes the exposure on its outer face, set with `ZoneFire::setOutsideFire`:
+
+- fuel's `surfaceExposure` for the pool fires;
+- `fireballIrradiance` for each fireball, and the fireball's flame temperature inside one;
+- a flash fire's front: 173 kW/m² (TNO Yellow Book) and 900 °C gas for the 2 s it burns at a point. A flash fire
+  that reaches into a room through an open window or door lights it.
+
+Faces below 2.5 kW/m² over the surroundings, with gas under 40 °C, are let go. That is well short of the 12 kW/m²
+that lights wood with a pilot (Babrauskas). From there the zone model works as for a fire inside:
+
+- the glass cracks and falls out by its own rules;
+- once a window is open, the fire's radiation through it heats the fuel just inside;
+- flames at the window (gas at 500 °C or more) light that fuel with a pilot.
+
+**Blasts.** `ADestructBuilding::ApplyBlast`, the one entry for C4, BLEVEs and vapour cloud explosions, calls
+`BuildingFire::blast`. That breaks each closed window whose side-on overpressure (Kinney & Graham) reaches the
+pane's strength. Strengths are spread between 1 kPa, where the weakest panes go, and 6.9 kPa (1 psi), where nearly
+all have gone (Clancey 1972, as tabulated by CCPS). Each window's strength is fixed by its index. A broken window lets
+air into a fire later, as one the fire broke would.
+
+**Inspect mode** adds a heated member's state to the readout, for any member warmed by 20 K or more or that has lost
+strength: "fire: 106 C, strength 100 %, stiffness 99 % left". While any building has a room alight, the HUD shows "A
+BUILDING IS ON FIRE" ("N BUILDINGS ON FIRE") among its mode lines.
+
+**Flames.** Until the effects stream's flame and smoke volumes land, `UDestructFire::DrawFlames` shows the simplest
+flames that say where a fire is. They are orange glows (`ADestructEffects::Glow`) redrawn every 0.2 s: round where a
+growing room fire started, sized by its heat release, or across the whole floor once the room is fully involved; and
+up the facade from each window with flames out of it, over Annex B's flame length.
+
+`tools/scripts/fire_outside.txt` (in `tools/test_game.sh`) lights 250 L of gasoline poured 1.5 m off the steel tower's
+west wall. What it showed:
+
+- The flames put 107 kW/m² on the nearest window.
+- Its glass was out at 0.1 min, and the room behind was alight at 0.2 min.
+- At 1 min, 4 rooms were burning (20.3 MW), the smoke at 301 °C.
+
+`tools/scripts/fire_tools.txt` (also in the suite) checks the tools:
+
+| Check | Got (2026-12-24) |
+|---|---|
+| The torch held from 0.6 m outside a ground-floor window of the steel tower | Glass out at 2 s, the room lit 1 s later, once |
+| That fire 30 min on (office fuel, protection on) | 4 rooms burning, 21.4 MW, smoke 471 °C; protected steel 115 °C, the slab 418 °C |
+| Inspect on a column of that room | "fire: 106 C, strength 100 %, stiffness 99 % left"; the HUD says a building is on fire |
+| A 0.75 L Molotov thrown from 10 m at a first-floor window of the other tower | Broke it, burst in the room 0.9 s after the throw, the room alight; 1.0 MW at 5 min (EN 1991-1-2's medium t² growth) |
+| One thrown at the ground | A gasoline pool fire |
+| The torch on 20 L of spilt gasoline | Alight |
+| The lance held up under the walk-up's ground-floor ceiling | The timber caught after 3 s, the room alight |
+
+`tools/scripts/block.txt`'s C4 (5.5 kg TNT) broke 13 of the steel tower's windows and 35 of the 30-storey's.
 
 ### For the effects stream
 
@@ -256,6 +341,14 @@ Rules:
 - **Near-field flames in fully involved bays.** Rein's travelling-fire near field is not modelled: a fully involved
   bay's members see its zone temperature, and Annex C's local fire only while it is growing.
 - **Roof holes and holes to the outside.**
+- **Vehicle fires.** Vehicles don't burn yet. A crashed tanker's spill does, and spreads into a building as any pool
+  fire does.
+- **Hot work.** Cutting steel throws sparks and slag that can light things metres away; here the torch and lance
+  light only what their flame is on.
+- **An incendiary's head start.** A Molotov's gasoline in a room starts the room's t² growth from nothing, with no
+  burst fireball and no fuel of its own. Thrown outside, its 0.75 L comes out as a 2 m pool of fuel's spill grid that
+  burns out in seconds. A real splash would burn for 10 to 30 s over about a square metre.
+- **Glass against what hits it.** A thrown bottle breaks any pane it meets; debris and the player don't break glass.
 - **Mixed uses.** The use is the same throughout a building.
 - **Speed.** The zone model takes about 0.12 ms per fire second for 64 bays (measured), and its cost grows with the
   number of rooms. Scaled, not measured, a 30-storey tower's 1080 rooms would take about 2 ms per fire second. When

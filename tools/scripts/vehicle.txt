@@ -43,7 +43,7 @@ car payload 2 3500
 car payload 3 3500
 wait 3
 carinfo
-car spawn bus -80 -90 180
+car spawn bus -80 -81 180
 wait 2
 carinfo
 car throttle 1

@@ -1,0 +1,106 @@
+# The spawn menu (docs/ui.md), checked by tools/test_game.sh: on the test block, F1's key list (and not Unreal's
+# wireframe), a vehicle of each kind and the fuel tanks put where the camera looks, getting in, driving and getting
+# out, places they won't go and why, taking them away again, and the workboat.
+ui state
+ui hint
+ui key F1
+wait 0.3
+ui state
+ui lines
+ui key F1
+wait 0.3
+ui state
+ui hint
+# The sedan from the Vehicles tab: it stands, G gets in, it drives, G gets out.
+cam -50 40 1.0 -15 180
+wait 0.1
+ui key B
+wait 0.3
+ui press Vehicles
+ui lines
+ui press Sedan
+wait 2
+ui hint
+carinfo
+cam -53 40 1.0 0 180
+wait 0.1
+ui hint
+ui key G
+wait 0.5
+ui hint
+car throttle 1
+wait 3
+car throttle 0
+car handbrake 1
+wait 2
+carinfo
+ui key G
+wait 0.5
+ui hint
+# The fuel: a gasoline storage tank and the LPG tank from the Fuel tab; the two road tankers.
+cam -50 22 1.0 -10 180
+wait 0.1
+ui key B
+wait 0.3
+ui press Fuel
+ui lines
+ui press Gasoline tank
+wait 0.5
+cam -50 8 1.0 -10 180
+wait 0.1
+ui key B
+wait 0.3
+ui press LPG tank (propane)
+wait 0.5
+cam -30 55 1.0 -12 90
+wait 0.1
+ui spawn tanker
+wait 0.5
+cam -30 70 1.0 -12 90
+wait 0.1
+ui spawn lpgtruck
+wait 0.5
+cam -30 85 1.0 -12 90
+wait 0.1
+ui spawn bus
+wait 0.5
+cam -50 85 1.0 -12 90
+wait 0.1
+ui spawn truck
+wait 3
+carinfo all
+fuelinfo
+# Where they won't go: round a column of the tower (its corner column at x -18, y 18), at the sky, on another vehicle.
+cam -14 18 1.0 -30 180
+wait 0.1
+ui spawnfail tank-diesel
+cam -50 40 1.0 40 180
+wait 0.1
+ui spawnfail sedan
+cam -50 80 1.0 -9 90
+wait 0.1
+ui spawnfail tank-diesel
+# Taking them away: the last one (the truck), then all the rest.
+ui key B
+wait 0.3
+ui lines
+ui press Remove last
+wait 0.3
+ui lines
+ui press Remove all
+wait 0.5
+ui lines
+ui key Escape
+wait 1
+carinfo all
+fuelinfo
+# The workboat: the Ships tab takes the player to its quay; the basin is no place for a car.
+ui key B
+wait 0.3
+ui press Ships
+ui lines
+ui press Workboat (test basin)
+wait 1
+ui state
+ui spawnfail sedan
+quit
