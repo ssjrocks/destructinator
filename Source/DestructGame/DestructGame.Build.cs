@@ -18,5 +18,10 @@ public class DestructGame : ModuleRules
 			// City maps (DestructCity.cpp): polygon triangulation.
 			"GeometryCore", "GeometryAlgorithms"
 		});
+		if (Target.bBuildEditor)
+		{
+			// dc.MakeKit builds the kit's meshes in the editor (DestructKitBuilder.cpp).
+			PrivateDependencyModuleNames.AddRange(new string[] { "AssetRegistry", "MeshDescription", "StaticMeshDescription" });
+		}
 	}
 }

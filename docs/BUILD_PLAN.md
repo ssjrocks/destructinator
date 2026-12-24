@@ -35,7 +35,14 @@ The core loop: walk up to a building, damage its structure, watch it respond.
 - [x] Generated test block: a 1900s brick walk-up, a 1930s steel-frame tower and a modern concrete tower.
       *All four buildings in the test block (docs/game.md); the walk-up's masonry and timber in
       docs/structure-solver.md.*
-- [ ] Modular Nanite kit for members, slabs, facades and glass; fracture patterns per member type.
+- [x] Modular Nanite kit for members, slabs, facades and glass; fracture patterns per member type.
+      *Done (docs/kit.md). 14 Nanite meshes made in code and one procedural material (brick bonds, stone, terracotta,
+      concrete with form ties, precast, steel, timber, glass), patterns in building metres; the boxes stay the
+      solids. Each test-block building wears its era's facade (1900s tenement, 1930s masonry, 1960s curtain wall,
+      modern glass, 1970s precast), hung on the frame's nodes. Glass breaks on racking, twist or blast pressure and
+      falls as shards; concrete breaks into lengths with rebar, brick into clusters, steel I and box sections torn,
+      timber splintered, slabs with broken edges. Frame time measured before and after (docs/kit.md). Not done:
+      the 1930s cladding's weight in the tower designer's loads.*
 - [x] Debris: rigid chunks, rubble particles, dust volume.
       *Rigid chunks are the debris world's. Rubble and dust in docs/effects.md: rubble as instanced particles, dust
       as coarse simulated air per falling building (heat, wind, two sizes of dust, settling), ray-marched; checked
