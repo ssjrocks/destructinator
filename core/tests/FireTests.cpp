@@ -392,6 +392,38 @@ TEST(fire_climbs_the_facade_window_to_window) {
     CHECK(f.state(up).ignitionTime > broke);
 }
 
+TEST(flames_out_of_a_window_stand_off_the_wall_as_en_1991_1_2_shapes_them) {
+    // Annex B.4.1, a wall above the window: two thirds of its height deep, the axis a third of its height out, or for one
+    // taller than 1.25 of its width 0.3 h (h / w)^0.54. No flames, no shape.
+    for (const double width : {1.5, 0.75}) {
+        ZoneFire f;
+        CompartmentSpec s;
+        s.x1 = 4;
+        s.y1 = 4;
+        s.z1 = 2.6;
+        s.fuel = fuelFor(Occupancy::Dwelling);
+        const int room = f.addCompartment(s);
+        VentSpec v;
+        v.a = room;
+        v.kind = VentKind::Open;
+        v.width = width;
+        v.sill = 0.9;
+        v.soffit = 2.4;
+        v.x = 4;
+        v.y = 2;
+        const int w = f.addVent(v);
+        f.step(1.0);
+        CHECK(f.vent(w).flameOut == 0 && f.vent(w).flameDepth == 0);
+        f.ignite(room, 2, 2);
+        for (double t = 0; t < minutes(60) && f.vent(w).flameLength <= 0; t += 1.0) f.step(1.0);
+        std::printf("    %.2f m wide: flames %.2f m up at %.1f min, %.2f m out, %.2f m deep\n", width, f.vent(w).flameLength, f.time() / 60,
+                    f.vent(w).flameOut, f.vent(w).flameDepth);
+        CHECK(f.vent(w).flameLength > 0);
+        CHECK_REL(f.vent(w).flameDepth, 1.0, 1e-9);
+        CHECK_REL(f.vent(w).flameOut, width > 1 ? 0.5 : 0.45 * std::pow(2.0, 0.54), 1e-9);
+    }
+}
+
 TEST(a_floor_of_bays_steps_fast_enough_for_the_game) {
     // Four storeys of 4 x 4 bays (8 x 8 m, open plan, windows all round): 64 compartments, a fire in one corner.
     ZoneFire f;

@@ -1107,6 +1107,12 @@ void ZoneFire::publish() {
         o.neutralPlane = v.neutral;
         o.flameHrr = v.flameHrr;
         o.flameLength = v.flameLL;
+        // B.4.1's shape, a wall above the window: a third of its height out, further for a window taller than 1.25 of its
+        // width (the formula for one with no other window near; the one for windows side by side is within 5 % of it).
+        const double heq = v.s.soffit - v.s.sill;
+        const bool flames = v.flameLL > 0 && heq > 0 && v.s.width > 0;
+        o.flameOut = !flames ? 0.0 : heq <= 1.25 * v.s.width ? heq / 3.0 : 0.3 * heq * std::pow(heq / v.s.width, 0.54);
+        o.flameDepth = flames ? 2.0 / 3.0 * heq : 0.0;
         o.flameT = v.flameTw;
         o.paneT = v.paneT;
     }
