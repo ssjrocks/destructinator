@@ -279,7 +279,8 @@ void ADestructEffects::DrawFlames(const TArray<FFlameDraw>& Flames) {
         Box->bVisibleInRayTracing = false;
         Box->bAffectDynamicIndirectLighting = false;
         Box->bAffectDistanceFieldLighting = false;
-        // Over the smoke (each box is sorted as one, and the march covers what is behind it in the box's pixels).
+        // Over the smoke (each box is sorted as one); the march dithers, so the smoke shows through the flame's thin
+        // parts (make_effects.py).
         Box->SetTranslucentSortPriority(2);
         Box->SetupAttachment(RootComponent);
         Box->RegisterComponent();
@@ -498,6 +499,8 @@ void ADestructEffects::StepFires(float Dt) {
             LastFlames.Reset();
             DrawFlames(LastFlames);
         }
+        for (UStaticMeshComponent* Box : SmokeBoxes)
+            if (Box && Box->IsVisible()) Box->SetVisibility(false);  // (shown again at the next bake)
         return;
     }
     FireClock += Dt;

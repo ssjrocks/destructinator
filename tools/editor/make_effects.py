@@ -276,7 +276,9 @@ def blackbody_table():
 # Its temperature varies with the same noise, +-11 % (one standard deviation) round the mean, cooling with height: the
 # hot pockets are where a flame's light comes from (at 1600 K soot is 150 times as bright as at 1200 K). Heat.y is the
 # clear share's normal quantile. Each step's soot absorbs the light behind it and glows as a black body:
-# dL = T (1 - exp(-k dl)) Lbb(Tsoot). Out, as the dust's: the flame's light over the scene behind it, at full opacity.
+# dL = T (1 - exp(-k dl)) Lbb(Tsoot). Out: L / (1 - T) at opacity 1 on a dithered share 1 - T of the pixels, so the smoke
+# drawn before shows through a flame's thin parts (the dust's L + T x scene colour at opacity 1 shows only the opaque
+# scene there: a sky-blue halo round flames in smoke).
 FLAME = r"""
 if (Sign > 0 || Debug > 5.5) return float4(0, 0, 0, 0);
 @TABLE@
@@ -299,7 +301,8 @@ float D = 2 * max(a, c);
 float2 U = Axis.xy;
 float2 N = float2(-U.y, U.x);
 float rise = 1.3 * D * Heat.w;
-float dl = (t1 - t0) / max(Steps, 4.0);
+// At most Steps steps, none shorter than a twelfth of the flame's smaller width (cm).
+float dl = max((t1 - t0) / max(Steps, 4.0), 100 * 2 * min(a, c) / 12);
 float jit = frac(52.9829189 * frac(dot(Parameters.SvPosition.xy, float2(0.06711056, 0.00583715)) + 0.6180339 * View.StateFrameIndexMod8));
 float T = 1;
 float3 L = 0;
@@ -322,6 +325,12 @@ float t = t0 + jit * dl;
         r = length(qm) / a;
         h = 0.5 + 0.5 * qm.z / a;
         m = (qm - float3(0, 0, 0.08 * a * Time)) / (0.7 * a) + Seed;
+    }
+    // Outside the envelope no noise can make flame (z is clamped to +-3: keep is 0 for r >= 1.45 or h >= 2.11).
+    if (Shape.w < 0.5 ? (h <= 0 || h >= 2.11 || r >= 1.45) : r >= 1.25)
+    {
+        t += dl;
+        continue;
     }
     float3 w = Noise.SampleLevel(NoiseSampler, m * 0.45, 0).gba - 0.5;
     float3 mm = m + 0.7 * w;
@@ -359,8 +368,11 @@ float t = t0 + jit * dl;
     t += dl;
 }
 if (Debug > 3.5 && Debug < 4.5) return float4(lerp(Behind.xyz, float3(1000, 0, 1000), 0.3), 1);
-if (T > 0.9995 && max(L.x, max(L.y, L.z)) < 1e-3) return float4(0, 0, 0, 0);
-return float4(L + T * Behind.xyz, 1);
+// Drawn on a share 1 - T of the pixels, by interleaved gradient noise shifted each frame (Jimenez 2014), as L / (1 - T):
+// on average L + T x what is drawn behind, the smoke too, once the temporal upscaler has averaged the frames.
+float2 px = Parameters.SvPosition.xy + 5.588238 * View.StateFrameIndexMod8;
+if (frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715)))) >= 1 - T) return float4(0, 0, 0, 0);
+return float4(L / max(1 - T, 1e-3), 1);
 """
 
 
@@ -370,6 +382,10 @@ def flame_material():
         log(name + " kept")
         return
     mat = AT.create_asset(name, PATH, unreal.Material, unreal.MaterialFactoryNew())
+    # Opacity only 0 or 1, as the dust's (Unreal 5.9's Substrate conversion hides the scene between them); the march
+    # dithers its pixels instead. Tried and dropped: Substrate's coloured-transmittance mode (drew the boxes black), a
+    # modulate pass (zeroed red and green, and reached only the opaque scene), and a black dithered pass without the
+    # scene colour as an input (drew nothing).
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
     mat.set_editor_property("use_translucency_vertex_fog", False)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
@@ -417,11 +433,10 @@ def flame_material():
                  ("Axis", unreal.LinearColor(1, 0, 0, 0)), ("Heat", unreal.LinearColor(1250, 0.25, 1.5, 0.5))):
         feed(param(mat, unreal.MaterialExpressionVectorParameter, n, -900, y, v), n, "" if n == "BoxSize" else "RGBA")
         y += 150
-    feed(MEL.create_material_expression(mat, unreal.MaterialExpressionSceneColor, -700, y), "Behind")
-    y += 100
     for n, v in (("Seed", 0.0), ("Steps", 40.0), ("Debug", 0.0)):
         feed(param(mat, unreal.MaterialExpressionScalarParameter, n, -900, y, v), n)
         y += 100
+    feed(MEL.create_material_expression(mat, unreal.MaterialExpressionSceneColor, -700, y), "Behind")
     colour = MEL.create_material_expression(mat, unreal.MaterialExpressionComponentMask, 100, -60)
     for ch in ("r", "g", "b"):
         colour.set_editor_property(ch, True)
@@ -429,8 +444,9 @@ def flame_material():
     alpha = MEL.create_material_expression(mat, unreal.MaterialExpressionComponentMask, 100, 80)
     alpha.set_editor_property("a", True)
     MEL.connect_material_expressions(custom, "", alpha, "")
-    MEL.connect_material_property(colour, "", MP.MP_EMISSIVE_COLOR)
-    MEL.connect_material_property(alpha, "", MP.MP_OPACITY)
+    ok = MEL.connect_material_property(colour, "", MP.MP_EMISSIVE_COLOR) and MEL.connect_material_property(alpha, "", MP.MP_OPACITY)
+    if not ok:
+        raise RuntimeError("could not connect " + name + "'s output")
     try:
         MEL.recompile_material(mat)
     except RuntimeError as e:

@@ -142,7 +142,7 @@ tilted flame and a fireball is one large glow; the spill is drawn as flat cells,
 | `fuelpour PRODUCT X Y M3` | Pour liquid on the ground. |
 | `fuelignite X Y Z` | A burning match there. |
 | `fuelstep SECONDS` | Step the fuel world that far at once: its fires, tanks and clouds, and the fires of the buildings they heat (the members weakened as they go, docs/fire.md). The frames don't move during the jump; a member that lost its strength gives way on the ticks after it. |
-| `fuelwind SPEED TOWARD_YAW` | The wind (m/s at 10 m; default 2, toward +X). |
+| `fuelwind SPEED TOWARD_YAW` | The wind (m/s at 10 m, toward degrees from +X): sets `dc.Wind.Speed` and `dc.Wind.Direction`, the one wind the fuel, dust and smoke follow (default 3 m/s toward 30 degrees; the fuel scripts set 2 toward 0). |
 | `fuelwatch BUILDING I J STOREY` | Log that column's temperature with `fuelinfo`. |
 | `fuelinfo` | Log tanks, spills, clouds and the watched member. |
 

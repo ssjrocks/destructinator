@@ -109,16 +109,27 @@ The script command `firefx` reports what is drawn.
 
 ### Flames
 
-Each flame is a box ray marched by `M_FlameVolume`, at most 32 of them (the biggest first):
+Each flame is a box ray marched by `M_FlameVolume`, at most 32 of them (the biggest first). The march skips the
+steps outside the flame's envelope, where no noise can make flame, and steps no shorter than a twelfth of the
+flame's width. Like the dust it draws at opacity 0 or 1 only (the Substrate compositing above), so it dithers: on a
+share 1 - T of its pixels, changing every frame, it draws its light over that share, L / (1 - T), and elsewhere
+nothing. Averaged by the temporal upscaler, that is L + T x what is behind, the smoke drawn before it too, so smoke
+shows through a flame's thin parts. (Drawing L + T x the scene's colour at full opacity, as the dust does, put a
+sky-blue rim round flames in smoke. Unreal's other ways to blend didn't work here: Substrate's coloured transmittance
+drew the boxes black, a modulate pass zeroed red and green and reached only the opaque scene, and the material's
+opacity took effect only with the scene colour among its inputs.)
 
 - **Pool fires** (fuel): an elliptic cone over the burning area, the flame length and tilt in the wind the fuel model
-  gives (Thomas, and the AGA tilt), puffing at 1.5/sqrt(D) Hz (Cetegen & Ahmed 1993): billows of noise about a
+  gives (Thomas, and the AGA tilt; the fuel model's wind is `dc.Wind.Speed` and `dc.Wind.Direction`, the dust's and
+  smoke's, which `fuelwind` sets), puffing at 1.5/sqrt(D) Hz (Cetegen & Ahmed 1993): billows of noise about a
   diameter apart rise through it at that rate. Flame is where the noise is over a threshold that is low in the
   continuous flame (under 0.4 of the mean height) and rises through the intermittent part to 1.3 of it (McCaffrey).
 - **Flames out of windows** (fire): out of the upper part of the opening, above its neutral plane, about two thirds
   of its height thick, leaning out by a third of it, as long as EN 1991-1-2 Annex B makes them (the fire model's
-  `FlameLengthCm` above the soffit). Openings side by side on one storey and facade, less than 2.5 m apart, make one
-  flame, as real ones join above the soffit.
+  `FlameLengthCm` above the soffit). Their heat is what burns outside (`FlameW`), or, where the fire model gives none
+  (a room burning short of air, whose flame comes from its pyrolysis share), Annex B's length turned back into heat:
+  Q = Av 0.45 sqrt(g heq) ((L/heq + 1)/2.37)^1.5. Openings side by side on one storey and facade, less than 2.5 m
+  apart, make one flame, as real ones join above the soffit.
 - **Fireballs** (fuel's BLEVEs): a ball of the fuel model's diameter, smoking over as it burns out.
 - **Flash-fire fronts** (fuel): the cells the front reached in the last 1.5 s, thin (absorption 0.6 /m).
 
@@ -188,8 +199,15 @@ of each other share one. At most 6 plumes; one whose fire is out goes once its s
 - Fires, headless (`tools/scripts/firefx.txt`, in `tools/test_game.sh`): a 1 m3 gasoline spill burns on 140 m2 at
   330-370 MW with 0.24 kg/s of soot, and is drawn as a flame, a light of about 8e4 cd and a plume whose smoke is
   170 m up and 270 m downwind after 60 s with all its soot accounted for; the steel tower's fire puts flames out of
-  its windows (28 flames from 50 windows after an hour of fire) and makes one plume. The plumes step in 12-20 ms on
-  a worker, twice a second.
+  its windows (56-73 flames, 32 drawn, after an hour of fire) and makes one plume. The plumes step in 5-20 ms on a
+  worker, twice a second.
+- Fires, rendered (`tools/scripts/firefx_shots.txt`, offscreen, looked at): the gasoline fire is mostly black smoke
+  with bright pockets low down, leaning and drifting with the wind; the tower's window flames stand out of the facade
+  and its smoke shows through their thin parts.
+- Fires' cost (`profilegpu` in the firefx scene at 60 s, the wide view, RTX 5080 at 1400 x 788 upscaled to 1080p):
+  translucency 1.29-1.39 ms with 32 flames and 2 plumes drawn against 0.56 ms with `dc.FireFX 0` (the dust), so
+  about 0.8 ms, and 0.1 ms more for the four lights. `tools/scripts/bench_fire.txt` measures frame times the same way
+  (not done on a quiet machine yet: the CPU was loaded by other jobs).
 ## Not real yet
 
 - Dust passes through standing buildings: the air grid has no obstacles, and walls don't shelter or channel it.
@@ -206,6 +224,6 @@ of each other share one. At most 6 plumes; one whose fire is out goes once its s
   don't light the smoke from inside; a smoke box past 960 m cuts off what drifts beyond it; the noise in a smoke box
   jumps when the box grows; flames out of a row of windows also cover the piers between them below the soffit;
   smoke out of a broken window isn't drawn on its own, only as part of the building's plume. The flames are drawn
-  after the smoke (each box is sorted as one), so smoke in front of a flame doesn't hide it, and a flame's march
-  covers smoke behind it in its pixels. The fires' lights cast no shadows: they light the inside of a building
-  through its walls.
+  after the smoke (each box is sorted as one), so smoke in front of a flame doesn't hide it. Flames are grainy in a
+  still frame and in fast camera moves (their dither, which the upscaler averages over a few frames). The fires'
+  lights cast no shadows: they light the inside of a building through its walls.
