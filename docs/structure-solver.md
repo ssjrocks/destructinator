@@ -184,6 +184,13 @@ its weight to the columns within 2 %. In the 30-storey drop (`dc_stepprobe 30 6`
 nodes still carrying mass are asleep 31 s after the cut, against 850 without the friction allowance, and the frame
 costs 4.0 ms a 1/60 s of simulation there instead of 8 ms.
 
+A loose node woken and asleep again within 5 mm of where it lay was woken for nothing: each time doubles the change in
+its debris and the force left over that wake it, up to 8 times as much, until it moves further (`patience`). With the
+thresholds fixed, beam ends under a settling heap woke 50 to 130 times in two minutes, moving under a millimetre each
+time. What still stands keeps to the thresholds as they are. With this and the balance rule for loose parts above, the
+pile of the notch-felled 10-storey tower came to rest in all of 18 runs, in 18 to 83 s (2026-12-24); before, 3 in 20
+hadn't after 120 s.
+
 **Debris on the frame, in a pile.** Each piece passes its weight, and what lies on it, to what holds it up: the
 structure and pieces below it that it touches, each by how much that contact points up (highest pieces first).
 Only the points of a contact within 2 mm, or closing fast enough to meet within the step, hold a piece up, and its
@@ -193,7 +200,10 @@ across two floors took a third of it. A piece that rested on something less than
 contact range of it, in a low bounce, still rests on it. A slow node that a piece bears on and lets go of in turn as
 it moves (a long beam's free end just under the edge of a piece lying on rubble) keeps its share between what it
 carried at the last two turns, and settles at the share it balances: given the piece's whole share or none, it swung
-for good (`balanceShare`).
+for good (`balanceShare`). Part of something nothing holds up, a node may move faster (2 m/s) and take longer between
+turns (12 s) and still count, within a metre of its last turn, and heads for the middle of the two: a felled column
+lying across a block in the notch's pile rocked 30-70 cm every 5-10 s, its light end rising through 17 t of pile before
+it felt them.
 A piece with nothing below it (wedged between others) leaves its weight to its pile, shared over the pile's
 structure supports. Shared over a whole pile by contact count instead, a beam in a heap carried as much of the
 heap as the floor under it. Once it was shared among everything a pile rests on by contact, so a beam end moving
