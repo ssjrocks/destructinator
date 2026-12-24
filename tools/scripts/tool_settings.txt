@@ -2,6 +2,7 @@
 # Each `use` logs what it did ("DcTool: used NAME, SETTING, T s: A cm2 of section gone, N blows, I N s"), and
 # tools/test_game.sh compares those lines, in order.
 wait 1
+fuelwind 2 0
 # 1. The 10-storey tower's corner ground column (building 0, column 0 0: a 300 x 300 x 10 mm steel box), at ten times the
 #    tools' rates: the 4 1/2" and the 9" grinder, then a torch tip rated for 6 mm plate and one for 38 mm.
 exec dc.ToolPower 10

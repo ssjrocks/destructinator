@@ -1,0 +1,35 @@
+# Frame cost of fires (docs/effects.md): the firefx scene (a gasoline pool fire and the 10-storey tower burning) seen
+# from the wide view, with the flames and smoke drawn and then with dc.FireFX 0 (no flames, no smoke plumes), at 30 s
+# and at 60 s, and drawn again after (the scene moves on: the two drawn runs show how much). Run uncapped and offscreen when the GPU is free:
+#   tools/gpu-free.sh && tools/game.sh --fps 0 --no-present -DcScriptFile=$PWD/tools/scripts/bench_fire.txt
+#   tools/csv_summary.py --benches "$(ls -t Saved/Profiling/CSV/*.csv | head -1)"
+waitshaders 600
+wait 2
+fuelwind 3 30
+fuelpour gasoline -60 30 1
+fuelignite -60 30 0.2
+fireuse 0 shopping
+fireprotect 0 0
+firespeed 60
+fire 0 1 0.04 0.12 window
+cam -40 -75 6 12 80
+wait 24
+exec csvprofile start
+wait 0.5
+bench 5 fire30_on
+exec dc.FireFX 0
+wait 1
+bench 5 fire30_off
+exec dc.FireFX 1
+wait 24
+firefx
+bench 5 fire60_on
+exec dc.FireFX 0
+wait 1
+bench 5 fire60_off
+exec dc.FireFX 1
+wait 1
+bench 5 fire60_on2
+exec csvprofile stop
+wait 1
+quit

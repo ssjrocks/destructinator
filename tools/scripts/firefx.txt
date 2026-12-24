@@ -1,0 +1,23 @@
+# What fires look like (docs/effects.md, "Flames and smoke"): a gasoline spill of 1 m3 burning away from the buildings
+# in a 3 m/s wind (the fuel's wind as the dust's: toward 30 degrees), and a fire thrown in through a window of the
+# 10-storey tower's first floor, at 60 fire seconds a game second, so its windows break and flames come out of them.
+waitshaders 600
+wait 2
+fuelwind 3 30
+fuelpour gasoline -60 30 1
+fuelignite -60 30 0.2
+fireuse 0 shopping
+fireprotect 0 0
+firespeed 60
+fire 0 1 0.04 0.12 window
+wait 10
+fuelinfo
+firefx
+wait 20
+fireinfo 0
+firefx
+wait 30
+fuelinfo
+fireinfo 0
+firefx
+quit

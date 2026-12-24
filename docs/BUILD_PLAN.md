@@ -130,7 +130,9 @@ The core loop: walk up to a building, damage its structure, watch it respond.
   (`tools/scripts/fire.txt`), a shop fire on the steel tower's bare first floor: its beams yield and give way, and
   the floor falls at about 20 min. No tensile membrane action; no Cardington comparison (papers paywalled);
   concrete regains its strength on cooling; no player tool yet (the `fire` command). See docs/fire.md.
-- [ ] Smoke and fire volumes from the fire models.
+- [x] Smoke and fire volumes from the fire models: flames ray marched from fire's and fuel's views (pool fires, window
+  flames, fireballs, flash fronts), their light from the soot's black-body glow, the brightest as lights; each fire's
+  smoke a Lagrangian plume drawn like the dust (docs/effects.md).
 - [x] Fuel tanks with compartments, orifice drainage, shallow-water spills, pool fires, radiant heating.
   Core models checked in `core/tests/FuelTests.cpp`; in the game, a gasoline storage tank holed with the lance
   pours, lights and burns as a pool fire that heats a steel column (`tools/scripts/fuel.txt`). The fire's member
