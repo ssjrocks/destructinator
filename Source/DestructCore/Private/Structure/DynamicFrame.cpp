@@ -392,6 +392,16 @@ void DynamicFrame::updatePanels() {
                 on[j] = on.back();
                 on.pop_back();
             }
+            if (model_.panelBars > 0 || model_.panelDeck > 0) {
+                std::uint8_t freeEdges = 0;
+                for (int k = 0; k < 4; ++k)
+                    if (!edge[k]) freeEdges |= std::uint8_t(1u << k);
+                if (freeEdges) {
+                    const auto it = std::find_if(sagging_.begin(), sagging_.end(), [p](const PanelSag& s) { return s.panel == p; });
+                    PanelSag& s = it == sagging_.end() ? sagging_.emplace_back() : *it;
+                    s.panel = std::uint32_t(p), s.freeEdges = freeEdges;
+                }
+            }
             if (lost > 0) {
                 const int first = across[0] ? 0 : 1;
                 for (const int k : {first, first + 2}) {
@@ -415,6 +425,92 @@ void DynamicFrame::updatePanels() {
                 if (--braced_[mi] == 0 && !state_[mi].failed) setElementProperties(mi);
             }
     }
+}
+
+const DynamicFrame::PanelSag* DynamicFrame::panelSag(std::size_t p) const {
+    for (const PanelSag& s : sagging_)
+        if (s.panel == p) return panelActive_[p] ? &s : nullptr;
+    return nullptr;
+}
+
+void DynamicFrame::advanceSag(double dt) {
+    // A slab that has lost an edge carries its load as a plastic plate: hinge lines (yield lines, as in Johansen's
+    // method) at the edges it still bears on and, sagging, from the corners at its whole far edge (if that is left) to
+    // the middle of the free one; rigid between them. The lowest load over the lines' layouts is what it carries. Past
+    // that it goes down, one unknown, its free edge's middle; and if the slabs beyond both its supports hold it, the
+    // steel running through stretches and it hangs (tensile membrane action). It only ever goes down (hinge lines take
+    // no elastic spring back), stops where it hangs, and past kTear of its span is torn through and falls.
+    constexpr double kTear = 0.07;      // of the span: its steel stretched 1 % along its length (an estimate: welded wire
+                                        // and lapped bars strain a few per cent, but only at the cracks)
+    constexpr double kSteelE = 205e9;   // Pa
+    const double t = model_.panelThickness, g = model_.gravity.norm();
+    // Moments per metre (N): bars and deck at yield, 0.75 and 0.65 of the thickness from the concrete's push.
+    const double bars = 0.75 * t * model_.panelBars * model_.panelBarFy, deck = 0.65 * t * model_.panelDeck * model_.panelDeckFy;
+    std::vector<std::uint32_t> torn;
+    for (std::size_t i = 0; i < sagging_.size();) {
+        PanelSag& s = sagging_[i];
+        const std::size_t p = s.panel;
+        if (!panelActive_[p]) {
+            s = sagging_.back();
+            sagging_.pop_back();
+            continue;
+        }
+        ++i;
+        const auto& c = model_.panels[p];
+        double down = 0;
+        bool stands = true;
+        for (const std::uint32_t n : c) down -= 0.25 * v_[n].z(), stands = stands && supported_[n];
+        // Its supports falling, there is less for it to carry (averaged over 50 ms: they also ring).
+        if (s.started) s.falling += dt / (0.05 + dt) * ((down - s.corners) / dt - s.falling);
+        s.corners = down, s.started = true;
+        if (!stands || g <= 0) {  // part of a piece that has come down: it lies on whatever that lies on
+            s.speed = 0;
+            continue;
+        }
+        const int k0 = (s.freeEdges & 5u) ? 1 : 0;  // it spans from edge k0 to edge k0 + 2
+        const double a = 0.5 * ((x0_[c[(k0 + 2) % 4]] - x0_[c[(k0 + 1) % 4]]).norm() + (x0_[c[(k0 + 3) % 4]] - x0_[c[k0]]).norm());
+        const double b = 0.5 * ((x0_[c[(k0 + 1) % 4]] - x0_[c[k0]]).norm() + (x0_[c[(k0 + 3) % 4]] - x0_[c[(k0 + 2) % 4]]).norm());
+        double force = 0;
+        for (const EdgeLoad& l : panelLoads_[p]) force += l.w.norm() * el_[l.member].L0;
+        const double q = force / (a * b), mu = q / g;
+        auto beyond = [&](int k) {  // whether another slab goes on over edge k
+            const auto& run = panelEdges_[p][std::size_t(k)];
+            return !run.empty() && std::all_of(run.begin(), run.end(), [&](std::uint32_t mi) { return braced_[mi] > 1; });
+        };
+        const bool on0 = beyond(k0), on1 = beyond(k0 + 2);
+        s.hangs = on0 && on1;
+        // Steel along the span (the deck's ribs run along the panel's first edge: from edge 3 to edge 1).
+        const double sag = bars + (k0 == 1 ? deck : 0.0), across = bars + (k0 == 1 ? 0.0 : deck);
+        const double inner = 4 * b / a * sag + 2 * b / a * bars * (double(on0) + double(on1));
+        const std::uint8_t others = std::uint8_t(5u << (1 - k0));
+        const bool both = (s.freeEdges & others) == others;
+        double y = 0, volume = 0.5 * a * b, bend = inner;  // y: how far the back region reaches from the whole far edge
+        if (!both) {
+            const int far = (s.freeEdges & (1u << (1 - k0))) ? 3 - k0 : 1 - k0;
+            const double turn = across + (beyond(far) ? bars : 0.0);
+            double best = std::numeric_limits<double>::infinity();
+            for (int j = 4; j <= 20; ++j) {
+                const double yj = 0.05 * j * b, work = inner + turn * a / yj, v = a * yj / 3 + 0.5 * a * (b - yj);
+                if (work / v < best) best = work / v, y = yj, volume = v, bend = work;
+            }
+        }
+        s.load = q, s.holds = bend / volume;
+        const double mass = mu * (a * y / 6 + a * (b - y) / 3);  // the mass, by the square of its share of the sag
+        double hold = bend;
+        if (s.hangs) {
+            const double strain = 2 * (s.depth / a) * (s.depth / a);
+            const double pull = model_.panelBars * std::min(kSteelE * strain, model_.panelBarFy) +
+                                (k0 == 1 ? model_.panelDeck * std::min(kSteelE * strain, model_.panelDeckFy) : 0.0);
+            hold += pull * 4 * s.depth / a * (y / 3 + b - y);
+        }
+        const double push = std::max(0.0, q * (1 - s.falling / g)) * volume;
+        if (mass <= 0) continue;
+        s.speed = std::max(0.0, s.speed + dt * (push - hold) / mass);
+        s.depth += dt * s.speed;
+        if (s.speed > settings_.restSpeed) quietTime_ = 0;
+        if (s.depth > kTear * a) torn.push_back(std::uint32_t(p));
+    }
+    for (const std::uint32_t p : torn) breakPanel(p);
 }
 
 void DynamicFrame::dropPanelLoad(std::size_t p) {
@@ -2367,6 +2463,7 @@ void DynamicFrame::step(double dt) {
         }
         quietTime_ = 0.0;
     }
+    if (!sagging_.empty()) advanceSag(dt);
     lap(times.rest, t);
 }
 

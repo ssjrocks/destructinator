@@ -431,6 +431,18 @@ public:
     void memberFrame(std::uint32_t i, Eigen::Vector3d& a, Eigen::Vector3d& b, Eigen::Matrix3d& axes) const;
     // Whether a floor panel still has beams to span between (two opposite edges connected), and is unbroken.
     bool panelActive(std::size_t p) const { return panelActive_[p] != 0; }
+    // A slab that has lost an edge, sagging between the two opposite edges it spans: how far its lowest line hangs below
+    // them, m, how fast it goes, and the edges it hangs free along (bit k: panel corner k to k + 1). Null: flat.
+    struct PanelSag {
+        std::uint32_t panel = 0;
+        std::uint8_t freeEdges = 0;
+        double depth = 0, speed = 0;
+        double load = 0, holds = 0;  // N/m^2 on it, and what it carries by bending alone
+        bool hangs = false;          // held at both ends by the slabs beyond: it can hang on its steel
+        double corners = 0, falling = 0;  // its corners' mean speed down, m/s, and that speed's rate, m/s^2, averaged
+        bool started = false;
+    };
+    const PanelSag* panelSag(std::size_t p) const;
     // A panel's own members (Member::panel: its struts in the floor's plane), gone once it is.
     const std::vector<std::uint32_t>& panelMembers(std::size_t p) const { return panelMembers_[p]; }
     // A folded member's kink, where it is now (false: not folded).
@@ -651,6 +663,8 @@ private:
     };
     std::vector<std::vector<EdgeLoad>> panelLoads_;
     void dropPanelLoad(std::size_t p);
+    std::vector<PanelSag> sagging_;  // the active panels that have lost an edge
+    void advanceSag(double dt);
     double punchStress_ = 0, punchDepth_ = 0;
     std::vector<std::uint8_t> hasContact_;
     // Per node, how far it has crushed into the slab it rests on (m): crushed boards don't push back.
