@@ -395,6 +395,22 @@ int BuildingFire::windowOn(const Eigen::Vector3d& a, const Eigen::Vector3d& b, d
     return best;
 }
 
+double BuildingFire::addHeat(std::uint32_t member, double joules, double massKg) {
+    if (member >= members_.size()) return kAmbient;
+    MemberHeat& m = members_[member];
+    if (m.kind != Heat::Steel || joules <= 0 || massKg <= 0) return m.T;
+    constexpr double kMelt = 273.15 + 1500.0;  // structural steel melts at about 1,450-1,520 C
+    // In pieces of 2 kJ/kg (about 4 K), the specific heat taken at each piece's start: its 735 C peak is 5,000 J/kg K.
+    for (double left = joules / massKg; left > 0 && m.T < kMelt;) {
+        const double q = std::min(left, 2000.0);
+        m.T += q / steelSpecificHeat(m.T - 273.15);
+        left -= q;
+    }
+    m.T = std::min(m.T, kMelt);
+    m.fire = steelFire(m.T);
+    return m.T;
+}
+
 bool BuildingFire::breakWindow(int v) {
     if (v < 0 || v >= zones_.ventCount() || zones_.ventOpen(v)) return false;
     zones_.setVentOpen(v, true);

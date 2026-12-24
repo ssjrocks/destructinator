@@ -687,3 +687,22 @@ TEST(a_line_through_a_window_finds_it_and_breaks_it) {
     CHECK(!b.breakWindow(w));
     std::printf("    window %d of %d: %.1f m wide, sill %.1f m, head %.1f m\n", w, z.ventCount(), s.width, s.sill, s.soffit);
 }
+
+TEST(heat_put_into_a_steel_member_raises_it_by_its_specific_heat) {
+    const auto t = smallSteelTower();
+    BuildingFire b(t.model, fireSpecFor(t.model));
+    std::uint32_t s = 0;
+    while (s < b.memberCount() && b.isTimber(s)) ++s;  // (the tower is all steel; the first member)
+    // 1 MJ into 5 kg of steel: 200 kJ/kg, about 400 K from 20 C at EN 1993-1-2's 440-560 J/kg K.
+    const double T = b.addHeat(s, 1e6, 5.0) - 273.15;
+    double back = 0;  // the heat that temperature took, integrated back
+    for (double c = 20.0; c < T; c += 0.5) back += 0.5 * steelSpecificHeat(c + 0.25);
+    std::printf("    1 MJ into 5 kg: %.0f C, %.0f kJ/kg integrated back; strength %.2f\n", T, back / 1e3,
+                b.memberFire(s).strength);
+    CHECK(T > 350 && T < 500);
+    CHECK(std::abs(back - 200e3) < 3e3);
+    CHECK(b.memberHeated(s));
+    // Far more melts it, and it goes no hotter.
+    CHECK(std::abs(b.addHeat(s, 1e9, 5.0) - (273.15 + 1500.0)) < 1e-9);
+    CHECK(b.memberFire(s).strength < 0.05);
+}
