@@ -1,0 +1,82 @@
+# The building kit (docs/kit.md): each test-block building's facade from across the street and up close, then glass,
+# cladding and members breaking: a charge on the walk-up's front, and the 10-storey tower cut along one side
+# (side_cut.txt). Run offscreen: tools/game.sh -DcScriptFile=$PWD/tools/scripts/kit_shots.txt
+waitshaders 900
+wait 3
+cam -45 -45 22 -14 45
+wait 2
+shot kit_overview
+# Walkup5 (1900s tenement): front at y -5.9, outward +y.
+cam -40 14 1.7 15 -90
+wait 1.5
+shot kit_walkup_street
+cam -42 -1.5 2.0 14 -70
+wait 1.5
+shot kit_walkup_close
+# Tower30 (1930s masonry): front at y 27.
+cam 100 170 25 12 -90
+wait 1.5
+shot kit_tower30_far
+cam 92 36 1.7 12 -75
+wait 1.5
+shot kit_tower30_base
+cam 100 62 108 2 -90
+wait 1.5
+shot kit_tower30_crown
+# Tower10 (1960s curtain wall): front at y 18; Concrete10 (modern) across the street, back at y 62.
+cam 0 55 1.7 18 -90
+wait 1.5
+shot kit_tower10_street
+cam -6 22.5 1.7 12 -70
+wait 1.5
+shot kit_tower10_close
+cam 0 25 1.7 18 90
+wait 1.5
+shot kit_concrete10_street
+cam 6 57.5 1.7 12 110
+wait 1.5
+shot kit_concrete10_close
+# Block12 (1970s precast flats): front at y 96.
+cam 60 130 1.7 15 -90
+wait 1.5
+shot kit_block12_street
+cam 54 101 1.7 12 -70
+wait 1.5
+shot kit_block12_close
+# A charge on the walk-up's front (as c4_walkup.txt): its windows and the glass round it go.
+cam -40 -4.5 1.5 0 -90
+aim 3 0 1 0
+target
+tool 7
+use 0.1
+use 0.1
+cam -46.5 2.5 3 -12 -52
+wait 0.5
+alt
+wait 0.1
+shot kit_walkup_blast_a
+wait 0.4
+shot kit_walkup_blast_b
+wait 1.5
+shot kit_walkup_blast_c
+debrisinfo
+# Tower10 cut along its +x side: the line over the cut comes down, racking the curtain wall round it.
+cam 60 0 1.7 16 180
+wait 1
+cutrange 0 3 4 0 4 0 0
+wait 1
+shot kit_tower10_cut_1s
+wait 2
+shot kit_tower10_cut_3s
+wait 3
+shot kit_tower10_cut_6s
+debrisinfo
+cam 30 -20 1.7 2 150
+wait 0.5
+shot kit_tower10_debris
+waitrest 120
+cam 60 0 1.7 16 180
+wait 1
+shot kit_tower10_rest
+debrisinfo
+quit

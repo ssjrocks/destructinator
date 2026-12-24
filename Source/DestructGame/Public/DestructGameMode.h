@@ -115,7 +115,7 @@ private:
     TArray<FString> Script;
     int32 Next = 0;
     double WaitUntil = 0;
-    enum class EWait : uint8 { Time, Rest, Shaders, Report, Record };
+    enum class EWait : uint8 { Time, Rest, Shaders, Report, Record, City };
     bool bReportAnswered = false;
     EWait WaitFor = EWait::Time;
     double LastRealTime = 0;

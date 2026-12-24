@@ -268,6 +268,10 @@ void ADestructGameMode::RunCommands() {
                 if (GIsDumpingMovie > 0) return;
                 FApp::SetUseFixedTimeStep(false);
                 UE_LOG(LogDestructScript, Log, TEXT("DcScript: recording done"));
+            } else if (WaitFor == EWait::City) {
+                const ADestructCity* City = ADestructCity::Get(GetWorld());
+                if (City && City->IsDesigning()) return;
+                UE_LOG(LogDestructScript, Log, TEXT("DcScript: city buildings designed; %d live"), City ? City->LiveCount() : 0);
             } else if (WaitFor == EWait::Shaders) {
                 if (GShaderCompilingManager && GShaderCompilingManager->GetNumRemainingJobs() > 0) return;
                 UE_LOG(LogDestructScript, Log, TEXT("DcScript: shaders compiled"));
@@ -304,6 +308,9 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("waitrest") && A.Num() == 2) {
         WaitUntil = Now + F(1);
         WaitFor = EWait::Rest;
+    } else if (Cmd == TEXT("citywait") && A.Num() == 2) {  // until the city's breakable buildings wanted are live
+        WaitUntil = Now + F(1);
+        WaitFor = EWait::City;
     } else if (Cmd == TEXT("waitshaders") && A.Num() == 2) {
         WaitUntil = Now + F(1);
         WaitFor = EWait::Shaders;
@@ -608,6 +615,8 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
         return RunUi(A);
     } else if (Cmd.StartsWith(TEXT("archetype"))) {  // buildings from map records (DestructBuilding.h)
         if (!ADestructBuilding::RunCommand(GetWorld(), A)) return false;
+    } else if (Cmd.StartsWith(TEXT("city")) && Cmd != TEXT("city")) {  // breakable city buildings (DestructCity.h)
+        if (!ADestructCity::RunCommand(GetWorld(), A)) return false;
     } else if (Cmd == TEXT("city")) {
         const ADestructCity* City = ADestructCity::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), City ? *City->Describe(Player) : TEXT("city none"));

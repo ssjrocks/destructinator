@@ -6,6 +6,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "DestructKit.h"
 #include "GameFramework/Actor.h"
 
 #include <vector>
@@ -16,12 +17,14 @@ class UBoxComponent;
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UStaticMesh;
+struct FDestructFacade;
 
 namespace dc::physics {
 struct FrozenBox;
 }  // namespace dc::physics
 namespace dc::structure {
 class DynamicFrame;
+struct DynamicSettings;
 struct DynamicEvent;
 struct Tower;
 struct Walkup;
@@ -42,6 +45,18 @@ enum class EDestructSystem : uint8 {
     ConcreteFrame,  // reinforced-concrete columns and beams cast with the slabs (modern mid-rise)
     BrickWalkup,    // load-bearing brick walls and timber joist floors (New York walk-ups of about 1900)
     ConcreteBlock,  // concrete cross walls and flat slabs: a long block of flats (Europe, 1960s-80s)
+};
+
+// The facade drawn on the frame (DestructFacade.cpp, docs/kit.md).
+UENUM(BlueprintType)
+enum class EDestructFacade : uint8 {
+    Auto,              // the system's own era (below)
+    None,              // the bare frame
+    Tenement1900,      // walk-up: sash windows with brownstone sills and lintels, a shopfront, a pressed-metal cornice
+    Masonry1930s,      // steel tower of 20 storeys or more: limestone piers, brick spandrels, steel windows, granite base
+    CurtainWall1960s,  // lower steel tower: bronze mullions, vision and spandrel glass
+    GlassModern,       // concrete tower: slab-edge bands and floor-to-ceiling glass
+    Precast1970s,      // block of flats: precast panels, aluminium windows
 };
 
 UCLASS()
@@ -67,6 +82,8 @@ public:
     float Span = 9.f;
     UPROPERTY(EditAnywhere, Category = "Building", meta = (ClampMin = 3, ClampMax = 6, Units = "m"))
     float StoreyHeight = 4.f;
+    UPROPERTY(EditAnywhere, Category = "Building")
+    EDestructFacade Facade = EDestructFacade::Auto;
 
     // Simulated time per frame is capped here: if the solver can't keep up, the building runs slow
     // rather than taking ever longer frames.
@@ -81,6 +98,11 @@ public:
     TObjectPtr<UInstancedStaticMeshComponent> Slabs;
     UPROPERTY(VisibleAnywhere, Category = "Building")
     TObjectPtr<UInstancedStaticMeshComponent> NotchParts;  // what is beyond and in each notch (MarkDamage)
+    // The facade's parts, one component for each kit mesh it uses (FDestructFacade::kMeshes).
+    UPROPERTY(VisibleAnywhere, Category = "Building")
+    TArray<TObjectPtr<UInstancedStaticMeshComponent>> FacadeParts;
+    EDestructFacade FacadeStyle() const;  // Facade, with Auto resolved
+    int32 NumFacadeParts() const;         // standing (tests)
 
     // --- Used by tools, the HUD and test scripts -------------------------------------------------
     // The member a hit on this building landed on, or INDEX_NONE.
@@ -152,6 +174,13 @@ public:
     // once, which takes from milliseconds (a walk-up) to tens of seconds (a supertall). Returns false, with the
     // reason logged, if the building couldn't be designed.
     bool SetBuildingRecord(const dc::map::BuildingRecord& Record);
+    // The same with a design made elsewhere (the city designs on worker threads, docs/maps.md), and optionally its
+    // frame already set up by PrepareFrame, which BeginPlay then takes as it is.
+    bool SetArchetypeDesign(TSharedPtr<dc::structure::ArchetypeBuilding> Design,
+                            TSharedPtr<dc::structure::DynamicFrame> Prepared = nullptr);
+    // The frame BeginPlay makes of a design (its static equilibrium, then 0.2 s settled), on any thread: the slow part
+    // of spawning one (a brick building's stiff walls take the 0.2 s in small steps, 80-130 ms).
+    static TSharedPtr<dc::structure::DynamicFrame> PrepareFrame(const dc::structure::ArchetypeBuilding& Design);
     // Where the design stands: its grid's corner in map metres as DcConvert's ToUE takes them (x east, y north, the
     // record's groundZ), turned by the grid's yaw. Identity without a record.
     FTransform ArchetypeTransform() const;
@@ -203,6 +232,8 @@ protected:
     virtual void OnConstruction(const FTransform& Transform) override;
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
+    // Destroyed (a city building going back to massing): its boxes leave the debris world with it.
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
     void Design();
@@ -220,10 +251,18 @@ private:
     void SpawnMemberDebris(int32 Member, const dc::structure::DynamicEvent& Ev);
     int32 SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, EDestructMaterial Material,
                       const FVector& Spin = FVector::ZeroVector);
+    // A piece drawn as one of the kit's meshes (DestructKit.h); World is still its box, which is what collides.
+    int32 SpawnDebris(const FTransform& World, double MassKg, const FVector& Velocity, const FKitLook& Look, EKitMesh Shape,
+                      const FVector& Spin = FVector::ZeroVector);
+    // The same at the end of the frame (ADestructDebris::AddPieceLater): no wait for the debris step.
+    void SpawnDebrisLater(const FTransform& World, double MassKg, const FVector& Velocity, const FKitLook& Look, EKitMesh Shape,
+                          const FVector& Spin, float LifeS = 0.f);
     int32 HandleEvents();  // spawns debris for the members gone; returns how many
     // Splits a piece of a member (component space, its own scale in m) that the breach reaches into fragments, those
     // within the breach thrown out; false if the breach doesn't reach it.
-    bool SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat);
+    // Cells are drawn as Shape (brickwork as a few bricks with its courses across local axis UpIdx, the rest as broken
+    // chunks).
+    bool SpawnBreached(const FTransform& Piece, double Kg, const FVector& Vel, EDestructMaterial Mat, int32 UpIdx = 2);
     struct FBreach {
         FVector At = FVector::ZeroVector;  // component space, cm
         double RadiusCm = 0, ChargeKg = 0;
@@ -237,6 +276,9 @@ private:
     TSharedPtr<dc::structure::Block> BlockDesign;
     TSharedPtr<dc::structure::ArchetypeBuilding> ArchetypeDesign;  // from a map record: kept through Design()
     TSharedPtr<dc::structure::DynamicFrame> Frame;
+    TSharedPtr<dc::structure::DynamicFrame> PreparedFrame;  // SetArchetypeDesign's, until BeginPlay
+    static dc::structure::DynamicSettings FrameSettings();
+    static void Settle(dc::structure::DynamicFrame& F);
     FVector Centre = FVector::ZeroVector;  // core coordinates of the building's centre, m
 
     TArray<int32> MemberFirst;     // first instance of each member
@@ -323,6 +365,16 @@ private:
     void DrawStrips(int32 Panel, const FTransform& T);
     TArray<uint32> DebrisNodes;  // nodes carrying debris as added mass
     double DebrisMass = 0;       // kg, all of it
+
+    // The kit's look of each member's instances as built (surface and pattern frame, DestructKit.h); the colour is
+    // MemberLook's.
+    TArray<FKitLook> InstanceLook;
+    void WriteLook(UInstancedStaticMeshComponent* C, int32 Instance, const FKitLook& Look) const;
+    // Frame's look with MemberLook's colour (and its plain surface when utilisation is shown).
+    static FKitLook WithColour(const FKitLook& Frame, const float* Colour);
+    EKitSurface MemberSurface(int32 Member) const;
+    friend struct FDestructFacade;
+    TSharedPtr<FDestructFacade> Facades;
 
     UPROPERTY()
     TObjectPtr<UStaticMesh> Cube;

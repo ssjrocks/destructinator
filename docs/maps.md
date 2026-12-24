@@ -161,6 +161,104 @@ Found while building it (Unreal 5.9):
   `UDestructCityMesh` returns a hash of its colliding triangles.
 - Triangles keep the map's counter-clockwise order: `ToWorld`'s y flip and Unreal's left-handed view cancel.
 
+## Breakable buildings
+
+Any building on a city map can be broken. Until the player has business with it, a building is massing: prisms of
+its footprint (or its parts) in its tile's massing mesh. A building goes live when the player comes within 60 m of
+its footprint (`dc.City.LiveRadius`), aims at it from up to 400 m (as far as the tools reach; a live one is found
+through the debris world's boxes, since its members have no collision of their own), or when a building coming down
+is within three quarters of its own height of it (at least 15 m: a progressive collapse spreads its rubble about half
+its height round it). The city then designs its structure from its record on a thread of its own
+(`designArchetype`, docs/archetypes.md; two at once, `dc.City.DesignThreads`), the most wanted first, and swaps an
+`ADestructBuilding` in for the massing: the building is spawned where the design stands (`SetArchetypeDesign`,
+`ArchetypeTransform`) and in the same frame its tile's massing mesh is rebuilt without it, its collision cooked on a
+worker while the old collision stays. Up to 8 buildings are live at once (`dc.City.MaxLive`); one a collapse may
+reach goes live past that, up to 16. An untouched building at rest that nothing has wanted for 5 s goes back to
+massing and keeps its design for the next time; a damaged one stays live. `dc.City.Breakable 0` turns it off (and
+sends the untouched ones back).
+
+On a city map the debris world has no flat ground, only a floor 100 m down for what gets past the city's. The ground
+tiles round the player, each vehicle, what the spawn menu places and each live building (each 250 m tile's terrain,
+streets, sidewalks and kerbs as one fixed triangle mesh; `ADestructDebris::CoverGround`,
+`ADestructCity::CoverDebrisGround`) and the massing of every
+building within reach of a live one go into it as mesh solids (`ADestructDebris::AddMeshSolid`,
+`DebrisWorld::addMeshSolid`), so rubble lands on the street, the terrain and the buildings next door; a building going
+live takes its massing's solid out and one going back puts it in again. A mesh solid is solid from one side only, so
+each triangle is turned to face the way its normals do, and vertices within 1 mm are made one so that neighbouring
+triangles share their edges (debris catches on a seam). A destroyed `ADestructBuilding` takes its boxes out of the
+debris world with it.
+
+A live building's frame stands on level ground at its record's ground height, the lowest ground round it, while the
+terrain under its footprint follows the slope (on Bryant Park up to 1.9 m higher at the back of the 6-storey
+building). So when a building goes live its footprint is levelled in its tiles' terrain, as a real building's ground
+floor is cut into a slope, and so is the ground round it out to 1.5 m, as an excavation is dug wider than its walls: the
+members on the outline are centred on it, and at a corner most of a column lies outside it. Without the margin, a
+corner column of that building, cut free, lay 1.4 m into the hillside behind the mesh's one-sided faces and fell
+through it to the floor 100 m down, in 3 of 3 runs. The grid's triangles that the levelled ground's edge crosses are
+split down to 25 cm and every vertex in it is set to the floor, which keeps the mesh closed, with a steep band 25 cm
+wide for the cut (tiles with 8 footprints levelled have up to 29 000 triangles, from 25 000). The tile's
+terrain section and its debris solid are made again on a worker thread, and the old ones stay until the new are in.
+The footprint stays levelled after the building goes back to massing.
+
+Script commands (map metres): `citybuilding X Y` makes the building at that point live and keeps it so,
+`citycut X Y S0 S1` cuts every column and wall of its storeys S0 to S1 (0 the ground storey), `cityaim X Y S` stands
+the player on the ground 1.2 m outside its nearest standing column of storey S and aims at it, `citydebris X Y R [Z]`
+logs the debris within R m against all of it and what lies under world height Z m (20 m below the map's origin unless
+given, which only what went through the ground reaches), `cityinfo` each live building's state (at rest, members damaged or gone, the
+frame's mass and how far its centre has moved since it went live) and the swap counts and times, and `citywait S`
+waits until the designs asked for are live and their ground is made. `tools/scripts/city_break.txt` (in
+`tools/test_game.sh`) first has a sedan stand on West 40th Street on Bryant Park and drive off along it on the mesh
+ground. Then the player burns into a ground-storey column of the 6-storey building of 1930 on the south side of that
+street with the thermal lance for 3 s, from the sidewalk 1.0 m away (one member damaged), and the building is brought
+down by cutting its two lowest storeys; the test checks that it falls, that its neighbours stand and that its pile
+comes to rest on the street and its own site, none of it through the ground. `bench_city_live.txt` measures Midtown's frame time with buildings live round the player.
+
+Measured on Bryant Park (headless, from the script's start on the park side of West 40th Street): 8 buildings go
+live round the player, each
+designed in 0.03-0.9 s (a 4-storey brick building 0.13 s, the 23-storey hotel 0.9 s, a 33-storey flat slab of 2018
+8.7 s). The design thread also sets up the building's frame as `ADestructBuilding::BeginPlay` would
+(`PrepareFrame`: its static equilibrium, then 0.2 s settled), which was most of the spawn: before, spawning took
+6-40 ms for steel frames (half the static solve, half the 0.2 s) and 90-140 ms for brick buildings (80-130 ms of it
+the 0.2 s, whose stiff walls take small steps); now 1-11 ms. Rebuilding a tile's massing and the massing's debris
+solids takes 1-2 ms more (up to 6.5 ms in Midtown). Levelling a footprint is the slow part, so it waits: the tile's
+terrain and its welded debris mesh are made on a worker (4-9 ms; Midtown's tiles of up to 30 000 triangles, up to
+21 ms), and in later frames its terrain section goes in (2-3 ms) and then its debris solid (3-7 ms; up to 18 ms in
+Midtown with the PC's other jobs running, as Jolt builds the mesh on the game thread). With the 1.5 m margin, measured
+on Bryant Park with the PC loaded (load average 20-26 from other test runs), a worker took up to 22 ms, a terrain
+section up to 13 ms and a debris solid up to 25 ms; these were not measured again unloaded. Cut through its two lowest storeys, the 6-storey building's frame comes down 13 m and its 8
+neighbours stand untouched, in each of the runs below. In 5 runs with its footprint levelled, its 113-157 t of debris
+(177-199 pieces) all lay within 40 m of it on the street and its site, and everything was at rest 23-34 s after the
+cut (in 3 more with the 1.5 m margin and the city's ground over main's floor: 131-140 t, 187-194 pieces, all within
+40 m, none through the ground, at rest 20-24 s after the cut); before the footprint was levelled, in 2 of 3 runs the wreck was still moving 2 minutes after the cut, waking
+under the debris on the sloping ground above it. The sedan on the street's mesh stands with its wheels down (tilted
+5.7 degrees, as the street's cross slope there is 5.2) and reaches 47 km/h in 4 s flat out, 28 m along the street.
+A live building at rest costs no simulation time (0.00 ms a frame for all 8).
+
+Measured on Midtown (`bench_city_live.txt`, offscreen at 1920x1080 on the RTX 5080, 2026-12-24), 8 s each with every
+building massing, then with the buildings round the player live and at rest, then massing again:
+
+| Where | Live | GPU ms, massing / live / massing again | Frame ms p50, the same |
+|---|---|---|---|
+| 42nd Street at Fifth Avenue, looking east | 8 | 11.9 / 5.5 / 12.0 | 12.2 / 11.7 / 15.1 |
+| Fifth Avenue, looking north | 7 | 11.4 / 6.8 / 12.0 | 39.3 / 7.7 / 12.7 |
+
+The GPU draws the live buildings faster than their massing: their frames have no walls yet, which is probably most
+of it (not checked), and will change with the era facades. The frame times, set by the game and render threads,
+went with the PC's other jobs (its load average rose from 16 to 44 on 24 threads during the run; the first Fifth
+Avenue bench came at the worst of it), so they show no cost of their own for the live buildings; with all 7 at rest
+on Fifth Avenue their simulation took 0.00 ms a frame. (On 42nd Street two of the 8 went live during the bench and
+were still settling, up to 23 ms of simulation a frame, from a gap in `citywait` since closed.) Designs took up to
+6 s for most buildings and 74-139 s for the biggest towers round Fifth Avenue under that load (a 36-storey tower of
+2002 with 9864 members took 105 s in a quieter run); until its design is done a tower stays massing.
+
+Not yet: the structure is the archetype's, a rectangular grid fitted to the footprint's main axis, so a building with
+setbacks or an odd footprint changes shape when it goes live, and live buildings look like the test block's frames
+until the era facades of the building look (PR #9) are on them. Designs are made on demand, and a big tower's takes
+minutes; storing them with the map (which needs a way to save archetype models) would make towers ready at once.
+Jolt builds each ground tile's mesh solid on the game thread (3-18 ms a tile); building it on a worker would take the
+last hitch out of going live. `car spawn` puts a car's wheels at world height 0, which on a city map can be under the
+street (West 40th Street is at -0.66 m, so the test's car drops 0.7 m onto it).
+
 ## Licence
 
 The maps are derived from OpenStreetMap, so each `maps/*.dcmap` is a Derivative Database under the Open Database

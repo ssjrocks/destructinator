@@ -40,12 +40,19 @@ public:
     // The world's debris actor, spawned on first use (game worlds only).
     static ADestructDebris* Get(UWorld* World);
 
-    // A falling box: World's scale is its size in metres along its own axes (the engine's 1 m cube, scaled).
-    // Look: base colour RGB, metallic, roughness, as M_Structure reads from instance data.
-    // SpinRadS: angular velocity, rad/s, in world axes.
-    // Returns its slot, or INDEX_NONE.
+    // A falling box: World's scale is its size in metres along its own axes (the 1 m unit, scaled).
+    // Look: the kit's instance data (FKitLook, DestructKit.h); the first five (base colour RGB, metallic, roughness) are
+    // enough. SpinRadS: angular velocity, rad/s, in world axes. Shape: the kit mesh it is drawn as (EKitMesh; the box
+    // is still what collides). Returns its slot, or INDEX_NONE.
     int32 AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
-                   const FVector& SpinRadS = FVector::ZeroVector);
+                   const FVector& SpinRadS = FVector::ZeroVector, int32 Shape = 0);
+    // AddPiece at the end of this frame, in this actor's tick: AddPiece now waits for the step running alongside the
+    // buildings' (StepsAlongside), this doesn't. For debris that may as well fall a frame later: a facade's glass and
+    // cladding, which Describe counts apart from the frames' debris.
+    // LifeS > 0: glass, which shatters into fragments too small to keep at the first thing it hits: it goes as soon as
+    // its velocity shows a hit (more than free fall changes it), or LifeS after it is added at the latest.
+    void AddPieceLater(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
+                       const FVector& SpinRadS, int32 Shape, float LifeS = 0.f);
     // Each AddPiece numbers its piece: a slot's serial tells it from a later piece put in the same slot.
     uint32 PieceSerial(int32 Slot) const { return Serials.IsValidIndex(Slot) ? Serials[Slot] : 0; }
     // Takes away the piece AddPiece put in Slot with that serial; false if it's gone (or the slot holds another).
@@ -56,15 +63,17 @@ public:
     // at z = 0. SetGround puts these boxes in its place (World as for AddPiece), with a slab 20 km across under them
     // whose top is at FloorZ (cm), to catch what gets past them; the basin's hole (ADestructWater) is made so.
     void SetGround(TArrayView<const FTransform> Boxes, double FloorZ);
-    // On a city map (ADestructCity) the ground follows its terrain: tiles 4 m square, each fitted to the ground drawn
-    // at its corners (sidewalks and kerbs too), laid round At (cm) out to RadiusCm where there are none yet. The tick
-    // lays them round the player and each vehicle as they move; far ones go when there are many. No-op elsewhere.
+    // On a city map (ADestructCity) the ground is the city's own streets, terrain and kerbs, as mesh solids by 250 m
+    // tile (ADestructCity::CoverDebrisGround), put in round At (cm) out to RadiusCm where they aren't yet, over a slab
+    // 100 m down to catch what gets past them. The tick does it round the player and each vehicle as they move.
+    // No-op elsewhere.
     void CoverGround(const FVector& At, double RadiusCm);
-    int32 GroundTiles() const { return Tiles.Num(); }
     // An explosion of KgTnt of TNT at a world location (cm): pieces in reach are thrown (DestructCore's
     // DebrisWorld::applyBlast), except the slots in Skip. Returns how many moved.
     int32 ApplyBlast(const FVector& WorldLocation, double KgTnt, TArray<uint32> Skip = {});
     FString DescribeAwake(int32 N) const;  // up to N awake pieces, one per line (diagnostics)
+    // The pieces whose centre is under world height ZCm: how many, their mass, and up to N of them (where, how big).
+    FString DescribeBelow(double ZCm, int32 N) const;
     FString DescribeSolid(int32 Id) const;  // the pieces touching a solid (diagnostics)
     FString DescribeFar(const FVector& Centre, double RadiusM, int32 N) const;  // pieces far from Centre (cm)
     // Pieces within RadiusM across the ground from Centre (cm): how many, their mass and its centre (cm).
@@ -77,6 +86,10 @@ public:
     void MoveSolid(int32 Id, const FTransform& World);
     // A ball that pushes debris aside (a wrecking ball), centre and radius in cm; moved with MoveSolid.
     int32 AddBallSolid(const FVector& Centre, double RadiusCm);
+    // A fixed triangle mesh the debris lands on (a city's streets and buildings, ADestructCity): world positions (cm)
+    // and three indices a triangle, each solid on the side (b - a) x (c - a) points to (DebrisWorld::addMeshSolid;
+    // neighbours should share their edges' vertices). INDEX_NONE if it couldn't be made.
+    int32 AddMeshSolid(const TArray<FVector>& World, const TArray<int32>& Triangles);
     void RemoveSolid(int32 Id);
     // The nearest member or slab of a building on the line from Start to End (cm), as the debris world has it: what
     // the player aims at (the buildings' meshes have no collision of their own).
@@ -157,12 +170,9 @@ private:
     int32 FlatGround = INDEX_NONE;   // the test block's slab while it's there
     TArray<int32> GroundSolids;      // SetGround's boxes and its floor
     bool bCityGround = false;
-    TMap<FIntPoint, int32> Tiles;    // city ground tiles, by cell (4 m), and their solids
-    TMap<FIntPoint, float> Corners;  // the drawn ground's height at cell corners, cm
-    TMap<TWeakObjectPtr<AActor>, FVector> Followed;  // where the tick last laid tiles round each
+    TMap<TWeakObjectPtr<AActor>, FVector> Followed;  // where the tick last covered the ground round each
     void FollowGround();
     int32 AddGround(const FTransform& World);  // a box of ground: its solid, or INDEX_NONE when full
-    double DrawnGroundZ(double X, double Y) const;  // cm, under a world point on the city
 
     // Shared pointer: it destroys the world with its full type known, wherever the last reference goes.
     TSharedPtr<dc::physics::DebrisWorld> Sim;
@@ -171,8 +181,42 @@ private:
     int32 OrderHead = 0;
     TArray<int32> Changed;       // slots to redraw outside the simulation's own list (added, removed)
 
+    // Each piece is drawn as an instance of its shape's mesh (Shapes[0], Pieces, the plain box).
+    TArray<uint8> SlotShape;  // per slot
+    TArray<int32> SlotInst;   // per slot: its instance in Shapes[SlotShape], INDEX_NONE when it has none
+    struct FLaterPiece {
+        FTransform World;
+        double MassKg;
+        FVector Velocity, Spin;
+        TArray<float, TInlineAllocator<10>> Look;
+        int32 Shape;
+        float LifeS;
+    };
+    struct FExpiry {
+        double Time;
+        int32 Slot;
+        uint32 Serial;
+        FVector3f LastV = FVector3f::ZeroVector;  // m/s (core axes) when last seen
+        bool bSeen = false;
+    };
+    int32 GlassHit = 0, GlassTimed = 0;  // glass gone at a hit, and at its time
+    TArray<FExpiry> Expiring;  // pieces with a lifetime, by slot and serial (a slot may be reused meanwhile)
+    TArray<uint32> SlotSerial; // per slot: AddPiece calls that used it
+    TArray<FLaterPiece> Later;  // AddPieceLater's, added in Tick
+    TArray<uint8> SlotLater;    // per slot: 1 if AddPieceLater's (a facade's: Describe counts them apart)
+    bool bAddingLater = false;
+    struct FShapeInstances {
+        TArray<int32> Slot;  // per instance: the slot it draws, INDEX_NONE when free
+        TArray<int32> Free;
+    };
+    TArray<FShapeInstances> ShapeInstances;
+    UInstancedStaticMeshComponent* ShapeComponent(int32 Shape);
+    void ReleaseInstance(int32 Slot);
+
     UPROPERTY()
     TObjectPtr<UInstancedStaticMeshComponent> Pieces;
+    UPROPERTY()
+    TArray<TObjectPtr<UInstancedStaticMeshComponent>> Shapes;
     UPROPERTY()
     TObjectPtr<UStaticMesh> Cube;
 };
