@@ -34,7 +34,7 @@ ui spawn bus
 cam -50 85 1.0 -12 90
 wait 0.1
 ui spawn truck
-cam 0 40 14 -18 180
+cam -100 50 25 -25 0
 wait 3
 shot spawn_set
 cam -53 40 1.0 0 180

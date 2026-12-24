@@ -439,8 +439,8 @@ void SDestructMenu::AddKeyRows(TSharedRef<SScrollBox> Rows) {
             Rows->AddSlot().Padding(0, 0, 0, 6)
                 [SNew(SBorder).BorderImage(Brush(EBrush::Card)).Padding(FMargin(16, 8))
                      [SNew(SHorizontalBox) +
-                      SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
-                          [SNew(STextBlock).Text(FText::FromString(R.Key)).Font(Font(15)).ColorAndOpacity(TextColour)] +
+                      SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center).Padding(0, 0, 16, 0)
+                          [SNew(STextBlock).Text(FText::FromString(R.Key)).Font(Font(15)).ColorAndOpacity(TextColour).AutoWrapText(true)] +
                       SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                           [SNew(SBox).WidthOverride(330)[SNew(STextBlock)
                                                              .Text(FText::FromString(R.Value))

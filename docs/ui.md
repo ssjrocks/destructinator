@@ -128,6 +128,9 @@ Data, USGS and the rest, docs/maps.md) are listed under Map data.
 
 ## Spawn menu
 
+![The Vehicles tab; a vehicle of each kind and the tanks put down in the test block; a sedan put down on West 42nd
+Street, Bryant Park; the key list (F1)](images/spawn-menu.jpg)
+
 B opens it; four tabs, each a list of cards with real sizes, and Remove last and Remove all (`UDestructSpawner`):
 
 - **Props**, with real dimensions and masses (`DestructProps.cpp` gives the sources): a 1 m concrete block (2400 kg),
