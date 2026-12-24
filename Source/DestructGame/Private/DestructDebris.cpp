@@ -446,11 +446,7 @@ int32 ADestructDebris::AddMeshSolid(const TArray<FVector>& World, const TArray<i
     for (const FVector& P : World) V.emplace_back(float(P.X / 100.0), float(P.Y / 100.0), float(P.Z / 100.0));
     std::vector<std::uint32_t> I(Triangles.Num());
     for (int32 K = 0; K < Triangles.Num(); ++K) I[K] = static_cast<std::uint32_t>(Triangles[K]);
-#if 0  // DebrisWorld::addMeshSolid: coming on main
     const uint32 Id = W().addMeshSolid(V, I, dc::physics::SolidKind::Ground);
-#else
-    const uint32 Id = UINT32_MAX;
-#endif
     if (Id == UINT32_MAX) return INDEX_NONE;
     if (SolidOwner.Num() <= int32(Id)) SolidOwner.SetNum(Id + 1);
     SolidOwner[Id] = {};

@@ -72,6 +72,28 @@ constexpr double kForget = 5.0;      // s: an untouched building no longer wante
 constexpr double kCell = 25.0;       // m: cells of the building lookup
 
 FVector2D MapOf(const FVector& World) { return FVector2D(World.X / 100.0, -World.Y / 100.0); }
+// Triangles (world positions with a normal each, three a triangle) as the debris world's mesh solids want them: each
+// facing (b - a) x (c - a) the way its normals do, and vertices within 1 mm made one, so neighbours share edges.
+void DebrisMesh(const TArray<FVector>& V, const TArray<FVector>& N, const TArray<int32>& T, TArray<FVector>& OutV,
+                TArray<int32>& OutT) {
+    TMap<FIntVector, int32> Welded;
+    auto Index = [&](int32 K) {
+        const FVector& P = V[K];
+        const FIntVector Q(FMath::RoundToInt(P.X * 10.0), FMath::RoundToInt(P.Y * 10.0), FMath::RoundToInt(P.Z * 10.0));
+        if (const int32* Found = Welded.Find(Q)) return *Found;
+        return Welded.Add(Q, OutV.Add(P));
+    };
+    for (int32 K = 0; K + 2 < T.Num(); K += 3) {
+        int32 A = T[K], B = T[K + 1], C = T[K + 2];
+        const FVector Cross = FVector::CrossProduct(V[B] - V[A], V[C] - V[A]);
+        if (N.IsValidIndex(A) && N.IsValidIndex(B) && N.IsValidIndex(C) && FVector::DotProduct(Cross, N[A] + N[B] + N[C]) < 0)
+            Swap(B, C);
+        const int32 IA = Index(A), IB = Index(B), IC = Index(C);
+        if (IA == IB || IB == IC || IA == IC) continue;  // under a millimetre across
+        OutT.Append({IA, IB, IC});
+    }
+}
+
 double BoxDistance(const FBox2D& B, const FVector2D& P) {
     const double DX = FMath::Max3(B.Min.X - P.X, 0.0, P.X - B.Max.X), DY = FMath::Max3(B.Min.Y - P.Y, 0.0, P.Y - B.Max.Y);
     return FMath::Sqrt(DX * DX + DY * DY);
@@ -1468,19 +1490,23 @@ void ADestructCity::AddDebrisGround(const FBox2D& Around) {
         Live->GroundInDebris.Add(T);
         UProceduralMeshComponent* C = GroundTiles[T];
         const FTransform& X = C->GetComponentTransform();
-        TArray<FVector> V;
-        TArray<int32> Tri;
+        TArray<FVector> V, N, WV;
+        TArray<int32> Tri, WT;
         for (int32 S = 0; S < C->GetNumSections(); ++S) {
             const FProcMeshSection* Sec = C->GetProcMeshSection(S);
             if (!Sec || !Sec->bEnableCollision) continue;
             const int32 Base = V.Num();
-            for (const FProcMeshVertex& PV : Sec->ProcVertexBuffer) V.Add(X.TransformPosition(PV.Position));
+            for (const FProcMeshVertex& PV : Sec->ProcVertexBuffer) {
+                V.Add(X.TransformPosition(PV.Position));
+                N.Add(X.TransformVectorNoScale(PV.Normal));
+            }
             for (const uint32 Ix : Sec->ProcIndexBuffer) Tri.Add(Base + int32(Ix));
         }
         const double T0 = FPlatformTime::Seconds();
-        const int32 Id = D->AddMeshSolid(V, Tri);
-        UE_LOG(LogDestructCity, Log, TEXT("city: ground tile %d in the debris world (%d triangles, %.1f ms)%s"), T,
-               Tri.Num() / 3, (FPlatformTime::Seconds() - T0) * 1000.0, Id == INDEX_NONE ? TEXT(", failed") : TEXT(""));
+        DebrisMesh(V, N, Tri, WV, WT);
+        const int32 Id = D->AddMeshSolid(WV, WT);
+        UE_LOG(LogDestructCity, Log, TEXT("city: ground tile %d in the debris world (%d triangles, %d vertices, %.1f ms)%s"), T,
+               WT.Num() / 3, WV.Num(), (FPlatformTime::Seconds() - T0) * 1000.0, Id == INDEX_NONE ? TEXT(", failed") : TEXT(""));
     }
 }
 
@@ -1491,15 +1517,17 @@ void ADestructCity::AddDebrisMassing(int32 I) {
     TMap<int32, FCityBuf> Bufs;
     AddMassing(I, Bufs);
     const FTransform& X = GetActorTransform();
-    TArray<FVector> V;
-    TArray<int32> Tri;
+    TArray<FVector> V, N, WV;
+    TArray<int32> Tri, WT;
     for (const auto& KV : Bufs) {
         const int32 Base = V.Num();
         for (const FVector& P : KV.Value.V) V.Add(X.TransformPosition(P));
+        for (const FVector& Nv : KV.Value.N) N.Add(X.TransformVectorNoScale(Nv));
         for (const int32 Ix : KV.Value.T) Tri.Add(Base + Ix);
     }
-    if (Tri.Num() == 0) return;
-    Live->Entries.FindOrAdd(I).DebrisSolid = D->AddMeshSolid(V, Tri);
+    DebrisMesh(V, N, Tri, WV, WT);
+    if (WT.Num() == 0) return;
+    Live->Entries.FindOrAdd(I).DebrisSolid = D->AddMeshSolid(WV, WT);
 }
 
 void ADestructCity::RemoveDebrisMassing(int32 I) {
