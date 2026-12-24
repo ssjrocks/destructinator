@@ -389,8 +389,8 @@ FString ADestructDebris::Describe() const {
     // The frames' debris (what the test scripts count), then the facades' glass and cladding.
     int32 Facades = 0;
     for (int32 S = 0; S < FMath::Min<int32>(SlotLater.Num(), int32(Sim->slotCount())); ++S) Facades += SlotLater[S] && Sim->hasPiece(S);
-    return FString::Printf(TEXT("%d debris pieces, %u moving, centres at %.2f to %.2f m, fastest %.2f m/s (all pieces); and %d of facades"),
-                           int32(Sim->pieceCount()) - Facades, Sim->activePieces(), Lo, Hi, V, Facades);
+    return FString::Printf(TEXT("%d debris pieces, %u moving, centres at %.2f to %.2f m, fastest %.2f m/s (all pieces); and %d of facades (glass: %d gone at a hit, %d at its time)"),
+                           int32(Sim->pieceCount()) - Facades, Sim->activePieces(), Lo, Hi, V, Facades, GlassHit, GlassTimed);
 }
 
 void ADestructDebris::AddPieceLater(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
@@ -427,14 +427,28 @@ void ADestructDebris::Tick(float DeltaSeconds) {
     if (!Expiring.IsEmpty()) {
         const double T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
         for (int32 K = 0; K < Expiring.Num();) {
-            const FExpiry E = Expiring[K];
-            if (E.Time > T) {
+            FExpiry& E = Expiring[K];
+            const bool bLive = SlotSerial.IsValidIndex(E.Slot) && SlotSerial[E.Slot] == E.Serial && W().hasPiece(uint32(E.Slot));
+            bool bGo = !bLive || E.Time <= T;
+            if (!bGo) {
+                // Falling free, only gravity (down) and a little drag change its velocity: a sideways change of over
+                // 1 m/s, or an upward one of over 0.5 m/s, is something it hit.
+                const Eigen::Vector3d V = W().velocity(uint32(E.Slot));
+                const FVector3f Now(float(V.x()), float(V.y()), float(V.z()));
+                if (E.bSeen) {
+                    const FVector3f D = Now - E.LastV;
+                    bGo = D.Z > 0.5f || FVector2f(D.X, D.Y).SizeSquared() > 1.0f;
+                }
+                E.LastV = Now, E.bSeen = true;
+            }
+            if (!bGo) {
                 ++K;
                 continue;
             }
-            if (SlotSerial.IsValidIndex(E.Slot) && SlotSerial[E.Slot] == E.Serial && W().hasPiece(uint32(E.Slot))) {
+            if (bLive) {
                 W().removePiece(uint32(E.Slot));
                 Changed.Add(E.Slot);
+                ++(E.Time <= T ? GlassTimed : GlassHit);
             }
             Expiring.RemoveAtSwap(K, EAllowShrinking::No);
         }

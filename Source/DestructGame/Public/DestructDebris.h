@@ -49,8 +49,8 @@ public:
     // AddPiece at the end of this frame, in this actor's tick: AddPiece now waits for the step running alongside the
     // buildings' (StepsAlongside), this doesn't. For debris that may as well fall a frame later: a facade's glass and
     // cladding, which Describe counts apart from the frames' debris.
-    // LifeS > 0: it goes that long after it is added (glass that shatters into fragments too small to keep when it
-    // lands).
+    // LifeS > 0: glass, which shatters into fragments too small to keep at the first thing it hits: it goes as soon as
+    // its velocity shows a hit (more than free fall changes it), or LifeS after it is added at the latest.
     void AddPieceLater(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
                        const FVector& SpinRadS, int32 Shape, float LifeS = 0.f);
     // An explosion of KgTnt of TNT at a world location (cm): pieces in reach are thrown (DestructCore's
@@ -152,7 +152,10 @@ private:
         double Time;
         int32 Slot;
         uint32 Serial;
+        FVector3f LastV = FVector3f::ZeroVector;  // m/s (core axes) when last seen
+        bool bSeen = false;
     };
+    int32 GlassHit = 0, GlassTimed = 0;  // glass gone at a hit, and at its time
     TArray<FExpiry> Expiring;  // pieces with a lifetime, by slot and serial (a slot may be reused meanwhile)
     TArray<uint32> SlotSerial; // per slot: AddPiece calls that used it
     TArray<FLaterPiece> Later;  // AddPieceLater's, added in Tick

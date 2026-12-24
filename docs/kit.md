@@ -99,13 +99,17 @@ Glass falls as `GlassShard` debris, by the camera's distance (what can be seen b
 15 m, two within 40 m, one within 100 m, none further. A blast throws them by its impulse over the pane's mass per
 area. Within 30 m frames and bars fall in lengths up to 2.5 m and cladding in pieces of about 0.8 m (stone and
 terracotta as lumps, brick as clusters); further off, bars whole, cladding in 2 m pieces, and a curtain wall panel's
-mullions and transoms together, as the grid they are bolted into (one piece, drawn as a frame: a thousand separate
-4-9 m bars on a fallen tower's pile kept it from ever coming to rest). A building's facade
+mullions and transoms together, as the grid they are bolted into, folded into a bundle as long as its longest bars
+and 0.6 x 0.3 m across (one piece, drawn as a frame: a thousand separate 4-9 m bars on a fallen tower's pile kept it
+from ever coming to rest). A building's facade
 throws at most 120 shards and 60 pieces a frame (the rest wait for the next) and 800 shards and 1000 pieces in all.
 The pieces are added at the end of the frame (`ADestructDebris::AddPieceLater`), so breaking never makes the
-buildings wait for the debris step running alongside them. A shard lasts as long as its fall to the ground and 1.5 s
-more: glass landing from a height shatters into fragments too small to keep, and thousands of thin shards lying on
-a pile kept shifting its load, so the pile never came to rest. The script command `debrisinfo` counts the frames'
+buildings wait for the debris step running alongside them. A shard shatters at the first thing it hits into fragments too
+small to keep: the debris world drops it as soon as its velocity changes by more than falling does (over 1 m/s
+sideways or 0.5 m/s upward), or once it has had time to fall to the ground and 1.5 s more at the latest. Kept as
+rigid glass plates until they reached the ground, they knocked the collapsing frame about and left piles that took
+several times as long to come to rest. `debrisinfo` ends with how many went at a hit and how many at their time;
+`dc.FacadeDebris` (1 glass, 2 frames and cladding, 3 both, 0 none) leaves kinds out, to see what each costs. The script command `debrisinfo` counts the frames'
 debris first (what `tools/test_game.sh` checks) and the facades' apart.
 
 ## Frame time

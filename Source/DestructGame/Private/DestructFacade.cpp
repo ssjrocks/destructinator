@@ -715,9 +715,10 @@ void FDestructFacade::Shatter(const FPart& Pt, int32 Index, const FTransform& T,
             const FVector Spread = FVector(Hash(H, 6) - 0.5, Hash(H, 7) - 0.5, Hash(H, 8) - 0.5) * 60.0 + EY * (30.0 * Hash(H, 9));
             const FVector Spin = FVector(Hash(H, 10) - 0.5, Hash(H, 11) - 0.5, Hash(H, 12) - 0.5) * 12.0;
             const double Kg = SX * SY * ArealKg;
-            // Falling glass shatters where it lands into fragments too small to keep: it goes once it has fallen to the
-            // ground (h + vz t - g t^2 / 2 = 0) and had a moment to tumble. (Left lying, thousands of thin shards on a pile
-            // keep shifting its load and it never comes to rest.)
+            // Falling glass shatters at the first thing it hits into fragments too small to keep: the debris world drops
+            // it as soon as its velocity shows a hit, or once it has fallen to the ground (h + vz t - g t^2 / 2 = 0) and
+            // 1.5 s more at the latest. (Kept as rigid plates of up to tens of kilograms until they reached the ground,
+            // they knocked the collapsing frame about and left piles that took several times as long to come to rest.)
             const FVector V = Vel + Push + Spread;
             const double H0 = FMath::Max(Shard.GetLocation().Z / 100.0, 0.0), Vz = V.Z / 100.0;
             const double Life = (Vz + FMath::Sqrt(Vz * Vz + 2.0 * 9.81 * H0)) / 9.81 + 1.5;
