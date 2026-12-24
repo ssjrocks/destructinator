@@ -109,9 +109,14 @@ private:
     // Building I's massing (prisms of its parts, or of its footprint) into Out, per look; false if a roof couldn't
     // be triangulated.
     bool AddMassing(int32 I, TMap<int32, FCityBuf>& Out) const;
-    class UDestructCityMesh* MakeTileMesh(TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections, int32& Triangles);
+    class UDestructCityMesh* MakeTileMesh(TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections, int32& Triangles,
+                                          TArray<int32>* SectionLooks = nullptr);
     void FillTileMesh(UProceduralMeshComponent* C, TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections,
-                      int32& Triangles);
+                      int32& Triangles, TArray<int32>* SectionLooks = nullptr);  // each section's look
+    // Tile Tile's terrain grid, with the footprints of buildings that went live dug out and their floors laid.
+    void TerrainTile(int32 Tile, FCityBuf& Out) const;
+    void RebuildGround(int32 Tile);      // its terrain section again, and its debris solid
+    void DebrisGroundTile(int32 Tile);   // its ground (again) in the debris world
     void RebuildMassing(int32 Tile);  // the tile's buildings that aren't live
     void UpdateLive(double Now);
     void GoLive(int32 I);
@@ -138,6 +143,7 @@ private:
     TArray<TObjectPtr<UProceduralMeshComponent>> Tiles;
     UPROPERTY()
     TArray<TObjectPtr<UProceduralMeshComponent>> GroundTiles;   // per tile and the ground beyond the map, or null
+    TArray<int32> GroundTerrainSection;                         // per ground tile: its terrain's section
     UPROPERTY()
     TArray<TObjectPtr<UProceduralMeshComponent>> MassingTiles;  // per tile, or null
     UPROPERTY()

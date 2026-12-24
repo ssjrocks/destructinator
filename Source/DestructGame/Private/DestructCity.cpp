@@ -94,6 +94,21 @@ void DebrisMesh(const TArray<FVector>& V, const TArray<FVector>& N, const TArray
     }
 }
 
+// Whether segment AB crosses or lies in triangle PQR (2D).
+bool SegmentCrossesTriangle(const FVector2D& A, const FVector2D& B, const FVector2D& P, const FVector2D& Q, const FVector2D& R) {
+    auto Side = [](const FVector2D& O, const FVector2D& U, const FVector2D& V) { return FVector2D::CrossProduct(U - O, V - O); };
+    auto In = [&](const FVector2D& X) {
+        const double S0 = Side(P, Q, X), S1 = Side(Q, R, X), S2 = Side(R, P, X);
+        return (S0 >= 0 && S1 >= 0 && S2 >= 0) || (S0 <= 0 && S1 <= 0 && S2 <= 0);
+    };
+    if (In(A) || In(B)) return true;
+    auto Cross = [&](const FVector2D& C, const FVector2D& D) {
+        const double D1 = Side(A, B, C), D2 = Side(A, B, D), D3 = Side(C, D, A), D4 = Side(C, D, B);
+        return ((D1 > 0) != (D2 > 0)) && ((D3 > 0) != (D4 > 0));
+    };
+    return Cross(P, Q) || Cross(Q, R) || Cross(R, P);
+}
+
 double BoxDistance(const FBox2D& B, const FVector2D& P) {
     const double DX = FMath::Max3(B.Min.X - P.X, 0.0, P.X - B.Max.X), DY = FMath::Max3(B.Min.Y - P.Y, 0.0, P.Y - B.Max.Y);
     return FMath::Sqrt(DX * DX + DY * DY);
@@ -306,6 +321,8 @@ struct FCityLive {
     TMap<int32, FEntry> Entries;
     TMap<FIntPoint, TArray<int32>> Cells;  // kCell cells -> buildings whose bounds reach into them
     TSet<int32> GroundInDebris;            // tiles (the last: the ground beyond the map) the debris world has
+    TMap<int32, int32> GroundSolid;        // tile -> its ground's mesh solid
+    TSet<int32> Dug;                       // buildings whose footprint is dug out of the terrain (all that went live)
     int32 InFlight = 0;
     double NextScan = 0;
     int32 Designs = 0, Swaps = 0, Reverts = 0, Failures = 0;
@@ -467,9 +484,14 @@ bool ADestructCity::Load(const FString& Id) {
     // collision; the massing is rebuilt as buildings go live and back), one for the paint.
     int32 Sections = 0;
     GroundTiles.Init(nullptr, Meshes->Solid.Num());
+    GroundTerrainSection.Init(INDEX_NONE, Meshes->Solid.Num());
     MassingTiles.Init(nullptr, Meshes->Solid.Num());
     for (int32 T = 0; T < Meshes->Solid.Num(); ++T) {
-        if (Meshes->Solid[T].Num()) GroundTiles[T] = MakeTileMesh(Meshes->Solid[T], true, Sections, Meshes->Triangles);
+        if (Meshes->Solid[T].Num()) {
+            TArray<int32> SectionLooks;
+            GroundTiles[T] = MakeTileMesh(Meshes->Solid[T], true, Sections, Meshes->Triangles, &SectionLooks);
+            GroundTerrainSection[T] = SectionLooks.Find(LGround);
+        }
         if (Meshes->Massing[T].Num()) MassingTiles[T] = MakeTileMesh(Meshes->Massing[T], true, Sections, Meshes->Triangles);
         if (Meshes->Markings[T].Num()) MakeTileMesh(Meshes->Markings[T], false, Sections, Meshes->Triangles);
     }
@@ -654,7 +676,7 @@ Polygon Densified(const Polygon& P, double MaxEdge) {
 
 }  // namespace
 
-void ADestructCity::BuildGround() {
+void ADestructCity::TerrainTile(int32 Tile, FCityBuf& B) const {
     const Terrain& Ter = Map->terrain;
     auto Normal = [&Ter](double X, double Y) {
         const double DX = Ter.height(X + 2, Y) - Ter.height(X - 2, Y);
@@ -663,28 +685,103 @@ void ADestructCity::BuildGround() {
     };
     // Terrain, a 4 m grid per tile, 5 cm under the street surfaces.
     const double Step = 4.0;
-    for (int32 TY = 0; TY < Meshes->TilesY; ++TY)
-        for (int32 TX = 0; TX < Meshes->TilesX; ++TX) {
-            const double X0 = Rect.Min.X + TX * kTile, Y0 = Rect.Min.Y + TY * kTile;
-            const double X1 = FMath::Min(X0 + kTile, Rect.Max.X), Y1 = FMath::Min(Y0 + kTile, Rect.Max.Y);
-            const int32 NX = FMath::Max(1, FMath::CeilToInt((X1 - X0) / Step)), NY = FMath::Max(1, FMath::CeilToInt((Y1 - Y0) / Step));
-            FCityMeshes::FBuf& B = Meshes->Solid[TY * Meshes->TilesX + TX].FindOrAdd(LGround);
-            auto At = [&](int32 I, int32 J) {
-                const double X = FMath::Lerp(X0, X1, double(I) / NX), Y = FMath::Lerp(Y0, Y1, double(J) / NY);
-                return FVector2D(X, Y);
-            };
-            for (int32 J = 0; J < NY; ++J)
-                for (int32 I = 0; I < NX; ++I) {
-                    const FVector2D P[4] = {At(I, J), At(I + 1, J), At(I + 1, J + 1), At(I, J + 1)};
-                    FVector W[4], N[4];
-                    for (int32 K = 0; K < 4; ++K) {
-                        W[K] = ToWorld(P[K].X, P[K].Y, Ter.height(P[K].X, P[K].Y) - 0.05);
-                        N[K] = Normal(P[K].X, P[K].Y);
-                    }
-                    FCityMeshes::Tri(B, Meshes->bFlip, W[0], W[1], W[2], N[0], N[1], N[2]);
-                    FCityMeshes::Tri(B, Meshes->bFlip, W[0], W[2], W[3], N[0], N[2], N[3]);
-                }
+    const int32 TX = Tile % TilesX, TY = Tile / TilesX;
+    const double X0 = Rect.Min.X + TX * kTile, Y0 = Rect.Min.Y + TY * kTile;
+    const double X1 = FMath::Min(X0 + kTile, Rect.Max.X), Y1 = FMath::Min(Y0 + kTile, Rect.Max.Y);
+    const int32 NX = FMath::Max(1, FMath::CeilToInt((X1 - X0) / Step)), NY = FMath::Max(1, FMath::CeilToInt((Y1 - Y0) / Step));
+    auto At = [&](int32 I, int32 J) {
+        const double X = FMath::Lerp(X0, X1, double(I) / NX), Y = FMath::Lerp(Y0, Y1, double(J) / NY);
+        return FVector(X, Y, Ter.height(X, Y) - 0.05);
+    };
+    // The footprints of buildings that went live are levelled to their record's groundZ, where their frames stand: the
+    // ground floor is level and the slope is cut back round it (or the floor stands proud of a falling street). The
+    // grid's triangles that a footprint's edge crosses are split down to 25 cm, so the cut is a near-vertical band that
+    // keeps the mesh closed: every vertex inside a footprint sits at its floor, every other on the terrain.
+    TArray<int32> Dug;
+    const FBox2D TileBox(FVector2D(X0, Y0), FVector2D(X1, Y1));
+    if (Live)
+        for (const int32 I : Live->Dug)
+            if (BuildingBox[I].Intersect(TileBox)) Dug.Add(I);
+    const FVector Up(0, 0, 1);
+    auto Floor = [&](const FVector& P, double& Z) {
+        for (const int32 I : Dug) {
+            const BuildingRecord& R = Map->buildings[I];
+            if (!BuildingBox[I].IsInside(FVector2D(P.X, P.Y)) || !InRing(R.outer, P.X, P.Y)) continue;
+            bool bHole = false;
+            for (const auto& H : R.holes) bHole |= InRing(H, P.X, P.Y);
+            if (bHole) continue;
+            Z = R.groundZ - 0.05;
+            return true;
         }
+        return false;
+    };
+    auto Emit = [&](const FVector* P, const FVector* N) {
+        FVector W[3], WN[3];
+        for (int32 K = 0; K < 3; ++K) {
+            double Z = P[K].Z;
+            const bool bIn = Dug.Num() && Floor(P[K], Z);
+            W[K] = ToWorld(P[K].X, P[K].Y, Z);
+            WN[K] = bIn ? Up : N[K];
+        }
+        FCityMeshes::Tri(B, bFlipWinding, W[0], W[1], W[2], WN[0], WN[1], WN[2]);
+    };
+    // Whether a footprint's edge crosses the triangle or a corner of one lies in it.
+    auto Crossed = [&](const FVector* P) {
+        const FBox2D TB(FVector2D(FMath::Min3(P[0].X, P[1].X, P[2].X), FMath::Min3(P[0].Y, P[1].Y, P[2].Y)),
+                        FVector2D(FMath::Max3(P[0].X, P[1].X, P[2].X), FMath::Max3(P[0].Y, P[1].Y, P[2].Y)));
+        auto Ring = [&](const std::vector<Eigen::Vector2d>& R) {
+            for (size_t K = 0; K < R.size(); ++K) {
+                const FVector2D A(R[K].x(), R[K].y()), Bv(R[(K + 1) % R.size()].x(), R[(K + 1) % R.size()].y());
+                if (FMath::Max(A.X, Bv.X) < TB.Min.X || FMath::Min(A.X, Bv.X) > TB.Max.X || FMath::Max(A.Y, Bv.Y) < TB.Min.Y ||
+                    FMath::Min(A.Y, Bv.Y) > TB.Max.Y)
+                    continue;
+                if (SegmentCrossesTriangle(A, Bv, FVector2D(P[0]), FVector2D(P[1]), FVector2D(P[2]))) return true;
+            }
+            return false;
+        };
+        for (const int32 I : Dug) {
+            if (!BuildingBox[I].Intersect(TB)) continue;
+            const BuildingRecord& R = Map->buildings[I];
+            if (Ring(R.outer)) return true;
+            for (const auto& H : R.holes)
+                if (Ring(H)) return true;
+        }
+        return false;
+    };
+    // Midpoints are the corners' averages (not the terrain sampled again), so a split triangle's edge stays on the
+    // edge of the neighbour that wasn't split.
+    TFunction<void(const FVector*, const FVector*, int32)> Split = [&](const FVector* P, const FVector* N, int32 Depth) {
+        if (Depth < 4 && Crossed(P)) {
+            const FVector M[3] = {(P[0] + P[1]) * 0.5, (P[1] + P[2]) * 0.5, (P[2] + P[0]) * 0.5};
+            const FVector MN[3] = {(N[0] + N[1]).GetSafeNormal(), (N[1] + N[2]).GetSafeNormal(), (N[2] + N[0]).GetSafeNormal()};
+            const FVector S[4][3] = {{P[0], M[0], M[2]}, {M[0], P[1], M[1]}, {M[2], M[1], P[2]}, {M[0], M[1], M[2]}};
+            const FVector SN[4][3] = {{N[0], MN[0], MN[2]}, {MN[0], N[1], MN[1]}, {MN[2], MN[1], N[2]}, {MN[0], MN[1], MN[2]}};
+            for (int32 K = 0; K < 4; ++K) Split(S[K], SN[K], Depth + 1);
+            return;
+        }
+        Emit(P, N);
+    };
+    for (int32 J = 0; J < NY; ++J)
+        for (int32 I = 0; I < NX; ++I) {
+            const FVector Q[4] = {At(I, J), At(I + 1, J), At(I + 1, J + 1), At(I, J + 1)};
+            FVector N[4];
+            for (int32 K = 0; K < 4; ++K) N[K] = Normal(Q[K].X, Q[K].Y);
+            const FVector T0[3] = {Q[0], Q[1], Q[2]}, N0[3] = {N[0], N[1], N[2]};
+            const FVector T1[3] = {Q[0], Q[2], Q[3]}, N1[3] = {N[0], N[2], N[3]};
+            Split(T0, N0, Dug.Num() ? 0 : 4);
+            Split(T1, N1, Dug.Num() ? 0 : 4);
+        }
+}
+
+void ADestructCity::BuildGround() {
+    const Terrain& Ter = Map->terrain;
+    auto Normal = [&Ter](double X, double Y) {
+        const double DX = Ter.height(X + 2, Y) - Ter.height(X - 2, Y);
+        const double DY = Ter.height(X, Y + 2) - Ter.height(X, Y - 2);
+        return FVector(-DX / 4.0, DY / 4.0, 1.0).GetSafeNormal();  // world axes: Y is south
+    };
+    const double Step = 4.0;
+    for (int32 T = 0; T < Meshes->TilesX * Meshes->TilesY; ++T) TerrainTile(T, Meshes->Solid[T].FindOrAdd(LGround));
     // Beyond the map the ground goes on, easing from the map's edge to one height over the first kilometre, then flat
     // to the horizon, so that streets don't end at a drop into the sky. Rows of points round the rectangle, one every
     // 4 m along it like the terrain's, each moved outward (corners along the diagonal); walkable like the rest.
@@ -872,7 +969,8 @@ void ADestructCity::BuildBuildings() {
     if (Failed) UE_LOG(LogDestructCity, Warning, TEXT("%d roofs couldn't be triangulated"), Failed);
 }
 
-UDestructCityMesh* ADestructCity::MakeTileMesh(TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections, int32& Triangles) {
+UDestructCityMesh* ADestructCity::MakeTileMesh(TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections, int32& Triangles,
+                                               TArray<int32>* SectionLooks) {
     UDestructCityMesh* C = NewObject<UDestructCityMesh>(this);
     C->bUseAsyncCooking = false;  // the player stands on it at once
     C->bUseComplexAsSimpleCollision = true;
@@ -880,17 +978,18 @@ UDestructCityMesh* ADestructCity::MakeTileMesh(TMap<int32, FCityBuf>& Bufs, bool
     C->SetCastShadow(bSolid);
     C->SetupAttachment(RootComponent);
     C->RegisterComponent();
-    FillTileMesh(C, Bufs, bSolid, Sections, Triangles);
+    FillTileMesh(C, Bufs, bSolid, Sections, Triangles, SectionLooks);
     Tiles.Add(C);
     return C;
 }
 
 void ADestructCity::FillTileMesh(UProceduralMeshComponent* C, TMap<int32, FCityBuf>& Bufs, bool bSolid, int32& Sections,
-                                 int32& Triangles) {
+                                 int32& Triangles, TArray<int32>* SectionLooks) {
     int32 Section = 0;
     for (TPair<int32, FCityBuf>& KV : Bufs) {
         FCityBuf& B = KV.Value;
         if (B.T.Num() == 0) continue;
+        if (SectionLooks) SectionLooks->Add(KV.Key);
         // Without collision here: each section made with it would cook the whole component's collision again.
         C->CreateMeshSection(Section, B.V, B.T, B.N, B.UV, TArray<FColor>(), TArray<FProcMeshTangent>(), false);
         C->SetMaterial(Section, Look(KV.Key));
@@ -1424,6 +1523,16 @@ void ADestructCity::GoLive(int32 I) {
     // come into the debris world, so what falls lands on them.
     RebuildMassing(BuildingTile[I]);
     RemoveDebrisMassing(I);
+    if (!Live->Dug.Contains(I)) {
+        Live->Dug.Add(I);
+        const FBox2D& Box = BuildingBox[I];
+        const int32 TX0 = FMath::Clamp(FMath::FloorToInt((Box.Min.X - Rect.Min.X) / kTile), 0, TilesX - 1);
+        const int32 TX1 = FMath::Clamp(FMath::FloorToInt((Box.Max.X - Rect.Min.X) / kTile), 0, TilesX - 1);
+        const int32 TY0 = FMath::Clamp(FMath::FloorToInt((Box.Min.Y - Rect.Min.Y) / kTile), 0, TilesY - 1);
+        const int32 TY1 = FMath::Clamp(FMath::FloorToInt((Box.Max.Y - Rect.Min.Y) / kTile), 0, TilesY - 1);
+        for (int32 TY = TY0; TY <= TY1; ++TY)
+            for (int32 TX = TX0; TX <= TX1; ++TX) RebuildGround(TY * TilesX + TX);
+    }
     const double Reach = FMath::Max(60.0, DrawHeight(R));
     AddDebrisGround(BuildingBox[I].ExpandBy(Reach + 50.0));
     TMap<int32, double> Near;
@@ -1488,6 +1597,26 @@ void ADestructCity::AddDebrisGround(const FBox2D& Around) {
     for (const int32 T : Want) {
         if (Live->GroundInDebris.Contains(T) || !GroundTiles.IsValidIndex(T) || !GroundTiles[T]) continue;
         Live->GroundInDebris.Add(T);
+        DebrisGroundTile(T);
+    }
+}
+
+void ADestructCity::RebuildGround(int32 T) {
+    if (!GroundTiles.IsValidIndex(T) || !GroundTiles[T] || T >= TilesX * TilesY || GroundTerrainSection[T] == INDEX_NONE) return;
+    FCityBuf B;
+    TerrainTile(T, B);
+    UProceduralMeshComponent* C = GroundTiles[T];
+    C->bUseAsyncCooking = true;  // the old collision stays until the new is cooked
+    C->CreateMeshSection(GroundTerrainSection[T], B.V, B.T, B.N, B.UV, TArray<FColor>(), TArray<FProcMeshTangent>(), false);
+    for (int32 S = 0; S < C->GetNumSections(); ++S) C->GetProcMeshSection(S)->bEnableCollision = true;
+    C->ClearCollisionConvexMeshes();
+    if (Live->GroundInDebris.Contains(T)) DebrisGroundTile(T);
+}
+
+void ADestructCity::DebrisGroundTile(int32 T) {
+    ADestructDebris* D = ADestructDebris::Get(GetWorld());
+    if (!D) return;
+    {
         UProceduralMeshComponent* C = GroundTiles[T];
         const FTransform& X = C->GetComponentTransform();
         TArray<FVector> V, N, WV;
@@ -1505,6 +1634,8 @@ void ADestructCity::AddDebrisGround(const FBox2D& Around) {
         const double T0 = FPlatformTime::Seconds();
         DebrisMesh(V, N, Tri, WV, WT);
         const int32 Id = D->AddMeshSolid(WV, WT);
+        if (const int32* Old = Live->GroundSolid.Find(T)) D->RemoveSolid(*Old);
+        Live->GroundSolid.Add(T, Id);
         UE_LOG(LogDestructCity, Log, TEXT("city: ground tile %d in the debris world (%d triangles, %d vertices, %.1f ms)%s"), T,
                WT.Num() / 3, WV.Num(), (FPlatformTime::Seconds() - T0) * 1000.0, Id == INDEX_NONE ? TEXT(", failed") : TEXT(""));
     }
