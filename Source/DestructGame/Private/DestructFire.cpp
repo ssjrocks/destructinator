@@ -8,14 +8,20 @@
 #include "DestructBuilding.h"
 #include "DestructEffects.h"
 #include "DestructFuel.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
 #include "Fuel/Bleve.h"
 #include "Physics/Blast.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
 #include "Fire/FireCurves.h"
+#include "Fire/FireMaterials.h"
+#include "Fire/FireTools.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Structure/DynamicFrame.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogDestructFire, Log, All);
@@ -61,6 +67,14 @@ constexpr double kTimberTorchS = 6.0;  // a timber member's face: its char start
 constexpr double kTimberLanceS = 3.0;
 constexpr double kContentsHigh = 1.5;  // m over the floor that a room's contents reach (desks, chairs, shelves, bins)
 constexpr double kByWindow = 1.0;      // m in from a window: its blinds and curtains, the desks by it
+// The flamethrower's burning gasoline (UDestructFireWorld::Stream), 100 kW/m^2 on what it runs over.
+constexpr double kGlassStreamS = 3.0;   // s on a window until its glass cracks out (the liquid hits it hard and hot)
+constexpr double kRoomStreamS = 0.5;    // s into a room: litres of it alight on the floor
+constexpr double kTimberStreamS = 1.0;  // s on timber
+constexpr double kStreamStep = 0.03;    // s of flight between points of its arc
+// Thermite (PlaceThermite).
+constexpr double kFuseS = 2.0;           // s from lighting it to its burning
+constexpr double kThermiteLightsS = 2.0; // s of it on timber, or by a room's contents, until they catch
 
 const TCHAR* PhaseName(FirePhase P) {
     switch (P) {
@@ -414,6 +428,13 @@ double UDestructFireWorld::HeldOn(ADestructBuilding* B, int32 What, double Dt) {
     return Dwell.Seconds;
 }
 
+double UDestructFire::AddHeat(int32 Member, double Joules, double MassKg) {
+    Make();
+    if (!Fire || Member < 0 || Member >= static_cast<int32>(Fire->memberCount())) return 20.0;
+    bQuiet = false;
+    return C(Fire->addHeat(static_cast<uint32>(Member), Joules, MassKg));
+}
+
 FString UDestructFireWorld::ToolFlame(bool bLance, const FVector& Eye, const FVector& Tip, ADestructBuilding* OnBuilding,
                                       int32 OnMember, int32 OnSlab, float Dt) {
     UWorld* World = GetWorld();
@@ -579,22 +600,405 @@ FString UDestructFireWorld::Burst(const FVector& At, const FVector& Normal, doub
         return FString::Printf(TEXT("burst in room %d of storey %d: the room is alight"), C, F->Fire->storeyOf(C));
     }
     // Outside: the gasoline runs down to the ground (off a wall, to its foot) and burns there as a pool.
-    FHitResult Hit;
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructBurst), false);
-    const FVector G = World->LineTraceSingleByChannel(Hit, Off + FVector(0, 0, 20), Off - FVector(0, 0, 1e5), ECC_Visibility, Params)
-                          ? Hit.ImpactPoint
-                          : At;
-    dc::fuel::ProductId Gasoline;
-    ADestructFuel* Fuel = ADestructFuel::Get(World, true);
-    if (!Fuel || !ADestructFuel::ParseProduct(TEXT("gasoline"), Gasoline)) return TEXT("burst");
-    Fuel->Pour(Gasoline, G, VolumeM3);
-    Fuel->Ignite(G, 0.5);
+    if (!BurnOnGround(Off, VolumeM3)) return TEXT("burst");
     UE_LOG(LogDestructFire, Log, TEXT("DcFire: a Molotov burst at (%.1f, %.1f, %.1f) m: %.2f L of gasoline alight on the ground"), At.X / 100,
            At.Y / 100, At.Z / 100, VolumeM3 * 1e3);
     return TEXT("burst: burning gasoline on the ground");
 }
 
+bool UDestructFireWorld::BurnOnGround(const FVector& Over, double VolumeM3) {
+    UWorld* World = GetWorld();
+    FHitResult Hit;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructBurst), false);
+    const FVector G = World->LineTraceSingleByChannel(Hit, Over + FVector(0, 0, 20), Over - FVector(0, 0, 1e5), ECC_Visibility, Params)
+                          ? FVector(Hit.ImpactPoint)
+                          : Over;
+    dc::fuel::ProductId Gasoline;
+    ADestructFuel* Fuel = ADestructFuel::Get(World, true);
+    if (!Fuel || !ADestructFuel::ParseProduct(TEXT("gasoline"), Gasoline)) return false;
+    Fuel->Pour(Gasoline, G, VolumeM3);
+    Fuel->Ignite(G, 0.5);
+    return true;
+}
+
+// ---- The flamethrower
+
+FString UDestructFireWorld::Stream(const FVector& From, const FVector& Velocity, double FlowLs, double Dt, FTrace Trace) {
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Jet.Last < 0 || Now - Jet.Last > 0.5) EndStream();
+    Jet.Last = Now;
+    Jet.Age += Dt;
+    Jet.PourIn -= Dt;
+    TArray<FVector> Path;
+    const FString What = Fly(From, Velocity, FlowLs, Dt, Trace, Path);
+    if (Jet.PourIn <= 0 && Jet.LandedM3 > 0) {
+        PourLanded();
+        Jet.PourIn = 1.0;
+    }
+    // Its burning drops light spills and gas clouds under it on the way.
+    if (ADestructFuel* Fuel = ADestructFuel::Get(GetWorld()))
+        for (int32 I = 8; I < Path.Num(); I += 8) Fuel->Ignite(Path[I], 0.3, Dt);
+    DrawStream(Path, Dt);
+    return What;
+}
+
+void UDestructFireWorld::EndStream() {
+    PourLanded();
+    Jet = {};
+}
+
+void UDestructFireWorld::PourLanded() {
+    if (Jet.LandedM3 <= 0) return;
+    BurnOnGround(Jet.LandedAt / Jet.LandedM3, Jet.LandedM3);
+    Jet.LandedM3 = 0;
+    Jet.LandedAt = FVector::ZeroVector;
+}
+
+FString UDestructFireWorld::Fly(const FVector& From, const FVector& Velocity, double FlowLs, double Dt, FTrace Trace,
+                                TArray<FVector>& Path) {
+    using dc::ue::ToCore;
+    using dc::ue::ToUE;
+    // How far its front has got since it was fired: the arc of the fuel leaving now stands for all of it, so the whole
+    // stream turns with the nozzle.
+    const double Flight = FMath::Min(kJetFlight, Jet.Age);
+    const Eigen::Vector3d V0 = dc::ue::DirToCore(Velocity) / 100.0;  // m/s
+    Eigen::Vector3d P = ToCore(From), V = V0;
+    FBox Arc(From, From);
+    for (double T = 0; T < Flight; T += kStreamStep) {
+        stepJet(P, V, FMath::Min(kStreamStep, Flight - T));
+        Arc += ToUE(P);
+    }
+    // The buildings it could reach.
+    struct FNear {
+        ADestructBuilding* B;
+        UDestructFire* F;
+    };
+    TArray<FNear> Near;
+    for (TActorIterator<ADestructBuilding> It(GetWorld()); It; ++It) {
+        if (!It->FireFrame() || !Bounds(*It).ExpandBy(50.0).Intersect(Arc)) continue;
+        UDestructFire* F = UDestructFire::For(*It);
+        if (!F) continue;
+        F->Make();
+        if (F->Fire) Near.Add({*It, F});
+    }
+    auto Core = [](const ADestructBuilding* B, const FVector& W) {
+        const FVector M = B->WorldToModel(W);
+        return Eigen::Vector3d(M.X, M.Y, M.Z);
+    };
+    // What gets to the ground under a point still burns there.
+    auto Lands = [&](const FVector& At) {
+        const double M3 = kJetLands * FlowLs * 1e-3 * Dt;
+        Jet.LandedM3 += M3;
+        Jet.LandedAt += At * M3;
+    };
+    P = ToCore(From), V = V0;
+    FVector At = From;
+    Path = {At};
+    FHitResult Hit;
+    bool bHit = false;
+    for (double T = 0; T < Flight && !bHit; T += kStreamStep) {
+        stepJet(P, V, FMath::Min(kStreamStep, Flight - T));
+        const FVector To = ToUE(P), Dir = (To - At).GetSafeNormal();
+        FHitResult H;
+        const bool bMet = Trace(H, At, To);
+        const FNear* On = nullptr;
+        int32 W = INDEX_NONE;
+        double Wt = 2.0;
+        for (const FNear& N : Near) {
+            double U = 0;
+            if (const int32 K = N.F->Fire->windowOn(Core(N.B, At), Core(N.B, To), &U); K >= 0 && U < Wt) On = &N, W = K, Wt = U;
+        }
+        // A window comes first, or the wall it is in, met there.
+        if (On && (!bMet || FVector::Dist(At, H.ImpactPoint) >= Wt * FVector::Dist(At, To) - 30.0)) {
+            const FVector Glass = FMath::Lerp(At, To, Wt);
+            Path.Add(Glass);
+            BuildingFire& BF = *On->F->Fire;
+            const ZoneFire& Z = BF.zones();
+            if (Z.ventOpen(W)) {  // on through it
+                At = Glass + Dir * 50.0;
+                P = ToCore(At);
+                Path.Add(At);
+                continue;
+            }
+            Lands(Glass - Dir * 30.0);
+            const double S = HeldOn(On->B, W, Dt);
+            if (S < kGlassStreamS) return FString::Printf(TEXT("burning on the window: %.1f s until its glass breaks"), kGlassStreamS - S);
+            BF.breakWindow(W);
+            On->F->bQuiet = false;
+            const int32 R = Z.ventSpec(W).a;
+            UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: the flamethrower broke a window of room %d (storey %d)"), *On->B->GetName(), R,
+                   BF.storeyOf(R));
+            return TEXT("the glass is out: the fire goes in");
+        }
+        if (bMet) {
+            Hit = H;
+            bHit = true;
+            At = H.ImpactPoint;
+        } else {
+            At = To;
+        }
+        Path.Add(At);
+    }
+    if (!bHit) return Jet.Age < kJetFlight ? FString() : FString(TEXT("out of reach: it burns up on its way"));
+
+    const FVector Off = At + FVector(Hit.ImpactNormal) * 10.0;  // just off what it hit
+    ADestructBuilding* B = Cast<ADestructBuilding>(Hit.GetActor());
+    UDestructFire* F = B ? UDestructFire::For(B) : nullptr;
+    if (F) F->Make();
+    if (F && !F->Fire) F = nullptr;
+    int32 M = F ? B->MemberFromHit(Hit) : INDEX_NONE;
+    if (M != INDEX_NONE && B->IsMemberGone(M)) M = INDEX_NONE;
+    const int32 Slab = F && M == INDEX_NONE ? B->SlabFromHit(Hit) : INDEX_NONE;
+    // The member it runs over, engulfed in its flames.
+    FString Heats;
+    if (M != INDEX_NONE) {
+        const Exposure E = jetExposure();
+        F->AddExposure(M, E.qInc, E.gasT, E.hc);
+        if (B->MemberMaterial(M) == EDestructMaterial::Steel)
+            Heats = FString::Printf(TEXT("burning on steel, now %.0f C"), F->MemberTemperatureC(M));
+    }
+    const bool bTimber = F && ((M != INDEX_NONE && F->Fire->isTimber(static_cast<uint32>(M))) ||
+                               (Slab != INDEX_NONE && B->SlabMaterial() == EDestructMaterial::Timber));
+    // In a room: litres of it alight on the floor and what stands there.
+    for (const FNear& N : Near) {
+        BuildingFire& BF = *N.F->Fire;
+        const Eigen::Vector3d In = Core(N.B, Off);
+        const int32 R = BF.compartmentAt(In);
+        if (R < 0) continue;
+        if (BF.zones().alight(R)) return Heats.IsEmpty() ? FString(TEXT("the room is alight")) : TEXT("the room is alight; ") + Heats;
+        if (HeldOn(N.B, 100000 + R, Dt) < (bTimber ? kTimberStreamS : kRoomStreamS)) return TEXT("lighting the room");
+        BF.ignite(In);
+        N.F->bQuiet = false;
+        UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: the flamethrower lit room %d (storey %d)"), *N.B->GetName(), R, BF.storeyOf(R));
+        return TEXT("the room has caught");
+    }
+    // Outside, on timber: the room behind it catches.
+    if (bTimber) {
+        BuildingFire& BF = *F->Fire;
+        const Eigen::Vector3d On = Core(B, At);
+        int32 R = M != INDEX_NONE ? BF.roomNear(static_cast<uint32>(M), On) : BF.panelBelow(static_cast<std::size_t>(Slab));
+        if (R >= 0 && !BF.zones().alight(R) && HeldOn(B, M != INDEX_NONE ? 200000 + M : 300000 + Slab, Dt) >= kTimberStreamS) {
+            const CompartmentSpec& Cs = BF.zones().spec(R);
+            BF.zones().ignite(R, FMath::Clamp(On.x(), Cs.x0, Cs.x1), FMath::Clamp(On.y(), Cs.y0, Cs.y1));
+            F->bQuiet = false;
+            UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: the flamethrower lit timber (%s %d); room %d (storey %d) alight"), *B->GetName(),
+                   M != INDEX_NONE ? TEXT("member") : TEXT("floor panel"), M != INDEX_NONE ? M : Slab, R, BF.storeyOf(R));
+        }
+        Heats = TEXT("burning on timber");
+    }
+    // On a roof it stays up there; else it runs down to the ground (off a wall, to its foot) and burns in a pool.
+    if (B && Hit.ImpactNormal.Z > 0.7) return Heats.IsEmpty() ? FString(TEXT("burning on top of the building")) : Heats;
+    Lands(B ? At + FVector(Hit.ImpactNormal) * 30.0 : Off);
+    return Heats.IsEmpty() ? FString(B ? TEXT("burning on the wall and at its foot") : TEXT("burning on the ground")) : Heats;
+}
+
+void UDestructFireWorld::DrawStream(const TArray<FVector>& Path, double Dt) {
+    ADestructEffects* FX = CVarStandInFlames.GetValueOnGameThread() ? ADestructEffects::Get(GetWorld()) : nullptr;
+    if (!FX || Path.Num() < 2) return;
+    double Length = 0;
+    for (int32 I = 1; I < Path.Num(); ++I) Length += FVector::Dist(Path[I - 1], Path[I]);
+    // A glow every 30 cm of it, each lasting a tenth of a second: thin at the nozzle, billowing further out.
+    constexpr double kEvery = 30.0, kLasts = 0.1;
+    Jet.GlowsOwed = FMath::Min(Jet.GlowsOwed + Length / kEvery * Dt / kLasts, 200.0);
+    for (; Jet.GlowsOwed >= 1.0; Jet.GlowsOwed -= 1.0) {
+        double Along = FMath::FRand() * Length;
+        const double Out = Along;
+        FVector P = Path.Last();
+        for (int32 I = 1; I < Path.Num(); ++I) {
+            const double Step = FVector::Dist(Path[I - 1], Path[I]);
+            if (Along <= Step) {
+                P = FMath::Lerp(Path[I - 1], Path[I], Along / FMath::Max(Step, 1e-3));
+                break;
+            }
+            Along -= Step;
+        }
+        const double R = FMath::Min(2.5 + 0.022 * Out, 45.0);
+        const float Hot = static_cast<float>(FMath::Clamp(1.0 - Out / 1500.0, 0.0, 1.0));
+        FX->Glow(P + FMath::VRand() * R * 0.5 + FVector(0, 0, 0.3 * R), static_cast<float>(R * FMath::FRandRange(0.6, 1.1)),
+                 FLinearColor(1.0f, 0.42f + 0.2f * Hot, 0.08f + 0.17f * Hot), 6e3f + 6e3f * Hot, static_cast<float>(kLasts * FMath::FRandRange(0.7, 1.6)));
+    }
+    if (FMath::FRand() < 8.0 * Dt)  // soot off its far half
+        FX->Dust(Path[FMath::RandRange(Path.Num() / 2, Path.Num() - 1)] + FVector(0, 0, 40), FVector::UpVector, 1, FLinearColor(0.03f, 0.03f, 0.03f), 45.f);
+}
+
+// ---- Thermite
+
+void UDestructFireWorld::PlaceThermite(ADestructBuilding* Building, int32 Member, int32 Slab, const FVector& At, const FVector& Normal,
+                                       double Kg) {
+    if (!Building || !Building->FireFrame() || (Member == INDEX_NONE && Slab == INDEX_NONE) || Kg <= 0) return;
+    FThermite C;
+    C.Building = Building;
+    C.Member = Member;
+    C.Slab = Member == INDEX_NONE ? Slab : INDEX_NONE;
+    C.At = At;
+    C.Normal = Normal.GetSafeNormal(1e-6, FVector::UpVector);
+    C.Kg = Kg;
+    C.BurnS = thermiteBurnTime(Kg);
+    FVector A, E, Y;
+    if (Member != INDEX_NONE && Building->MemberEnds(Member, A, E, Y)) {
+        const FVector X = (E - A).GetSafeNormal(), Z = FVector::CrossProduct(X, Y);
+        C.Along = FVector::DotProduct(At - A, X) / FMath::Max(FVector::Dist(A, E), 1.0);
+        const FVector D = At - FMath::Lerp(A, E, C.Along);
+        C.Off = FVector(0, FVector::DotProduct(D, Y), FVector::DotProduct(D, Z));
+        C.Out = FVector(FVector::DotProduct(C.Normal, X), FVector::DotProduct(C.Normal, Y), FVector::DotProduct(C.Normal, Z));
+        C.bFlange = FMath::Abs(C.Out.Y) >= FMath::Abs(C.Out.Z);  // (its depth is along its local y)
+        C.bSteel = Building->MemberMaterial(Member) == EDestructMaterial::Steel;
+    }
+    // Its canister, standing on the face: 0.75 kg in one 6.3 cm across and 14.5 cm tall (an AN-M14's).
+    const double K = FMath::Pow(Kg / 0.75, 1.0 / 3.0);
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    if (AStaticMeshActor* Mesh = GetWorld()->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), FTransform(At), Params)) {
+        Mesh->SetMobility(EComponentMobility::Movable);
+        UStaticMeshComponent* S = Mesh->GetStaticMeshComponent();
+        S->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")));
+        S->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Mesh->SetActorScale3D(FVector(0.063, 0.063, 0.145) * K);
+        if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Destruct/M_Structure.M_Structure")))
+            if (UMaterialInstanceDynamic* Mat = UMaterialInstanceDynamic::Create(Base, Mesh)) {
+                Mat->SetVectorParameterValue(TEXT("BaseColor"), FLinearColor(0.32f, 0.10f, 0.08f));
+                Mat->SetScalarParameterValue(TEXT("Metallic"), 0.f);
+                Mat->SetScalarParameterValue(TEXT("Roughness"), 0.5f);
+                S->SetMaterial(0, Mat);
+            }
+        C.Mesh = Mesh;
+    }
+    UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: %.2f kg of thermite lit on %s %d%s, to burn %.0f s"), *Building->GetName(), Kg,
+           Member != INDEX_NONE ? TEXT("member") : TEXT("floor panel"), Member != INDEX_NONE ? Member : Slab,
+           !C.bSteel ? TEXT("") : C.bFlange ? TEXT(" (steel, its flange)") : TEXT(" (steel, its web)"), C.BurnS);
+    Ride(C);
+    Charges.Add(MoveTemp(C));
+}
+
+bool UDestructFireWorld::Ride(FThermite& C) {
+    ADestructBuilding* B = C.Building.Get();
+    if (!B || !B->FireFrame()) return false;
+    if (C.Member != INDEX_NONE) {
+        FVector A, E, Y;
+        if (B->IsMemberGone(C.Member) || !B->MemberEnds(C.Member, A, E, Y)) return false;
+        const FVector X = (E - A).GetSafeNormal(), Z = FVector::CrossProduct(X, Y);
+        C.At = FMath::Lerp(A, E, C.Along) + Y * C.Off.Y + Z * C.Off.Z;
+        C.Normal = X * C.Out.X + Y * C.Out.Y + Z * C.Out.Z;
+    } else if (!B->FireFrame()->panelActive(static_cast<std::size_t>(C.Slab))) {
+        return false;
+    }
+    if (AActor* Mesh = C.Mesh.Get())
+        Mesh->SetActorLocationAndRotation(C.At + C.Normal * 50.0 * Mesh->GetActorScale3D().Z, FRotationMatrix::MakeFromZ(C.Normal).Rotator());
+    return true;
+}
+
+void UDestructFireWorld::LightFrom(FThermite& C) {
+    C.bLit = true;
+    ADestructBuilding* B = C.Building.Get();
+    UDestructFire* F = UDestructFire::For(B);
+    if (!F) return;
+    F->Make();
+    if (!F->Fire) return;
+    BuildingFire& BF = *F->Fire;
+    const FVector Mo = B->WorldToModel(C.At + C.Normal * 10.0);
+    const Eigen::Vector3d P(Mo.X, Mo.Y, Mo.Z);
+    int32 R = BF.compartmentAt(P);
+    const bool bTimber = C.Member != INDEX_NONE ? BF.isTimber(static_cast<uint32>(C.Member)) : B->SlabMaterial() == EDestructMaterial::Timber;
+    if (bTimber && R < 0)
+        R = C.Member != INDEX_NONE ? BF.roomNear(static_cast<uint32>(C.Member), P) : BF.panelBelow(static_cast<std::size_t>(C.Slab));
+    if (R < 0 || BF.zones().alight(R)) return;
+    const CompartmentSpec& Cs = BF.zones().spec(R);
+    if (!bTimber && P.z() - Cs.z0 > kContentsHigh) return;  // over the desks and shelves: nothing there to light
+    BF.zones().ignite(R, FMath::Clamp(P.x(), Cs.x0, Cs.x1), FMath::Clamp(P.y(), Cs.y0, Cs.y1));
+    F->bQuiet = false;
+    UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: the thermite lit %s; room %d (storey %d) alight"), *B->GetName(),
+           bTimber ? TEXT("timber") : TEXT("the room's contents"), R, BF.storeyOf(R));
+}
+
+void UDestructFireWorld::StepThermite(double Dt) {
+    if (!Charges.Num() || Dt <= 0) return;
+    ADestructEffects* FX = ADestructEffects::Get(GetWorld());
+    ADestructFuel* Fuel = ADestructFuel::Get(GetWorld());
+    for (int32 I = Charges.Num() - 1; I >= 0; --I) {
+        FThermite& C = Charges[I];
+        auto Done = [&](const FString& How) {
+            FString What;
+            if (C.bSteel) {
+                ADestructBuilding* B = C.Building.Get();
+                const double Left = B && B->FireFrame() ? B->MemberRemaining(C.Member) : 0.0;
+                What = FString::Printf(TEXT(": %.1f cm2 of its section melted, %.1f %% of it left, %.0f C there"), C.AreaM2 * 1e4, 100.0 * Left, C.TempC);
+            }
+            UE_LOG(LogDestructFire, Log, TEXT("DcFire: %s: %.2f kg of thermite on %s %d %s%s"),
+                   C.Building.IsValid() ? *C.Building->GetName() : TEXT("(gone)"), C.Kg, C.Member != INDEX_NONE ? TEXT("member") : TEXT("floor panel"),
+                   C.Member != INDEX_NONE ? C.Member : C.Slab, *How, *What);
+            LastBurnt = TEXT("the charge ") + How + What;
+            if (AActor* Mesh = C.Mesh.Get()) Mesh->Destroy();
+            Charges.RemoveAt(I);
+        };
+        if (!Ride(C)) {
+            Done(TEXT("went with it as it gave way"));
+            continue;
+        }
+        auto Burnt = [&C] { return FMath::Clamp((C.Age - kFuseS) / C.BurnS, 0.0, 1.0); };
+        const double Was = Burnt();
+        C.Age += Dt;
+        const double Is = Burnt();
+        const FVector Top = C.At + C.Normal * 14.5 * FMath::Pow(C.Kg / 0.75, 1.0 / 3.0);
+        if (Is <= 0) {  // its fuse fizzing
+            if (FX) {
+                FX->Glow(Top, 1.5f, FLinearColor(1.0f, 0.7f, 0.35f), 3e4f, 0.05f);
+                if (FMath::FRand() < 60.0 * Dt) FX->Sparks(Top, C.Normal, 1, 200.0, 60.f);
+            }
+            continue;
+        }
+        ADestructBuilding* B = C.Building.Get();
+        if (C.bSteel) {
+            const dc::structure::Model& Mo = B->FireFrame()->model();
+            const dc::structure::Section& Sec = Mo.sections[Mo.members[C.Member].section];
+            const ThermiteCut Cut = thermiteCut(Sec, C.bFlange, C.Kg * Is);
+            const double Melted = Cut.area - thermiteCut(Sec, C.bFlange, C.Kg * Was).area;
+            C.AreaM2 += Melted;
+            if (UDestructFire* F = UDestructFire::For(B))
+                C.TempC = F->AddHeat(C.Member, kThermiteWarms * kThermiteHeat * C.Kg * (Is - Was), kSteelDensity * Sec.A * kThermiteLength);
+            B->SetMemberRemaining(C.Member, B->MemberRemaining(C.Member) - Melted / Sec.A);
+            if (B->IsMemberGone(C.Member)) {
+                Done(TEXT("has cut it through"));
+                continue;
+            }
+            if (100.0 * Cut.hole >= C.MarkedCm + 1.0) {  // drawn a centimetre at a time
+                C.MarkedCm = 100.0 * Cut.hole;
+                B->MarkDamage(C.Member, C.At, C.Normal, static_cast<float>(C.MarkedCm));
+            }
+        }
+        if (!C.bLit && C.Age >= kFuseS + kThermiteLightsS) LightFrom(C);
+        if (Fuel) Fuel->Ignite(C.At, 0.3, Dt);
+        if (FX) {
+            // Molten iron at 2,200 C and more: a white spot too bright to look at, its sparks, and white smoke (alumina).
+            const float Big = static_cast<float>(FMath::Pow(C.Kg / 0.75, 1.0 / 3.0)), Frame = FMath::Max(1.5f * static_cast<float>(Dt), 0.01f);
+            FX->Glow(C.At + C.Normal * 3.0, 7.f * Big, FLinearColor(1.0f, 0.93f, 0.80f), 2e5f, Frame);
+            FX->Glow(C.At + C.Normal * 6.0, 16.f * Big * static_cast<float>(FMath::FRandRange(0.8, 1.2)), FLinearColor(1.0f, 0.70f, 0.40f), 2e4f, Frame);
+            C.SparksOwed += 220.0 * Big * Dt;
+            const int32 N = FMath::FloorToInt32(C.SparksOwed);
+            C.SparksOwed -= N;
+            FX->Sparks(C.At + C.Normal * 4.0, (C.Normal - FVector::UpVector * 0.3).GetSafeNormal(1e-4, C.Normal), N, 450.0, 65.f);
+            if (FMath::FRand() < 12.0 * Dt) FX->Dust(Top, FVector::UpVector, 1, FLinearColor(0.85f, 0.85f, 0.85f), 30.f * Big);
+        }
+        if (Is >= 1.0) Done(TEXT("burnt out"));
+    }
+}
+
+FString UDestructFireWorld::ThermiteStatus() const {
+    if (!Charges.Num()) return LastBurnt;
+    const FThermite& C = Charges.Last();
+    if (C.Age < kFuseS) return TEXT("the fuse is burning");
+    const double Left = kFuseS + C.BurnS - C.Age;
+    const ADestructBuilding* B = C.Building.Get();
+    if (!B || !B->FireFrame()) return FString();
+    if (!C.bSteel) {
+        const bool bTimber = (C.Member != INDEX_NONE ? B->MemberMaterial(C.Member) : B->SlabMaterial()) == EDestructMaterial::Timber;
+        return FString::Printf(TEXT("burning, %.0f s to go: %s"), Left, bTimber ? TEXT("it lights the timber") : TEXT("it does nothing to brick or concrete"));
+    }
+    return FString::Printf(TEXT("burning, %.0f s to go: %.1f %% of the section gone, the steel at %.0f C"), Left,
+                           100.0 * (1.0 - B->MemberRemaining(C.Member)), C.TempC);
+}
+
 void UDestructFireWorld::Tick(float DeltaTime) {
+    StepThermite(DeltaTime);
     Timer += DeltaTime;
     if (Timer < kOutsideStep) return;
     Timer = 0;

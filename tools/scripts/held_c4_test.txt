@@ -6,6 +6,7 @@
 #    its brick thrown out of the breach, nothing far, the wall above stands and it comes to rest.
 # 3. Three blocks of C4 on the 10-storey tower's first-floor slab, the bay at (1, 1), from above: a hole through it,
 #    its concrete thrown out, the slab and the tower stand; the player, set down over the hole, falls through it.
+# 4. The flamethrower at rest and firing, and the thermite charge, in the hands as in 1.
 wait 1
 cam -19.1 18 1.0 0 0
 aim 0 0 0 0
@@ -79,4 +80,14 @@ debrisinfo
 cam -4.5 4.5 5.4 -90 0
 walk 0 0 2
 target
+tool 10
+wait 0.3
+held
+hold 1
+wait 1.5
+held
+hold 0
+tool 11
+wait 0.3
+held
 quit

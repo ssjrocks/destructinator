@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "DestructTools.h"
 
+#include "Fire/FireTools.h"
+
 #include <cmath>
 
 namespace {
@@ -37,6 +39,14 @@ const FDestructToolSpec kTools[] = {
     {TEXT("Molotov"), TEXT("A bottle of gasoline with a burning rag: thrown, it bursts into a burning pool where it lands; "
                            "through a window it lights the room behind"),
      25.0f, {0.f, 0.f, 0.f, 0.f}, 0.f, 0.f},
+    // A stream of burning gasoline (UDestructFireWorld::Stream): reach is about its farthest.
+    {TEXT("Flamethrower"), TEXT("Hold to fire a stream of burning gasoline: it breaks windows, lights rooms, pools on the ground "
+                                "and heats steel"),
+     35.0f, {0.f, 0.f, 0.f, 0.f}, 0.f, 0.f},
+    // Burns where it is put (UDestructFireWorld::PlaceThermite).
+    {TEXT("Thermite"), TEXT("A charge that burns white-hot on the member it is put on: melts through steel plate and softens the "
+                            "steel round it; nothing to concrete or brick"),
+     1.5f, {0.f, 0.f, 0.f, 0.f}, 0.f, 0.f},
 };
 static_assert(UE_ARRAY_COUNT(kTools) == static_cast<int>(EDestructTool::Count));
 
@@ -288,6 +298,37 @@ TArray<FDestructToolOption> MakeOptions(EDestructTool Tool) {
             L.Add(Bottle(TEXT("1 L"), TEXT("A litre bottle"), 1.0, 0.55, 14));
             break;
         }
+        case EDestructTool::Flamethrower: {
+            // A backpack set of the US Army M2's class (about 15 L gone in 7 s, 31 kg full, 20 m in use) and a light one.
+            auto Set = [](const TCHAR* Label, const TCHAR* What, double Litres, double Flow, double Speed, double Kg, double Scale) {
+                FDestructToolOption O;
+                O.Label = Label;
+                O.VolumeL = Litres;
+                O.FlowLs = Flow;
+                O.SpeedMs = Speed;
+                O.MassKg = Kg;
+                O.ModelScale = Scale;
+                O.Note = FString::Printf(TEXT("%s: %.0f L of gasoline at %.1f L a second, %.0f s of fire, %.0f kg; carries about %.0f m "
+                                              "aimed a little up"),
+                                         What, Litres, Flow, Litres / Flow, Kg, dc::fire::jetReach(Speed, 1.5, 10.0 * PI / 180.0));
+                return O;
+            };
+            L.Add(Set(TEXT("light, 9 L"), TEXT("A light flamethrower"), 9, 0.5, 15, 14, 0.8));
+            L.Add(Set(TEXT("backpack, 18 L"), TEXT("A backpack flamethrower"), 18, 2.5, 25, 31, 1.0));
+            break;
+        }
+        case EDestructTool::Thermite:
+            // From an AN-M14 incendiary grenade's filling (0.75 kg, 40 s) up.
+            for (const double Kg : {0.75, 2.0, 5.0}) {
+                FDestructToolOption O;
+                O.Label = FString::Printf(TEXT("%s kg"), *FString::SanitizeFloat(Kg, 0));
+                O.MassKg = Kg;
+                O.BurnS = dc::fire::thermiteBurnTime(Kg);
+                O.ModelScale = FMath::Pow(Kg / 0.75, 1.0 / 3.0);
+                O.Note = FString::Printf(TEXT("A %s charge: burns %.0f s on what it is put on, lit with each click"), *O.Label, O.BurnS);
+                L.Add(O);
+            }
+            break;
         default:
             break;
     }
@@ -316,6 +357,8 @@ int32 DestructToolDefaultOption(EDestructTool Tool) {
         case EDestructTool::C4: return 0;            // one block
         case EDestructTool::WreckingBall: return 2;  // 2.7 t
         case EDestructTool::Molotov: return 1;       // 0.75 L
+        case EDestructTool::Flamethrower: return 1;  // backpack
+        case EDestructTool::Thermite: return 0;      // 0.75 kg
         default: return INDEX_NONE;
     }
 }

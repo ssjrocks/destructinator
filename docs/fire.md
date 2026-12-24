@@ -16,6 +16,7 @@ Everything is simulation-grade game physics. The numbers are the codes' and the 
 | Member heating | `Fire/MemberHeating` | Lumped steel, plain and protected (EN 1993-1-2 (4.25), (4.27)) and protection sizing;<br>1D conduction profiles through concrete, brick, timber and gypsum;<br>each section's strength, squash load, stiffness and thermal strain as `DynamicFrame::setMemberFire` takes them |
 | Zone model | `Fire/ZoneFire` | Rooms with a smoke layer and the air under it, vents, holes between storeys, the fires in them |
 | A building | `Fire/BuildingFire` | Rooms laid out from a structural model, its members heated from them, into the frame |
+| Fire tools | `Fire/FireTools` | The flamethrower's stream and its heat, what a thermite charge melts |
 | Game | `UDestructFire` (DestructFire.h) | The building's fire, stepped in fire time; script commands, a debug view, views for the effects stream |
 
 ## The zone model (ZoneFire)
@@ -193,7 +194,7 @@ The core suite has the protected and office cases.
 
 ### Starting fires in the game
 
-The player starts fires with the oxy-fuel torch, the thermal lance and the Molotov. Fires outside a building spread
+The player starts fires with the oxy-fuel torch, the thermal lance, the Molotov, the flamethrower and thermite. Fires outside a building spread
 into it, and blasts break its windows. `UDestructFireWorld`, a world subsystem in DestructFire.cpp, does all of this.
 
 **The torch and the lance** (`ToolFlame`, called from `ADestructCharacter::UseTool` while either is held on) light
@@ -211,9 +212,6 @@ on the spot it plays on; the lance's burning iron is hotter and its flame far bi
   stays.
 - **A spill.** Held on a spill, the flame lights it through fuel's `Ignite`.
 
-`BuildingFire::addHeat` puts heat straight into a steel member (J) and raises it by EN 1993-1-2's specific heat, for a tool
-that burns on the steel itself. Nothing in the game uses it yet.
-
 On steel, concrete and brick the tools only cut. Each light, and each window broken, is logged (`DcFire: ... the
 torch lit room 2 (storey 0)`), and the tool's status line says what the flame is doing.
 
@@ -226,6 +224,40 @@ two turns a second).
 - **Where it bursts.** It bursts on the first thing it hits (`Burst`). In a room, its burning gasoline lights the
   contents, and the room's fire grows from there. Outside, the gasoline runs down to the ground and burns there: it
   is poured into fuel's spill model and lit.
+
+**The flamethrower** (tool 10, `Stream`) fires a stream of burning gasoline for as long as it is held: 2.5 L/s at
+25 m/s from 18 L (the backpack), or 0.5 L/s at 15 m/s from 9 L (docs/tools.md). Empty, it takes 10 s to put fresh tanks
+on. Each tick the stream's arc is stepped from the nozzle under gravity and drag (0.02 of its speed lost a metre) for up
+to 3 s, and it does this to the first thing it meets:
+
+- **A window.** Open, the stream goes on through it. Closed, 3 s of burning fuel on the glass breaks it.
+- **A room.** Half a second of it landing in a room lights the room, or 1 s on timber.
+- **A member.** It is engulfed: 104 kW/m² (a flame at 1,000 °C with an emissivity of 0.7) and gas at 1,000 °C with
+  h_c 50 W/m²K, given with `AddExposure`. Then the fuel runs down to its foot.
+- **The ground, or a wall's foot.** 60 % of the fuel gets there still to burn. It is gathered, poured into fuel's spill
+  model once a second and lit, so it burns as a pool, which heats what is round it.
+- **On the way.** Its burning drops light spills and gas clouds they pass over.
+
+**Thermite** (tool 11, `PlaceThermite`) is a charge of 0.75, 2 or 5 kg put on the member or floor in reach (1.5 m). A
+click puts it there and lights it. After a 2 s fuse it burns for 40 s × (mass / 0.75 kg)^⅓ and gives 4.0 MJ/kg, evenly:
+
+- **It melts through steel.** A quarter of the heat melts the plate it sits on, at 1.26 MJ/kg (heating steel to 1,538 °C
+  and melting it). The hole is square and goes through the plate, no wider than the plate, so the section lost is the
+  plate's thickness times the hole's width, taken with `SetMemberRemaining`. A charge on an I-section's flange melts the
+  flange, one on its side the web. The rest of the box or the I is left.
+- **It heats the steel round it.** Another quarter goes into the 0.3 m of the member round the charge
+  (`BuildingFire::addHeat`). The other half leaves as light, sparks, smoke and iron that runs off.
+- **It lights things.** After 2 s of burning, timber it is on catches, or the contents of a room it stands in (within
+  1.5 m of the floor). A spill at it lights.
+- **Concrete and brick** are not changed by it.
+
+The charge rides on its member as that moves, and goes with it when it gives way. Each charge logs what it did when it
+burns out: `0.75 kg of thermite on member 0 burnt out: 8.7 cm2 of its section melted, 92.5 % of it left, 75 C there`.
+
+**A hot spot.** `addHeat` puts heat (J) into a length of a steel member by EN 1993-1-2's specific heat. That length has a
+temperature of its own. The member is as strong as its hottest section, but only the hot length expands and loses
+stiffness (the two lengths act in series). The spot cools into the room as the rest does, and into the cooler steel at
+both its ends, k ΔT / √(π α t), which warms the rest. Within 5 K of it, the two are one again.
 
 **Fires outside a building.** Once a second, `UDestructFireWorld` hands fuel's pool fires, fireballs and flash fires
 to the buildings within their reach. A pool fire reaches as far as its flames give 5 kW/m² as a point source
@@ -255,7 +287,7 @@ strength: "fire: 106 C, strength 100 %, stiffness 99 % left". While any building
 BUILDING IS ON FIRE" ("N BUILDINGS ON FIRE") among its mode lines.
 
 **Flames.** Until the effects stream's flame and smoke volumes land, `UDestructFire::DrawFlames` shows the simplest
-flames that say where a fire is. They are orange glows (`ADestructEffects::Glow`) redrawn every 0.2 s: round where a
+flames that say where a fire is, and `UDestructFireWorld::DrawStream` the flamethrower's stream. They are orange glows (`ADestructEffects::Glow`) redrawn every 0.2 s: round where a
 growing room fire started, sized by its heat release, or across the whole floor once the room is fully involved; and
 up the facade from each window with flames out of it, as long, as far out and as deep as Annex B has them.
 `dc.Fire.StandInFlames 0` leaves them out, for whatever draws the flames instead.
@@ -278,6 +310,23 @@ west wall. What it showed:
 | One thrown at the ground | A gasoline pool fire |
 | The torch on 20 L of spilt gasoline | Alight |
 | The lance held up under the walk-up's ground-floor ceiling | The timber caught after 3 s, the room alight |
+| The backpack flamethrower on a ground-floor window of the 30-storey tower from 6 m | Glass whole after 2.5 s, out after 3 s, a room behind it alight |
+| It fired at the ground from 9 m | A burning pool of gasoline |
+| Its 18 L | Gone in 7.2 s; fresh tanks after 10 s |
+
+`tools/scripts/thermite.txt` (in the suite) has thermite, and the flamethrower on steel, the steel tower's fire
+protection stripped:
+
+| Check | Got (2026-12-24) |
+|---|---|
+| 0.75 kg on the corner ground column (box 300 x 300 x 10 mm) | 8.7 cm² melted, 92.5 % of the section left, 75 °C there |
+| 5 kg up under a first-floor edge beam | 13.5 cm² melted (its whole flange), 70.2 % left, 676 °C there; it held its floor |
+| 2 kg against the walk-up's timber | The room alight |
+| 0.75 kg on the concrete tower's column | Nothing |
+| A whole tank of the flamethrower (7.2 s) on another corner column | 44 °C |
+
+So neither fells a steel tower's column by itself: the flamethrower is for windows, rooms and timber, and thermite takes
+several charges, or light sections.
 
 `tools/scripts/block.txt`'s C4 (5.5 kg TNT) broke 13 of the steel tower's windows and 35 of the 30-storey's.
 
@@ -352,6 +401,13 @@ Rules:
 - **An incendiary's head start.** A Molotov's gasoline in a room starts the room's t² growth from nothing, with no
   burst fireball and no fuel of its own. Thrown outside, its 0.75 L comes out as a 2 m pool of fuel's spill grid that
   burns out in seconds. A real splash would burn for 10 to 30 s over about a square metre.
+- **The flamethrower's fuel in a room.** It lights the room, and the room's fire grows as from any other start. The litres
+  of gasoline burning in there (tens of MW for as long as they last) are not added. Nor is fuel that stays on a roof.
+- **The stream as fuel in flight.** The whole arc turns with the nozzle at once; a real stream trails behind it. Wind
+  doesn't bend it.
+- **Thermite on boats, tanks and vehicles.** Only on a building's members and floors.
+- **Two charges on one member** each melt their own hole, but share one hot spot, which is then hotter than two apart
+  would be.
 - **Glass against what hits it.** A thrown bottle breaks any pane it meets; debris and the player don't break glass.
 - **Mixed uses.** The use is the same throughout a building.
 - **Speed.** The zone model takes about 0.12 ms per fire second for 64 bays (measured), and its cost grows with the

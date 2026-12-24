@@ -257,7 +257,7 @@ ADestructHUD::FHudText ADestructHUD::MakeHudText() const {
         T.Hint = P->bInVehicle ? TEXT("W drive   S brake, reverse   AD steer   Space hand brake   G get out   F1 keys   Esc menu")
                  : P->bInCrane ? TEXT("WS drive   AD steer   Space hand brake   O outriggers   Q/E slew   R/F boom   "
                                     "Shift/Ctrl hoist   LMB drag line   RMB drop   G get out   Esc menu")
-                             : TEXT("Esc menu   F1 keys   T or middle mouse: tool wheel   1-9, wheel: tools   Shift+wheel: setting   "
+                             : TEXT("Esc menu   F1 keys   T or middle mouse: tool wheel   1-0, wheel: tools   Shift+wheel: setting   "
                                     "LMB use   RMB detonate / crane away   "
                                     "I inspect   B spawn   F fly   G car or crane   , . / time   P freeze");
         // Beside a vehicle: how to get in.
@@ -337,9 +337,11 @@ TArray<TPair<FString, FString>> ADestructHUD::KeyRows() const {
             Rows.Add({K.Value, FString::Join(*Found, TEXT(", "))});
             Keys.Remove(FName(*K.Key));
             if (K.Key == TEXT("PrevTool")) {  // the same keys, with Shift or Ctrl held
-                Rows.Add({TEXT("The tool's setting: disc, head, tip, rod, charge or ball size"), TEXT("Shift + Wheel up / down")});
+                Rows.Add({TEXT("The tool's setting: disc, head, tip, rod, charge, ball, bottle or tank size"), TEXT("Shift + Wheel up / down")});
                 Rows.Add({TEXT("C4: its detonator's delay"), TEXT("Ctrl + Wheel up / down")});
             }
+        } else if (K.Key.StartsWith(TEXT("Tool"))) {  // more tools than digits
+            Rows.Add({K.Value, TEXT("Tool wheel, Wheel up / down")});
         }
     for (const TPair<FName, TArray<FString>>& Left : Keys) Rows.Add({Left.Key.ToString(), FString::Join(Left.Value, TEXT(", "))});
     return Rows;

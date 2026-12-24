@@ -738,3 +738,39 @@ TEST(heat_put_into_a_steel_member_raises_it_by_its_specific_heat) {
     CHECK(std::abs(b.addHeat(s, 1e9, 5.0) - (273.15 + 1500.0)) < 1e-9);
     CHECK(b.memberFire(s).strength < 0.05);
 }
+
+TEST(a_hot_spot_weakens_a_member_but_only_its_length_expands_and_it_cools_along_it) {
+    const auto t = smallSteelTower();
+    BuildingFire b(t.model, fireSpecFor(t.model));
+    b.setProtection(false);
+    // A ground-floor column: 0.3 m of it taken to about 600 C.
+    std::uint32_t c = 0;
+    while (t.model.members[c].role != dc::structure::MemberRole::Column) ++c;
+    const auto& mem = t.model.members[c];
+    const auto& sec = t.model.sections[mem.section];
+    const double L = (t.model.nodes[mem.n0].pos - t.model.nodes[mem.n1].pos).norm(), mass = 7850 * sec.A * 0.3;
+    double T = 293.15;
+    while (T < 273.15 + 600) T = b.addHeat(c, 1e4, mass);
+    CHECK_NEAR(b.hotSpotShare(c), 0.3 / L, 1e-9);
+    const MemberFire f = b.memberFire(c), whole = steelFire(T);
+    std::printf("    %.1f of %.1f m at %.0f C: strength %.2f, stiffness %.2f (the whole of it so hot %.2f), %.2f mm longer (%.1f)\n",
+                0.3, L, T - 273.15, f.strength, f.stiffness, whole.stiffness, 1e3 * L * f.thermalStrain, 1e3 * L * whole.thermalStrain);
+    CHECK_NEAR(f.strength, whole.strength, 1e-12);
+    CHECK(f.stiffness > whole.stiffness + 0.3);
+    CHECK_NEAR(f.thermalStrain, whole.thermalStrain * 0.3 / L, 1e-9);
+    // Left alone it cools, slower than it would to the room alone is impossible: it also warms the rest of the column.
+    double lone = T, ast = T;
+    SteelHeating bare;
+    bare.sectionFactor = steelSectionFactor(sec, false);
+    for (int s = 0; s < 600; ++s) b.step(1.0);
+    for (int s = 0; s < 120; ++s) lone = heatSteel(lone, bare, ambientExposure(), 5.0, ast);
+    std::printf("    10 min on: %.0f C, %.0f C if it lost nothing along the column; strength %.2f\n", b.memberTemperature(c) - 273.15,
+                lone - 273.15, b.memberFire(c).strength);
+    CHECK(b.memberTemperature(c) < lone - 5);
+    CHECK(b.memberTemperature(c) > 293.15 + 20);
+    CHECK(b.memberFire(c).strength > f.strength + 0.2);
+    // In the end one temperature again, near the room's.
+    for (int s = 0; s < 4 * 3600; ++s) b.step(1.0);
+    CHECK(b.hotSpotShare(c) == 0);
+    CHECK(b.memberTemperature(c) < 293.15 + 10);
+}

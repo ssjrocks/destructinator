@@ -1,7 +1,7 @@
 # The game: test block, player, tools
 
 What runs in Unreal today (M1, first pass): a test block with two steel-frame towers, a concrete tower and a
-brick walk-up whose structure is simulated live by DestructCore, a first-person player with nine tools, an inspect mode and time controls.
+brick walk-up whose structure is simulated live by DestructCore, a first-person player with eleven tools, an inspect mode and time controls.
 Everything here was checked in scripted offscreen runs (below); nothing has been played by hand yet.
 
 ![The 10-storey steel tower felled with a notch cut in its columns on one side (the left), tools/scripts/notch_shots.txt: standing, 3 s after the cut, 6 s, and its rubble at 40 s](images/steel-tower-felled.jpg)
@@ -110,11 +110,11 @@ comes in. Script commands `boatinfo`, `boathole`, `boataim`, `boatrun` and `boat
 | WASD, mouse | move, look |
 | Space | jump |
 | F | free camera (fly, no collision); E / Q up and down |
-| 1-9, mouse wheel | pick a tool |
-| Shift + mouse wheel | the tool's setting: a bigger or smaller disc, head, breaker, tip, rod, charge or ball (docs/tools.md) |
+| 1-9 and 0, mouse wheel | pick a tool (0 is the flamethrower; thermite, the eleventh, with the wheel or the tool wheel) |
+| Shift + mouse wheel | the tool's setting: a bigger or smaller disc, head, breaker, tip, rod, charge, ball, bottle or tank (docs/tools.md) |
 | Ctrl + mouse wheel | with C4: its detonator's delay, 0 to 1000 ms |
 | T or middle mouse, held | the tool wheel: point at a tool with the mouse, let go to take it (let go in the middle to keep yours) |
-| Left mouse | use the tool on what the crosshair is on (C4: place a charge; wrecking ball: on the ground, bring the crane there; on a wall or column, bring it in rigged there; then hold to haul the ball back, let go to swing) |
+| Left mouse | use the tool on what the crosshair is on (C4 and thermite: place a charge; Molotov: throw it; flamethrower: hold to fire; wrecking ball: on the ground, bring the crane there; on a wall or column, bring it in rigged there; then hold to haul the ball back, let go to swing) |
 | Right mouse | fire the placed C4, each charge going off when its delay is up; send the crane away |
 | G | get into the nearest car (within 5 m) or the crane's cab (within 8 m), or out; at a car's wheel W/S throttle and brake (S backs up once stopped), A/D steer, Space hand brake (docs/vehicles.md) |
 | I or Tab | inspect: the member's role, section, grade, axial force, moment, utilisation, damage; members coloured by utilisation (blue -> green -> yellow -> red, magenta buckled or released) |
@@ -155,6 +155,8 @@ sources). Every tool has others, chosen with Shift and the mouse wheel: docs/too
 | C4 | 2 m | 0.57 kg blocks, 1 to 16 a click | | the charge needed scales with the member's section, after published demolition tables; on a floor slab it blows a hole as large as its breach |
 | Wrecking ball | 150 m | crushes and breaks | crushes and breaks | a 2.7 t ball on a crane; see below |
 | Molotov | thrown, about 25 m | | | a bottle of gasoline with a burning rag; see below |
+| Flamethrower | 22 m aimed a little up, 35 m at most | heats it | | 2.5 L/s of burning gasoline for 7 s, then 10 s for fresh tanks; see below |
+| Thermite | 1.5 m | 0.75 kg melts a 8.7 cm hole in 10 mm plate | none | burns 40 s where it is put; see below |
 | Tool power | | x1 to x100 | | `dc.ToolPower` (console) multiplies the cutting rates above; 1, real rates, by default. Not C4 or the ball |
 
 Checked by effect in `tools/scripts/tools.txt` on a 300 x 300 x 10 mm box column (11 600 mm²): the hammer
@@ -203,13 +205,16 @@ records it.
 window's glass it cracks out in 2 s (the lance 1 s), then a room's contents catch in 1 s; timber joists and floorboards
 catch in 6 s (3 s), and a spill at once. The **Molotov** (tool 9) throws a lit bottle of gasoline, 0.33, 0.75 or 1 L
 (Shift and the wheel), with each click. It breaks the first window it meets and lights the room it bursts in; outside it
-leaves a burning pool. Fires outside, a burning spill against a wall, spread into the building through its windows, and
+leaves a burning pool. The **flamethrower** (tool 10) fires a stream of burning gasoline: 3 s on a window breaks it, half a
+second into a room lights it, on the ground it leaves burning pools, and a member it covers heats. **Thermite** (tool 11) burns
+on the member it is put on, melts through the steel plate under it and heats the steel round it, and lights timber. Fires outside, a burning spill against a wall, spread into the building through its windows, and
 blasts break windows by their overpressure. Inspect mode shows a heated member's temperature and the strength it has
-left, and the HUD says when a building is on fire. Checked in `tools/scripts/fire_tools.txt` and `fire_outside.txt`.
+left, and the HUD says when a building is on fire. Checked in `tools/scripts/fire_tools.txt`,
+`thermite.txt` and `fire_outside.txt`.
 
 **In the hands**: each tool is held in view, built from simple shapes (`UDestructHeldTool`): the hammers swing
 with each blow (and at the air when nothing is in reach), the jackhammer shakes, the grinder's disc spins up and
-runs down, and the torch's and lance's flames burn. The game test checks each one stays in view as it moves
+runs down, and the torch's, the lance's and the flamethrower's flames burn. The game test checks each one stays in view as it moves
 (at least half its parts on screen, none cut by the near clip plane). Working steel throws sparks (the grinder a fan of them, the
 torch and lance a glow at the cut too); brick and concrete give dust in their own colour.
 

@@ -16,14 +16,14 @@ ui lines
 ui key Escape
 wait 0.3
 ui state
-# The tool wheel: pointing up picks tool 1, right tool 3; letting go in the middle keeps the tool.
+# The tool wheel: pointing up picks tool 1, two slots clockwise tool 3; letting go in the middle keeps the tool.
 ui wheel open
 ui wheel aim 0 -4
 ui lines
 ui wheel close
 ui state
 ui wheel open
-ui wheel aim 4 0
+ui wheel aim 3.64 -1.66
 ui wheel close
 ui state
 ui wheel open

@@ -3,7 +3,10 @@
 # minutes on the fire has spread over the floor and heated its steel, which inspect mode shows. (2) A Molotov thrown
 # from 10 m through a first-floor window of the other tower (building 2): it breaks the glass and lights the room.
 # (3) A Molotov thrown at the ground and the torch on a gasoline spill: burning pools. (4) The thermal lance held up
-# under the brick walk-up's (building 3) timber floor: the room catches.
+# under the brick walk-up's (building 3) timber floor: the room catches. (5) The backpack flamethrower on a ground-floor
+# window of the 30-storey tower (building 1) from 6 m: 2.5 s don't break the glass, 3 s do, and the room behind
+# catches; on open ground it leaves a burning pool; its tanks run dry and take 10 s to change. Thermite and the
+# flamethrower on steel are in thermite.txt.
 waitshaders 600
 wait 2
 firewindow 0 0 3 0.6
@@ -38,4 +41,15 @@ firewindow 3 0 0 -1.5 70
 tool 6
 use 5
 fireinfo 3
+firewindow 1 0 3 6
+tool 10
+wait 0.2
+use 2.5
+use 2.5
+fireinfo 1
+cam -14 -40 1.6 -10 -90
+use 1.5
+wait 1
+fuelinfo
+use 1.5
 quit

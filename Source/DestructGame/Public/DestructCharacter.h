@@ -134,6 +134,10 @@ private:
     void Detonate();  // fires the detonators of every charge placed: each goes off once its delay is up
     void StepCharges(double Dt);
     void Throw();  // the Molotov: a lit bottle off the hand along the view
+    void PlaceThermite();
+    // The flamethrower held on: its stream for this frame, while the tanks have fuel; and let go.
+    void FireStream(float DeltaSeconds);
+    void StopStream();
     void StepBottles(double Dt);
     struct FCharge;
     void SetOff(const TArray<FCharge>& Due);
@@ -156,6 +160,7 @@ private:
     // What this use of the tool has done so far, logged as it is let go (tests compare the settings by it).
     struct FToolTally {
         double Seconds = 0, AreaM2 = 0, ImpulseNs = 0;  // the section taken away, the blows' impulse in all
+        double Litres = 0;                              // the flamethrower's fuel gone
         int32 Blows = 0;
     } Tally;
     int32 Options[static_cast<int32>(EDestructTool::Count)];  // each tool's choice of DestructToolOptions
@@ -200,4 +205,8 @@ private:
     };
     TArray<FBottle> Bottles;
     float ThrowCooldown = 0.f;  // s until the next bottle is lit and in the hand
+    double TankLeft = 1.0;      // the flamethrower's fuel, a share of its tanks
+    float TankWait = 0.f;       // s until fresh ones are on
+    bool bStreaming = false;
+    bool bThermite = false;     // a charge was burning at the last look
 };

@@ -140,9 +140,10 @@ The core loop: walk up to a building, damage its structure, watch it respond.
   fires and vapour-cloud explosions (core); the vehicles stream's tanker as a gasoline tanker that tools hole and
   crashes tear, and as an LPG truck that BLEVEs in a fire (`tools/scripts/tanker.txt`). Not yet: blasts moving
   vehicles, a tanker's own shell in a fire (docs/fuel.md).
-- [ ] Flamethrower, Molotov, thermite.
+- [x] Flamethrower, Molotov, thermite.
   Molotov done (tool 9), and the torch and lance light rooms, timber and spills; fires outside spread into buildings and
-  blasts break windows (docs/fire.md, `tools/scripts/fire_tools.txt`). Not yet: the flamethrower and thermite.
+  blasts break windows (docs/fire.md, `tools/scripts/fire_tools.txt`).
+  The flamethrower (tool 10) and thermite (tool 11) done (`thermite.txt`). Not yet: thermite on boats, tanks and vehicles.
 
 ## M4: Road vehicles and trains
 

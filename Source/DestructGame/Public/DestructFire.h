@@ -69,6 +69,9 @@ public:
     // (fuelstep, firestep).
     void StepWith(double Seconds);
     double MemberTemperatureC(int32 Member) const;  // as heated here (20 C before any fire)
+    // Heat put straight into a steel member by a charge burning on it: Joules into MassKg of its steel, the length round
+    // the charge (BuildingFire::addHeat). That steel's temperature after, C.
+    double AddHeat(int32 Member, double Joules, double MassKg);
 
     // A fire starting at a world point (cm), false outside the rooms; bThroughWindow: it came in through the room's
     // nearest window, which breaks (an incendiary thrown in).
@@ -164,7 +167,50 @@ public:
     // contents; outside, it runs out into a burning pool on the ground. What it did, for the log and the HUD.
     FString Burst(const FVector& At, const FVector& Normal, double VolumeM3);
 
+    // The flamethrower held on for Dt s more: FlowLs litres a second of burning gasoline leaving From (world cm) at
+    // Velocity (cm/s), along its arc to the first thing Trace meets (docs/fire.md). A window's glass it is on breaks, a
+    // room it lands in and timber catch, a member it covers is heated, and on the ground it runs out into a burning
+    // pool. Its status line, or empty while it is still on its way.
+    using FTrace = TFunctionRef<bool(FHitResult&, const FVector&, const FVector&)>;
+    FString Stream(const FVector& From, const FVector& Velocity, double FlowLs, double Dt, FTrace Trace);
+    void EndStream();  // let go: what is still to be poured is, and the next stream starts at the nozzle again
+
+    // A thermite charge of Kg put on a building's member or slab (the other INDEX_NONE) at At, Normal out of it (world
+    // cm), and lit: its fuse, then its burn (dc::fire::thermiteBurnTime). It melts through the steel under it and heats
+    // the length round it, and lights timber and a room's contents; brick and concrete only spall under it.
+    void PlaceThermite(ADestructBuilding* Building, int32 Member, int32 Slab, const FVector& At, const FVector& Normal, double Kg);
+    FString ThermiteStatus() const;  // of the charge placed last that still burns, else what the last one did
+    int32 NumThermite() const { return Charges.Num(); }
+
 private:
+    // The stream being fired: how long it has been, and the fuel landed and not poured on the ground yet.
+    struct FStream {
+        double Age = 0, Last = -1, PourIn = 0, LandedM3 = 0;
+        FVector LandedAt = FVector::ZeroVector;  // where, world cm (the sum weighted by volume)
+        double GlowsOwed = 0;                    // for drawing it, a fraction a frame
+    } Jet;
+    // The arc flown so far, to what it met or as far as it has got (Path ends there); returns the status line.
+    FString Fly(const FVector& From, const FVector& Velocity, double FlowLs, double Dt, FTrace Trace, TArray<FVector>& Path);
+    void DrawStream(const TArray<FVector>& Path, double Dt);  // the simplest flames that show it, until the effects stream's
+    void PourLanded();
+    bool BurnOnGround(const FVector& Over, double VolumeM3);  // burning gasoline onto the ground under a point
+    struct FThermite {
+        TWeakObjectPtr<ADestructBuilding> Building;
+        int32 Member = INDEX_NONE, Slab = INDEX_NONE;
+        // On a member: how far along it (0-1), and the spot and its normal in its axes (across it: local y, z), so it
+        // rides on it; else in the world.
+        double Along = 0;
+        FVector Off = FVector::ZeroVector, Out = FVector::UpVector;
+        FVector At = FVector::ZeroVector, Normal = FVector::UpVector;  // now, world cm
+        bool bFlange = false, bSteel = false, bLit = false;
+        double Kg = 0, BurnS = 0, Age = 0, AreaM2 = 0, TempC = 20.0, SparksOwed = 0, MarkedCm = 0;
+        TWeakObjectPtr<AActor> Mesh;
+    };
+    TArray<FThermite> Charges;
+    FString LastBurnt;
+    void StepThermite(double Dt);
+    static bool Ride(FThermite& C);        // to where the member it is on has gone; false once that has given way
+    static void LightFrom(FThermite& C);   // the timber it is on or the room it is in catches
     // How long the tool's flame has stayed on one thing (a window, a room's contents, a timber member).
     struct FDwell {
         TWeakObjectPtr<ADestructBuilding> Building;

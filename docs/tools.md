@@ -20,6 +20,8 @@ grinder goes into concrete, brick and timber, and how thick a plate a torch tip 
 | C4 | **1** to 16 blocks a click; detonators of **0** to 1000 ms | the charge's mass; when it goes off |
 | Wrecking ball | 0.9, 1.8, **2.7**, 3.6 t | the ball's mass and size |
 | Molotov | 0.33 L, **0.75 L**, 1 L bottles | the gasoline in it, its weight and how fast it leaves the hand |
+| Flamethrower | light (9 L), **backpack (18 L)** | how much it fires a second, how far, and for how long |
+| Thermite | **0.75**, 2, 5 kg | how much steel it melts and heats, and how long it burns |
 
 The code is in `DestructTools.h`/`.cpp` (`DestructToolOptions`, `DestructToolWith`) and `ADestructCharacter`
 (`SetToolOption`, `UseTool`). `dc.ToolPower` multiplies the cutting rates of every setting alike.
@@ -179,11 +181,35 @@ The weights are the glass's (about 0.2, 0.45 and 0.55 kg) and the gasoline's at 
 overhand throw's, a little slower for heavier bottles. They are estimates, not from a source. What each does where it
 lands is in docs/fire.md.
 
+## Flamethrowers
+
+| Setting | Gasoline | Fires | Leaves at | Lasts | Carries, aimed 10° up | Weight |
+|---|---|---|---|---|---|---|
+| light | 9 L | 0.5 L/s | 15 m/s | 18 s | 12 m | 14 kg |
+| backpack (default) | 18 L | 2.5 L/s | 25 m/s | 7.2 s | 22 m | 31 kg |
+
+The backpack is of the US Army M2's class: 4 US gallons (15 L) gone in about 7 s, 68 lb (31 kg) full, 20 m in use and 40 m
+at most. This one holds a little more and carries 13 m held level, 22 m aimed a little up and 35 m at most, by the arc in
+docs/fire.md. Its muzzle speed and the light one's figures are estimates, not from a source. Fresh tanks take 10 s (also
+an estimate) and there is no end of them.
+
+## Thermite charges
+
+| Charge | Burns | Melts through steel plate 10 mm thick | 16 mm |
+|---|---|---|---|
+| 0.75 kg (default) | 40 s | a hole 8.7 cm across | 6.9 cm |
+| 2 kg | 55 s | 14.2 cm | 11.2 cm |
+| 5 kg | 75 s | 22.5 cm | 17.8 cm |
+
+The smallest is the filling of an AN-M14 TH3 incendiary grenade: 26.5 oz (0.75 kg), which burns 40 s and goes through
+1/2" (12.7 mm) of steel. By the heat balance in docs/fire.md, it melts a hole 7.7 cm across there. The bigger ones burn
+longer with the cube root of their mass, which is an estimate. A charge lights 2 s after the click.
+
 ## On screen and in the hands
 
 The tool card shows the setting next to the tool's name, with a line on what it is. The tool wheel shows each tool's. In the
 hands, the hammer and sledge heads, the breakers, the grinder's disc and body, the lance's rod and the stack of C4 blocks
-change with the setting; the torch's tips all look alike, and so does the crane's remote.
+change with the setting, and so do the bottle, the flamethrower's nozzle and the thermite's canister; the torch's tips all look alike, and so does the crane's remote.
 
 ![Tool settings, from tools/scripts/tool_settings_shots.txt: the 4 1/2" and 9" grinders, the SDS-plus and 11 kg breakers, the 1/4" rod and the 5/8" bar, 16 blocks of C4, and the tool wheel with each tool's setting](images/tool-settings.jpg)
 
@@ -237,6 +263,9 @@ real mouse.
   [201](https://www.stoodyind.com/Catalogs/FISC/current/05catpg201.pdf); the burning bar,
   [Lenco](https://www.scribd.com/document/540734970/Burning-bar-oxylance-manual).
 - Detonators: Dyno Nobel, [NONEL MS 1.1B technical data sheet](https://dynonobel.com/siteassets/product-hub/tech-info/ms11b.pdf).
+- Flamethrower: [M2](https://en.wikipedia.org/wiki/M2_flamethrower) and
+  [D-Day Overlord](https://www.dday-overlord.com/en/material/weaponry/m2-flamethrower/) for its fuel, weight, ranges and burn time.
+- Thermite: [AN-M14 TH3](https://man.fas.org/dod-101/sys/land/m14-th3.htm) (FAS, after FM 23-30).
 - Wrecking balls: [OSHA 1926.859](https://www.osha.gov/laws-regs/regulations/standardnumber/1926/1926.859);
   [Tadano TC 500-1](https://mediahub.tadano.com/m/1a3bfd34beb2cf80/original/doc_tadano_tc-500-1_datasheet_imperial_en.pdf);
   [Link-Belt HTC-8650](https://www.maximcrane.com/wp-content/uploads/2021/07/HTC-8650_50T.pdf).

@@ -33,6 +33,9 @@
 # menu opens the test block at the main menu again; and ui_settings_save.txt and ui_settings_load.txt, which load and
 # save settings as the game does but in a Saved folder of their own (Saved_UiTest/), that settings take effect at once
 # and again after a restart.
+# Then the fire tools (docs/fire.md): tools/scripts/fire_tools.txt, the torch, the lance, Molotovs and the flamethrower
+# on windows, rooms, timber and the ground; and thermite.txt, what thermite melts and heats on steel, that it lights
+# timber and leaves concrete alone, and the flamethrower on a steel column.
 # Then tools/scripts/archetypes.txt: that buildings designed from map records (archetypes) stand and come to rest.
 # Then tools/scripts/dust.txt, that the felled steel tower raises a dust cloud that spreads, drifts with the wind and
 # settles, with its mass accounted for, and throws rubble.
@@ -361,7 +364,7 @@ expect "held/C4 script ran to the end"          'DcScript: quit'
 # near plane": each tool at rest, then at work. Fields 1-8 of a row; in two rows side by side, 9-16 are the second's.
 hd=$(grep -oE 'DcScript: held: .*' "$log" | sed -E 's/.*held: [^,]+, ([0-9]+) parts, stroke (-?[0-9]+) to (-?[0-9]+) deg, disc up to ([0-9.]+) rev\/s, work up to ([0-9.]+), ([0-9]+) to ([0-9]+) parts in view, ([0-9]+) cut by the near plane/\1 \2 \3 \4 \5 \6 \7 \8/')
 hrow() { echo "$hd" | sed -n "$1p"; }
-check2 "every tool is in the hands"             "$(echo "$hd" | awk 'NF == 8 && $1 >= 2 {n++} END {print (n == 13)}')" "$(echo "$hd" | awk '{print $1}' | tr '\n' ' ')parts"
+check2 "every tool is in the hands"             "$(echo "$hd" | awk 'NF == 8 && $1 >= 2 {n++} END {print (n == 16)}')" "$(echo "$hd" | awk '{print $1}' | tr '\n' ' ')parts"
 check2 "the hammer rests, then swings through its stroke" "$(echo "$(hrow 1) $(hrow 2)" | awk '{print ($2 == $3 && $10 <= -15 && $11 >= 45)}')" "$(hrow 1) / $(hrow 2)"
 check2 "the sledge swings through its stroke"   "$(hrow 4 | awk '{print ($2 <= 10 && $3 >= 75)}')" "$(hrow 4)"
 check2 "the jackhammer leans in and shakes"     "$(echo "$(hrow 5) $(hrow 6)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 5) / $(hrow 6)"
@@ -370,7 +373,8 @@ check2 "the torch's jet burns"                  "$(echo "$(hrow 9) $(hrow 10)" |
 check2 "the lance burns"                        "$(echo "$(hrow 11) $(hrow 12)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 11) / $(hrow 12)"
 # On screen as the camera draws it (DestructHeldTool::Measure): at least half of each tool's parts in view all through
 # its motion, and none cut away by the near clip plane (which hid the remote and the torch's handle before 0.5.0).
-check2 "every tool stays in view, none cut away" "$(echo "$hd" | awk '$8 == 0 && 2 * $6 >= $1 {n++} END {print (n == 13)}')" "$(echo "$hd" | awk '{printf "%s/%s in view, %s cut; ", $6, $1, $8}')"
+check2 "the flamethrower fires"                  "$(echo "$(hrow 14) $(hrow 15)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 14) / $(hrow 15)"
+check2 "every tool stays in view, none cut away" "$(echo "$hd" | awk '$8 == 0 && 2 * $6 >= $1 {n++} END {print (n == 16)}')" "$(echo "$hd" | awk '{printf "%s/%s in view, %s cut; ", $6, $1, $8}')"
 # The grinder is the first tool to bite the steel column (the hammers and the breaker don't): its kerf is the notch.
 expect "the grinder notches the steel column"   'member [0-9]+ notched [0-9]+ % along it, worked from \(-?[0-9.]+ -?[0-9.]+\) across it, 1\.0 cm wide'
 blast=$(grep -oE 'Blast of 1\.14 kg of C4 at .*: [0-9]+ fragments thrown from a [0-9.]+ m breach, [0-9]+ debris' "$log" |
@@ -516,7 +520,7 @@ count "playing the test block on screen doesn't load it again" 'DcUI: opening ' 
 expect "Esc pauses"                              'DcUI: screen pause \(paused\), map TestBlock, .*cursor shown, view player'
 after "Esc resumes"                              'DcUI: screen pause \(paused\), map' 'DcUI: screen none, map TestBlock, tool [0-9], wheel closed, cursor hidden, view player'
 expect "the wheel pointed up picks tool 1"       'DcUI: wheel closed: tool 1, Hammer'
-expect "pointed right, tool 3"                   'DcUI: wheel closed: tool 3, Jackhammer'
+expect "pointed two slots on, tool 3"            'DcUI: wheel closed: tool 3, Jackhammer'
 expect "let go in its middle, the tool stays"    'DcUI: wheel closed: no change'
 expect "the HUD shows the tool"                  'DcUI: line tool \[4\] Angle grinder'
 expect "the inspect readout"                     'DcUI: line inspect .*, [0-9.]+ m away'
@@ -627,6 +631,31 @@ expect "one on the ground is a burning pool"     'DcFire: a Molotov burst at .* 
 expect "the pool burns"                          'DcScript: fuel at 3 s: .* [1-9][0-9]* pool fires'
 expect "the torch lights a gasoline spill"       'tool status: the spill is alight'
 expect "the lance lights the walk-up's timber"   'DcFire: DestructBuilding_6: the thermal lance lit timber \((member|floor panel) [0-9]+\); room [0-9]+ \(storey 0\) alight'
+expect "2.5 s of flamethrower don't break a window" 'tool status: burning on the window: 0\.[4-9] s until its glass breaks; 11\.[0-9] L left'
+after "half a second more does, and the room catches" 'DcFire: [A-Za-z_0-9]+: the flamethrower broke a window of room [0-9]+ \(storey 0\)' 'DcFire: [A-Za-z_0-9]+: the flamethrower lit room [0-9]+ \(storey 0\)'
+expect "its fire burns in the 30-storey tower"   'DcFire: building 1: .*: 1 rooms burning'
+after "on the ground it leaves a burning pool"   'tool status: burning on the ground; ' 'DcScript: fuel at [0-9]+ s: .* [1-9][0-9]* pool fires'
+fl=$(grep -oE 'DcTool: used Flamethrower, backpack, 18 L, [0-9.]+ s: [0-9.]+ L of burning gasoline, [0-9.]+ L left.*' "$log" |
+     sed -E 's/.*18 L, ([0-9.]+) s: ([0-9.]+) L of burning gasoline, ([0-9.]+) L left(: fresh)?.*/\1 \2 \3 \4/' | awk '{s += $1; l += $2} /fresh/ {print s, l, $3; exit}')
+check2 "its 18 L are gone in 7.2 s"              "$(echo "${fl:-0 0 9}" | awk '{print ($1 >= 7.1 && $1 <= 7.3 && $2 >= 17.7 && $2 <= 18.3 && $3 == 0)}')" "s, L, L left: ${fl:-?}"
+expect "and it is out until fresh tanks are on"  'tool status: the tanks are empty: fresh ones on in (9|10) s'
+errors
+
+# Thermite, and the flamethrower on steel (docs/fire.md): "burnt out" lines, "KG on member N burnt out: A cm2 of its
+# section melted, P % of it left, T C there" (the 300 x 300 x 10 mm column's plate melts 8.7 cm2 of 116 by heat balance).
+run thermite "$@" || { echo "test_game: the thermite run failed" >&2; exit 1; }
+expect "thermite script ran to the end"          'DcScript: quit'
+charge() { grep -oE "DcFire: DestructBuilding_2: $1 kg of thermite on member [0-9]+ burnt out: .*" "$log" | sed -E 's/.*out: ([0-9.]+) cm2 of its section melted, ([0-9.]+) % of it left, ([0-9]+) C there/\1 \2 \3/'; }
+check2 "0.75 kg melts 7.5 % of the steel column" "$(charge 0.75 | awk '{print ($1 >= 8.5 && $1 <= 8.9 && $2 >= 92 && $2 <= 93)}')" "cm2, % left, C: $(charge 0.75)"
+check2 "and warms the steel round it a little"   "$(charge 0.75 | awk '{print ($3 >= 60 && $3 <= 95)}')" "$(charge 0.75)"
+check2 "5 kg takes a big share of a floor beam"  "$(charge 5.00 | awk '{print ($2 >= 55 && $2 <= 85)}')" "cm2, % left, C: $(charge 5.00)"
+check2 "and leaves it hot enough to have lost half its strength" "$(charge 5.00 | awk '{print ($3 >= 580 && $3 <= 900)}')" "$(charge 5.00)"
+expect "the frame knows it: the hottest steel"   'DcFire: building 0: .*hottest steel [5-9][0-9][0-9] C'
+expect "2 kg lights the walk-up's timber"        'DcFire: DestructBuilding_6: the thermite lit timber; room [0-9]+ \(storey 0\) alight'
+expect "on concrete it does nothing"             'DcUI: line burning, [0-9]+ s to go: it does nothing to brick or concrete'
+expect "in the open there is nothing to put it on" 'tool status: no member or floor in reach to put a charge on'
+hot=$(grep -oE 'DcUI: line inspect fire: [0-9]+ C' "$log" | grep -oE '[0-9]+ C' | head -1 | grep -oE '^[0-9]+')
+check2 "a tank of the flamethrower on a bare column warms it 20-60 K" "$(echo "${hot:-0}" | awk '{print ($1 >= 40 && $1 <= 80)}')" "${hot:-?} C"
 errors
 
 run archetypes "$@" || { echo "test_game: the archetypes run failed" >&2; exit 1; }

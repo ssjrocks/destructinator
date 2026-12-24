@@ -9,7 +9,8 @@
 #include "DestructBuilding.h"
 
 enum class EDestructTool : uint8 {
-    Hammer, Sledgehammer, Jackhammer, AngleGrinder, OxyTorch, ThermalLance, C4, WreckingBall, Molotov, Count
+    Hammer, Sledgehammer, Jackhammer, AngleGrinder, OxyTorch, ThermalLance, C4, WreckingBall, Molotov, Flamethrower,
+    Thermite, Count
 };
 
 struct FDestructToolSpec {
@@ -50,8 +51,10 @@ struct FDestructToolOption {
     double ModelScale = 1.0;    // the held model's disc, head, rod or body against the default's
     double MassKg = 0;          // what the tool, the ball or the charge weighs
     int32 Blocks = 0;           // C4: M112 blocks in a charge
-    double VolumeL = 0;         // Molotov: litres of gasoline in the bottle
-    double SpeedMs = 0;         // thrown: how fast it leaves the hand, m/s
+    double VolumeL = 0;         // Molotov: litres of gasoline in the bottle; flamethrower: in its tanks
+    double SpeedMs = 0;         // thrown or squirted: how fast it leaves the hand or the nozzle, m/s
+    double FlowLs = 0;          // flamethrower: litres a second
+    double BurnS = 0;           // thermite: how long the charge burns, s
 };
 // The choices a tool has, smallest first.
 const TArray<FDestructToolOption>& DestructToolOptions(EDestructTool Tool);

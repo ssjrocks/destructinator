@@ -60,7 +60,7 @@ public:
     double storeyCeiling(int s) const { return storeyZ1_[s]; }
     std::size_t memberCount() const { return members_.size(); }
     // Warmed by fire enough to matter (20 K, or any strength lost).
-    bool memberHeated(std::uint32_t i) const { return members_[i].T > kAmbient + 20 || members_[i].fire.strength < 0.999; }
+    bool memberHeated(std::uint32_t i) const { return memberTemperature(i) > kAmbient + 20 || members_[i].fire.strength < 0.999; }
     // A fire starting at p (false when p is in no compartment). throughWindow: it came in through the compartment's
     // nearest window (an incendiary thrown in), which is broken. Behind intact glass a fire on a big floor can run
     // out of air before its smoke is hot enough to break a pane, and dies down to a smoulder.
@@ -84,9 +84,11 @@ public:
     bool breakWindow(int v);  // knocks its glass out (false if it was already out)
     // Heat put straight into a steel member (a thermite charge burning on it): joules into massKg of its steel, the
     // length round the charge that takes it up, by EN 1993-1-2's specific heat; no hotter than steel's melting point.
-    // The member's temperature is its hottest section's, so a hot spot weakens all of it. Its temperature after (K);
-    // other materials take nothing.
+    // That length is a hot spot, one a member: the member is as strong as its hottest section, but only the hot length
+    // expands and softens, and the spot cools into the room and along the member. Its temperature after (K); other
+    // materials take nothing.
     double addHeat(std::uint32_t member, double joules, double massKg);
+    double hotSpotShare(std::uint32_t member) const { return members_[member].spot; }  // of its length; 0: no hot spot
     void setProtection(bool on);  // strip the steel's fire protection (blast, impact) or put it back
     bool protection() const { return protect_; }
 
@@ -96,7 +98,8 @@ public:
     void apply(structure::DynamicFrame& frame);
 
     const MemberFire& memberFire(std::uint32_t i) const { return members_[i].fire; }
-    double memberTemperature(std::uint32_t i) const { return members_[i].T; }  // K: steel's, else its hottest face's
+    // K: steel's (its hot spot's, if it has one), else its hottest face's.
+    double memberTemperature(std::uint32_t i) const { return members_[i].spot > 0 ? members_[i].spotT : members_[i].T; }
     int memberCompartment(std::uint32_t i) const;  // the compartment heating it most, or -1
     int panelBelow(std::size_t p) const { return panels_[p].below; }
     int panelAbove(std::size_t p) const { return panels_[p].above; }
@@ -119,6 +122,10 @@ private:
         double depth = 0, width = 0, share = 0.85;  // share: the concrete's of the squash load
         SteelHeating bare, coated;
         double T = kAmbient, ast = kAmbient;
+        // Steel heated at one place (addHeat): the share of its length that is hot (0: none), its own temperature, and
+        // how long ago it was last heated there. The rest is at T.
+        double length = 0, mass = 0;  // m, kg
+        double spot = 0, spotT = kAmbient, spotAst = kAmbient, spotAge = 0;
         MemberFire fire, applied;
         bool broken = false;
         bool accumulating = false, outside = false;
@@ -135,6 +142,8 @@ private:
     Exposure compartmentExposure(const MemberHeat& m, int c) const;
     const ThermalProfile* sharedProfile(const MemberHeat& m, int c) const;
     void heatMember(MemberHeat& m, double dt);
+    static void coolSpot(MemberHeat& m, double dt);  // along the member
+    static MemberFire steelMemberFire(const MemberHeat& m);
 
     BuildingFireSpec spec_;
     double slabT_ = 0.15;

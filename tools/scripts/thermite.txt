@@ -1,0 +1,48 @@
+# Thermite and the flamethrower on the game's structures (docs/fire.md), headless in tools/test_game.sh. On the 10-storey
+# steel tower (building 0), its fire protection stripped: 5 kg under an edge beam of the first floor and 0.75 kg on the
+# corner column's face, each melting its hole and heating the steel round it; 2 kg against the brick walk-up's (building
+# 3) timber, which lights the room; 0.75 kg on the concrete tower's (building 2) corner column, which it does nothing
+# to. Then the flamethrower, a whole tank on another corner column of the steel tower, and inspect mode for its
+# temperature; and the charges left to burn out, at four times the speed.
+wait 2
+fireprotect 0 0
+cam -15 18 2.9 85 0
+tool 11
+toolset 3
+wait 0.3
+target
+use 0.1
+cam -19.1 18 1.0 0 0
+aim 0 0 0 0
+toolset 1
+wait 0.3
+use 0.1
+firewindow 3 0 0 -1.5 70
+toolset 2
+wait 0.3
+use 0.1
+cam -19.2 62 1.3 0 0
+aim 2 0 4 0
+toolset 1
+wait 0.3
+use 0.1
+wait 3
+ui lines
+cam -30 40 1.6 60 0
+wait 0.3
+use 0.1
+cam -19.2 -18 0.6 0 0
+aim 0 0 4 0
+tool 10
+wait 0.3
+use 7.5
+inspect 1
+wait 0.5
+ui lines
+inspect 0
+slomo 4
+wait 18
+slomo 1
+tool 11
+fireinfo 0
+quit

@@ -196,7 +196,7 @@ void SDestructHudOverlay::Construct(const FArguments& InArgs) {
 void SDestructToolWheel::Construct(const FArguments& InArgs) {
     const TWeakObjectPtr<ADestructHUD> H = InArgs._Hud;
     const int32 N = static_cast<int32>(EDestructTool::Count);
-    constexpr float R = 240.f, CardW = 178.f, CardH = 68.f, Size = 2 * R + CardW + 24.f, Mid = Size / 2;
+    constexpr float R = 345.f, CardW = 178.f, CardH = 68.f, Size = 2 * R + CardW + 24.f, Mid = Size / 2;
     static const FSlateRoundedBoxBrush Disc(FLinearColor(0.01f, 0.011f, 0.014f, 0.62f), R + 20.f, FLinearColor(1.f, 1.f, 1.f, 0.08f),
                                             1.f);
     // Each tool's setting, as the player last left it.

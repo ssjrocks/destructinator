@@ -19,6 +19,7 @@ using structure::Model;
 
 namespace {
 
+constexpr double kPi = 3.14159265358979323846;
 constexpr double kLevelTol = 0.05;    // m: panels this close in height are one floor
 constexpr double kEdgeTol = 0.05;     // m: bays this close share an edge
 constexpr double kProbe = 0.3;        // m off a member's face: where it looks for its compartment
@@ -332,6 +333,8 @@ BuildingFire::BuildingFire(const Model& model, const BuildingFireSpec& spec)
         }
         if (h.kind == Heat::Steel) {
             const bool threeSided = h.ceiling;
+            h.length = (p1 - p0).norm();
+            h.mass = kSteelDensity * sec.A * h.length;
             h.bare.sectionFactor = steelSectionFactor(sec, threeSided);
             h.coated.sectionFactor = steelProtectedFactor(sec, threeSided, false);
             h.coated.lambdaP = kSprayLambda, h.coated.rhoP = kSprayRho, h.coated.cP = kSprayC;
@@ -399,16 +402,50 @@ double BuildingFire::addHeat(std::uint32_t member, double joules, double massKg)
     if (member >= members_.size()) return kAmbient;
     MemberHeat& m = members_[member];
     if (m.kind != Heat::Steel || joules <= 0 || massKg <= 0) return m.T;
+    // The length heated: a new spot, or a longer one with the heat already in it spread over it.
+    const double share = std::clamp(massKg / std::max(m.mass, 1e-9), 1e-6, 1.0);
+    if (m.spot <= 0) m.spot = share, m.spotT = m.T, m.spotAst = m.ast, m.spotAge = 0;
+    if (share > m.spot) m.spotT = m.T + (m.spotT - m.T) * m.spot / share, m.spot = share;
+    const double had = m.spotT - m.T, perKg = joules / std::max(m.spot * m.mass, 1e-9);
     constexpr double kMelt = 273.15 + 1500.0;  // structural steel melts at about 1,450-1,520 C
     // In pieces of 2 kJ/kg (about 4 K), the specific heat taken at each piece's start: its 735 C peak is 5,000 J/kg K.
-    for (double left = joules / massKg; left > 0 && m.T < kMelt;) {
+    for (double left = perKg; left > 0 && m.spotT < kMelt;) {
         const double q = std::min(left, 2000.0);
-        m.T += q / steelSpecificHeat(m.T - 273.15);
+        m.spotT += q / steelSpecificHeat(m.spotT - 273.15);
         left -= q;
     }
-    m.T = std::min(m.T, kMelt);
-    m.fire = steelFire(m.T);
-    return m.T;
+    m.spotT = std::min(m.spotT, kMelt);
+    // Its age (how far the heat has spread out of it: coolSpot) is that of the heat in it, the new heat's being 0.
+    m.spotAge *= std::clamp(had / std::max(m.spotT - m.T, 1e-9), 0.0, 1.0);
+    m.fire = steelMemberFire(m);
+    return m.spotT;
+}
+
+MemberFire BuildingFire::steelMemberFire(const MemberHeat& m) {
+    const MemberFire rest = steelFire(m.T);
+    if (m.spot <= 0) return rest;
+    // The hot length and the rest in series: the weaker gives way, each expands and shortens over its own length.
+    const MemberFire hot = steelFire(m.spotT);
+    MemberFire f;
+    f.strength = std::min(rest.strength, hot.strength);
+    f.compression = std::min(rest.compression, hot.compression);
+    f.stiffness = 1.0 / ((1.0 - m.spot) / std::max(rest.stiffness, 1e-6) + m.spot / std::max(hot.stiffness, 1e-6));
+    f.thermalStrain = (1.0 - m.spot) * rest.thermalStrain + m.spot * hot.thermalStrain;
+    return f;
+}
+
+void BuildingFire::coolSpot(MemberHeat& m, double dt) {
+    if (m.spot <= 0) return;
+    m.spotAge += dt;
+    // Out of both its ends into the cooler steel beyond, each a long bar whose end is held at the spot's temperature:
+    // k dT / sqrt(pi alpha t). What the spot loses the rest takes up.
+    const double c = m.spotT - 273.15, k = std::max(54.0 - 0.0333 * c, 27.3), alpha = k / (kSteelDensity * steelSpecificHeat(c));
+    const double hot = std::max(m.spot * m.length, 1e-3);
+    const double gone = m.spot >= 1.0 ? 0.0 : 1.0 - std::exp(-2.0 / hot * std::sqrt(alpha / (kPi * m.spotAge)) * dt);
+    const double dT = (m.spotT - m.T) * gone * (1.0 - m.spot);
+    m.spotT -= dT;
+    if (m.spot < 1.0) m.T += dT * m.spot / (1.0 - m.spot);
+    if (std::abs(m.spotT - m.T) < 5.0) m.T += m.spot * (m.spotT - m.T), m.spot = 0;  // one temperature again
 }
 
 bool BuildingFire::breakWindow(int v) {
@@ -487,7 +524,7 @@ const ThermalProfile* BuildingFire::sharedProfile(const MemberHeat& m, int c) co
 }
 
 void BuildingFire::heatMember(MemberHeat& m, double dt) {
-    const bool live = m.outside || !m.own.empty() || m.T > kAmbient + 1 ||
+    const bool live = m.outside || !m.own.empty() || m.T > kAmbient + 1 || m.spot > 0 ||
                       std::any_of(std::begin(m.face), std::end(m.face), [&](int c) { return c >= 0 && comps_[c].heated; });
     if (!live || m.kind == Heat::None) return;
     if (m.kind == Heat::Steel) {
@@ -500,8 +537,13 @@ void BuildingFire::heatMember(MemberHeat& m, double dt) {
             if (ast > best) best = ast, e = ec;
         }
         if (m.outside) e = combine(e, m.outsideMean);
-        m.T = heatSteel(m.T, protect_ ? m.coated : m.bare, e, dt, m.ast);
-        m.fire = steelFire(m.T);
+        const SteelHeating& coat = protect_ ? m.coated : m.bare;
+        m.T = heatSteel(m.T, coat, e, dt, m.ast);
+        if (m.spot > 0) {
+            m.spotT = heatSteel(m.spotT, coat, e, dt, m.spotAst);
+            coolSpot(m, dt);
+        }
+        m.fire = steelMemberFire(m);
         return;
     }
     // Concrete, brick and timber: through each exposed face, from the room's shared profile, or its own once

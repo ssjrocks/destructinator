@@ -52,4 +52,18 @@ shot held_c4
 tool 8
 wait 0.3
 shot held_remote
+tool 9
+wait 0.3
+shot held_molotov
+tool 10
+wait 0.3
+shot held_flamethrower_rest
+cam -26 24 1.6 4 -20
+hold 1
+wait 1.0
+shot held_flamethrower_work
+hold 0
+tool 11
+wait 0.3
+shot held_thermite
 quit

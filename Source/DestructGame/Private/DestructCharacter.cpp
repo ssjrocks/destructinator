@@ -48,6 +48,8 @@ const float kTimeScales[] = {0.01f, 0.02f, 0.05f, 0.1f, 0.25f, 0.5f, 1.f, 2.f, 4
 TAutoConsoleVariable<float> CVarToolPower(TEXT("dc.ToolPower"), 1.f,
                                           TEXT("Tool cutting rate as a multiple of the real one, 1 to 100 (default 1)"));
 
+constexpr float kTankSwapS = 10.f;  // s to put fresh tanks on the flamethrower once its are empty
+
 }  // namespace
 
 ADestructCharacter::ADestructCharacter() {
@@ -144,7 +146,7 @@ void ADestructCharacter::EnsureInput() {
     Mapping->MapKey(Action(TEXT("Spawn"), EInputActionValueType::Boolean), EKeys::B);
     Mapping->MapKey(Action(TEXT("Keys"), EInputActionValueType::Boolean), EKeys::F1);
     const FKey Digits[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven,
-                           EKeys::Eight, EKeys::Nine};
+                           EKeys::Eight, EKeys::Nine, EKeys::Zero};  // (thermite, the eleventh, by the wheel)
     for (int32 K = 0; K < UE_ARRAY_COUNT(Digits); ++K) {
         UInputAction* A = NewObject<UInputAction>(this, *FString::Printf(TEXT("Tool%d"), K + 1));
         A->ValueType = EInputActionValueType::Boolean;
@@ -557,9 +559,11 @@ void ADestructCharacter::UseStarted() {
     if (Tool == EDestructTool::C4) PlaceCharge();
     if (Tool == EDestructTool::WreckingBall) HaulBall();
     if (Tool == EDestructTool::Molotov) Throw();
+    if (Tool == EDestructTool::Thermite) PlaceThermite();
 }
 
 void ADestructCharacter::UseStopped() {
+    StopStream();
     if (bUsing && Tally.Seconds > 0)
         UE_LOG(LogDestructPlayer, Log, TEXT("DcTool: used %s, %s, %.2f s: %.2f cm2 of section gone, %d blows, %.1f N s"),
                DestructToolSpec(Tool).Name, *ToolChoice(Tool).Label, Tally.Seconds, Tally.AreaM2 * 1e4, Tally.Blows, Tally.ImpulseNs);
@@ -958,7 +962,61 @@ void ADestructCharacter::Detonate() {
     if (Charges.Num() == Fired) ToolStatus = FString::Printf(TEXT("fired %d charges, %.2f kg"), Fired, PlacedC4Kg());
 }
 
-// Counts the fired charges' delays down in the structures' time, and sets off those whose time is up.
+void ADestructCharacter::PlaceThermite() {
+    ADestructBuilding* B = TargetBuilding.Get();
+    UDestructFireWorld* FW = UDestructFireWorld::Get(GetWorld());
+    if (!FW || !B || (TargetMember == INDEX_NONE && TargetSlab == INDEX_NONE) ||
+        TargetDistance > DestructToolSpec(EDestructTool::Thermite).Reach * 100.f) {
+        ToolStatus = TEXT("no member or floor in reach to put a charge on");
+        return;
+    }
+    const FDestructToolOption& Choice = ToolChoice(EDestructTool::Thermite);
+    FW->PlaceThermite(B, TargetMember, TargetSlab, TargetHit.ImpactPoint, TargetHit.ImpactNormal, Choice.MassKg);
+    ToolStatus = FString::Printf(TEXT("%s lit: stand back"), *Choice.Label);
+}
+
+void ADestructCharacter::FireStream(float DeltaSeconds) {
+    UDestructFireWorld* FW = UDestructFireWorld::Get(GetWorld());
+    if (!FW) return;
+    if (TankWait > 0.f) {
+        ToolStatus = FString::Printf(TEXT("the tanks are empty: fresh ones on in %.0f s"), FMath::CeilToFloat(TankWait));
+        return;
+    }
+    const FDestructToolOption& Choice = ToolChoice(EDestructTool::Flamethrower);
+    const double Litres = FMath::Min(Choice.FlowLs * DeltaSeconds, TankLeft * Choice.VolumeL);
+    // Out of the nozzle, at arm's length low on the right, towards what is ahead 15 m off; from the eye if the nozzle is
+    // through something the player stands against.
+    const FVector Eye = Camera->GetComponentLocation(), Fwd = GetViewRotation().Vector();
+    const FRotationMatrix View(GetViewRotation());
+    FVector Nozzle = Eye + Fwd * 88.0 + View.GetUnitAxis(EAxis::Y) * 15.0 - View.GetUnitAxis(EAxis::Z) * 15.0;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructStream), false, this);
+    FHitResult Hit;
+    if (TraceView(Hit, Eye, Nozzle, Params)) Nozzle = Eye;
+    const FVector Dir = (Eye + Fwd * 1500.0 - Nozzle).GetSafeNormal();
+    const FString What = FW->Stream(Nozzle, Dir * Choice.SpeedMs * 100.0 + (bFlying ? FVector::ZeroVector : GetVelocity()),
+                                    Litres / FMath::Max(DeltaSeconds, 1e-6f), DeltaSeconds,
+                                    [this, &Params](FHitResult& H, const FVector& A, const FVector& B) { return TraceView(H, A, B, Params); });
+    bStreaming = true;
+    TankLeft = FMath::Max(0.0, TankLeft - Litres / Choice.VolumeL);
+    Tally.Seconds += DeltaSeconds;
+    Tally.Litres += Litres;
+    ToolStatus = FString::Printf(TEXT("%s%s%.1f L left"), *What, What.IsEmpty() ? TEXT("") : TEXT("; "), TankLeft * Choice.VolumeL);
+    if (TankLeft <= 1e-6) {
+        TankWait = kTankSwapS;
+        StopStream();
+    }
+}
+
+void ADestructCharacter::StopStream() {
+    if (!bStreaming) return;
+    bStreaming = false;
+    if (UDestructFireWorld* FW = UDestructFireWorld::Get(GetWorld())) FW->EndStream();
+    const FDestructToolOption& Choice = ToolChoice(EDestructTool::Flamethrower);
+    UE_LOG(LogDestructPlayer, Log, TEXT("DcTool: used Flamethrower, %s, %.2f s: %.1f L of burning gasoline, %.1f L left%s"), *Choice.Label,
+           Tally.Seconds, Tally.Litres, TankLeft * Choice.VolumeL, TankWait > 0.f ? TEXT(": fresh tanks in 10 s") : TEXT(""));
+    Tally = {};
+}
+
 void ADestructCharacter::Throw() {
     if (ThrowCooldown > 0.f) {
         ToolStatus = TEXT("lighting the next bottle");
@@ -1052,6 +1110,7 @@ void ADestructCharacter::StepBottles(double Dt) {
     }
 }
 
+// Counts the fired charges' delays down in the structures' time, and sets off those whose time is up.
 void ADestructCharacter::StepCharges(double Dt) {
     if (Charges.Num() == 0) return;
     TArray<FCharge> Due;
@@ -1208,6 +1267,8 @@ void ADestructCharacter::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     StepCharges(DeltaSeconds);
     StepBottles(DeltaSeconds);
+    if (TankWait > 0.f && (TankWait -= DeltaSeconds) <= 0.f) TankLeft = 1.0;
+    if (!bUsing || Tool != EDestructTool::Flamethrower || bInCrane || bInVehicle) StopStream();
     if (ShakeLeft > 0 && !bInCrane) {
         ShakeLeft = FMath::Max(0.0f, ShakeLeft - DeltaSeconds);
         const float A = ShakeCm * ShakeLeft / ShakeTime;
@@ -1227,14 +1288,25 @@ void ADestructCharacter::Tick(float DeltaSeconds) {
     // (Empty-handed for a moment after a throw, until the next bottle is lit.)
     Held->Show(Tool == EDestructTool::Molotov && ThrowCooldown > 0.f ? EDestructTool::Count : Tool, ToolOption(Tool));
     const FDestructToolSpec HeldSpec = ToolSpec();
-    const bool bWorking = bUsing && Tool != EDestructTool::C4 && Tool != EDestructTool::WreckingBall && Tool != EDestructTool::Molotov;
+    const bool bPlaced = Tool == EDestructTool::C4 || Tool == EDestructTool::Molotov || Tool == EDestructTool::Thermite;  // with a click
+    const bool bWorking = bUsing && !bPlaced && Tool != EDestructTool::WreckingBall &&
+                          !(Tool == EDestructTool::Flamethrower && TankWait > 0.f);
     Held->Animate(DeltaSeconds, bWorking, HeldSpec.BlowsPerSecond > 0 ? BlowTimer * HeldSpec.BlowsPerSecond : 0.f,
                   bFlying ? 0.f : float(GetVelocity().Size2D()));
     UpdateTarget();
     if (Tool == EDestructTool::WreckingBall) {
         const ADestructCrane* Crane = ADestructCrane::Get(GetWorld());
         if (Crane && Crane->IsPresent()) ToolStatus = Crane->Describe();
-    } else if (bUsing && Tool != EDestructTool::C4 && Tool != EDestructTool::Molotov) {
+    } else if (Tool == EDestructTool::Flamethrower) {
+        if (bUsing) FireStream(DeltaSeconds);
+        else if (TankWait > 0.f) ToolStatus = FString::Printf(TEXT("the tanks are empty: fresh ones on in %.0f s"), FMath::CeilToFloat(TankWait));
+    } else if (Tool == EDestructTool::Thermite) {
+        // How the charge is burning, and then what it did (while the button is down, what the click did).
+        if (const UDestructFireWorld* FW = UDestructFireWorld::Get(GetWorld()); FW && !bUsing) {
+            if (FW->NumThermite() || bThermite) ToolStatus = FW->ThermiteStatus();
+            bThermite = FW->NumThermite() > 0;
+        }
+    } else if (bUsing && !bPlaced) {
         UseTool(DeltaSeconds);
     }
 }

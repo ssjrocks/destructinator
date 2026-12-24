@@ -312,6 +312,38 @@ void UDestructHeldTool::Show(EDestructTool Tool, int32 Setting) {
             End = Pivot(Swing, FVector(0, 0, 12 * K));
             break;
         }
+        case EDestructTool::Flamethrower: {
+            // The gun of a flamethrower in both hands: a pipe with a grip at the back and one in front, its hose going
+            // back to the tanks, and the igniter's shroud round the nozzle with its pilot flame.
+            HandAt = FVector(38, 17, -20);
+            Hand = Pivot(this, HandAt, FRotator(5, -2, 0));
+            Swing = Pivot(Hand, FVector::ZeroVector);
+            P(Swing, EShape::Cylinder, FVector(18, 0, 0), AlongX, FVector(3.4, 3.4, 44), kOlive);
+            P(Swing, EShape::Cylinder, FVector(3, 0, -6), FRotator(-15, 0, 0), FVector(3.2, 3.2, 11), kRubber);
+            P(Swing, EShape::Cylinder, FVector(27, 0, -6), FRotator::ZeroRotator, FVector(3.2, 3.2, 10), kRubber);
+            P(Swing, EShape::Cube, FVector(9, 0, 3), FRotator::ZeroRotator, FVector(9, 2.6, 3), kDarkSteel);  // the valve
+            P(Swing, EShape::Cylinder, FVector(18, 3, 1.5), AlongX, FVector(1.2, 1.2, 40), kBrass);           // the igniter's gas
+            P(Swing, EShape::Cylinder, FVector(2, 7, -7), FRotator(50, 60, 0), FVector(2.6, 2.6, 18), kRubber);  // the hose
+            P(Swing, EShape::Cylinder, FVector(43, 0, 0), AlongX, FVector(6.4, 6.4, 9) * K, kDarkSteel);
+            P(Swing, EShape::Cylinder, FVector(43 + 5.5 * K, 0, 0), AlongX, FVector(2.2, 2.2, 3), kBrass);
+            FlameInner = Flame(Swing, FVector(44 + 6 * K, 0, 0), JetAlongX, FVector(1.5, 1.5, 3));
+            FlameOuter = Flame(Swing, FVector(43 + 5 * K, 0, 2.6 * K), FRotator::ZeroRotator, FVector(1.2, 1.2, 3));
+            End = Pivot(Swing, FVector(47 + 6 * K, 0, 0));
+            break;
+        }
+        case EDestructTool::Thermite: {
+            // A canister of it, held round its body, the fuse standing out of its top.
+            HandAt = FVector(36, 15, -17);
+            Hand = Pivot(this, HandAt, FRotator(-10, -12, 0));
+            Swing = Pivot(Hand, FVector::ZeroVector);
+            const FVector Low(6.3 * (K - 1.0), 0, 14.5 * (1.0 - K));  // (a bigger one held lower and further off)
+            P(Swing, EShape::Cylinder, Low, FRotator::ZeroRotator, FVector(6.3, 6.3, 14.5) * K, {{0.32f, 0.10f, 0.08f}, 0.0f, 0.5f});
+            P(Swing, EShape::Cylinder, Low + FVector(0, 0, 2 * K), FRotator::ZeroRotator, FVector(6.4 * K, 6.4 * K, 1.4), kYellow);
+            P(Swing, EShape::Cylinder, Low + FVector(0, 0, 7.4 * K), FRotator::ZeroRotator, FVector(5.6 * K, 5.6 * K, 0.8), kToolSteel);
+            P(Swing, EShape::Cylinder, Low + FVector(0, 0, 7.4 * K + 2), FRotator(12, 0, 0), FVector(0.7, 0.7, 5), kRag);
+            End = Pivot(Swing, Low + FVector(0, 0, 7.4 * K + 4.5));
+            break;
+        }
         default:
             break;
     }
@@ -369,6 +401,17 @@ void UDestructHeldTool::Animate(float Dt, bool bUsing, float BlowPhase, float Sp
                      FVector(2.6f + 1.f * Burn, 2.6f + 1.f * Burn, 3.f + 2.f * Burn) * FlameScale);
             SetFlame(FlameOuter, FLinearColor(1.0f, 0.45f, 0.12f), (5e2f + 5e4f * Burn) * Flicker,
                      FVector(4.f + 4.f * Burn, 4.f + 4.f * Burn, (4.f + 14.f * Burn) * Flicker) * FlameScale);
+            break;
+        }
+        case EDestructTool::Flamethrower: {
+            // The pilot flame, licking up; with the valve open, the stream catching as it leaves (its flight is drawn in
+            // the world: UDestructFireWorld::DrawStream).
+            Burn = FMath::FInterpTo(Burn, bUsing ? 1.f : 0.f, Dt, 15.f);
+            const float Flicker = 0.8f + 0.4f * Rand();
+            SetFlame(FlameOuter, FLinearColor(1.0f, 0.55f, 0.15f), 6e3f * Flicker, FVector(1.4f, 1.4f, 3.5f * Flicker));
+            SetFlame(FlameInner, FLinearColor(1.0f, 0.62f, 0.25f), Burn < 0.02f ? 0.f : 1.2e4f * Burn * Flicker,
+                     FVector(2.f + 2.f * Burn, 2.f + 2.f * Burn, (4.f + 26.f * Burn) * Flicker));
+            Off += FVector(0.3f * Rand() - 0.8f, 0.3f * Rand() - 0.15f, 0.3f * Rand() - 0.15f) * Burn;  // its push back
             break;
         }
         case EDestructTool::Molotov: {
