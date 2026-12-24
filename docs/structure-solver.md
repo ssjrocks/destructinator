@@ -654,6 +654,14 @@ slab search is 70 % of the solver's CPU time in the 30-storey drop (perf, 24 s f
 `ArchetypeDesigner` builds the frames this solver runs for any building on the map: six structural systems by era and
 use, fitted to the footprint and designed by analysis in `FrameSolver` (docs/archetypes.md).
 
+## Known fault
+
+- **A felled tower sometimes throws a piece of debris too fast** (2026-12-24, not fixed). In 9 `notch` runs with slabs that
+  bend and tear, two pieces left the pile at 46.8 and 91.1 m/s; a fall from the roof gives 28. In 37 runs just before that
+  work the fastest was 41.4. Suspected, not proven: a slab torn off after sagging is made into pieces inside something
+  that lies against it. The suite's check "nothing is thrown out of the pile" fails on such a run. The numbers, and the
+  drawing of sagging slabs that waits for this, are in pull request 13 (branch `slabs-bend`).
+
 ## Not realistic yet
 
 - **A whole slab doesn't bend.** On all four of its edges it is only a diaphragm (struts, above), which hang as cables
