@@ -2,6 +2,7 @@
 #include "DestructDebris.h"
 
 #include "DestructBuilding.h"
+#include "DestructKit.h"
 #include "DestructCity.h"
 #include "DestructEffects.h"
 #include "DestructPlayerDebris.h"
@@ -30,8 +31,10 @@ namespace {
 
 using dc::physics::DebrisWorld;
 
-constexpr int32 kCustomFloats = 5;  // as M_Structure reads them: RGB, metallic, roughness
+constexpr int32 kCustomFloats = kKitFloats;  // as M_Kit reads them (FKitLook); M_Structure reads the first five
 const FTransform kHidden(FQuat::Identity, FVector(0, 0, -100000.0), FVector(1e-3));
+// Glass shards collide as 20 mm plates (thinner ones tunnel) but are drawn at the 6 mm of window glass.
+FVector DrawScale(uint8 Shape) { return Shape == static_cast<uint8>(EKitMesh::GlassShard) ? FVector(1.0, 1.0, 0.3) : FVector::OneVector; }
 
 TAutoConsoleVariable<int32> CVarDebrisLumen(
     TEXT("dc.Debris.Lumen"), 0,
@@ -74,15 +77,20 @@ ADestructDebris::ADestructDebris() {
     // Last in the frame: every building has stepped and moved its solids, the crane has hung its loads, the player
     // has moved. A step on a worker then runs on while the frame goes out and the next one's buildings step.
     PrimaryActorTick.TickGroup = TG_LastDemotable;
+    // The kit's box and material (docs/kit.md); the engine's cube and M_Structure if the kit hasn't been made.
     static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> BoxFinder(TEXT("/Game/Destruct/Kit/SM_KitBox.SM_KitBox"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> MaterialFinder(
         TEXT("/Game/Destruct/M_Structure.M_Structure"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> KitFinder(TEXT("/Game/Destruct/Kit/M_Kit.M_Kit"));
     Cube = CubeFinder.Object;
     Pieces = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("Pieces"));
     RootComponent = Pieces;
     Pieces->SetMobility(EComponentMobility::Movable);
-    Pieces->SetStaticMesh(Cube);
-    if (MaterialFinder.Succeeded()) Pieces->SetMaterial(0, MaterialFinder.Object);
+    const bool bKit = BoxFinder.Succeeded() && KitFinder.Succeeded();
+    Pieces->SetStaticMesh(bKit ? BoxFinder.Object : Cube);
+    if (bKit) Pieces->SetMaterial(0, KitFinder.Object);
+    else if (MaterialFinder.Succeeded()) Pieces->SetMaterial(0, MaterialFinder.Object);
     Pieces->NumCustomDataFloats = kCustomFloats;
     // Collisions are Jolt's; the engine's scene doesn't need a body per piece.
     Pieces->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
@@ -197,7 +205,7 @@ int32 ADestructDebris::ApplyBlast(const FVector& WorldLocation, double KgTnt, TA
 }
 
 int32 ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FVector& VelocityCmS,
-                                TArrayView<const float> Look, const FVector& SpinRadS) {
+                                TArrayView<const float> Look, const FVector& SpinRadS, int32 Shape) {
     while (W().pieceCount() >= static_cast<uint32>(FMath::Max(1, MaxPieces)) && OrderHead < Order.Num()) {
         const uint32 Old = Order[OrderHead++];
         if (W().hasPiece(Old)) {
@@ -226,16 +234,45 @@ int32 ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FV
                                      Eigen::Vector3d(SpinRadS.X, SpinRadS.Y, SpinRadS.Z));
     if (Slot == UINT32_MAX) return INDEX_NONE;
     const int32 S = static_cast<int32>(Slot);
-    if (S >= Pieces->GetInstanceCount()) {
-        TArray<FTransform> More;
-        More.Init(kHidden, S + 1 - Pieces->GetInstanceCount());
-        Pieces->AddInstances(More, false, true, false);
+    if (SlotInst.Num() <= S) {
+        const int32 Had = SlotInst.Num();
+        SlotInst.SetNum(S + 1);
+        for (int32 K = Had; K <= S; ++K) SlotInst[K] = INDEX_NONE;
+        SlotShape.SetNumZeroed(S + 1);
     }
     if (SlotSize.Num() <= S) SlotSize.SetNum(S + 1);
     SlotSize[S] = FVector3f(World.GetScale3D().GetAbs());
+    if (SlotLater.Num() <= S) SlotLater.SetNumZeroed(S + 1), SlotSerial.SetNumZeroed(S + 1);
+    SlotLater[S] = bAddingLater;
+    ++SlotSerial[S];
+    Shape = FMath::Clamp(Shape, 0, static_cast<int32>(EKitMesh::Count) - 1);
+    if (SlotInst[S] != INDEX_NONE && SlotShape[S] != Shape) ReleaseInstance(S);
+    UInstancedStaticMeshComponent* Drawn = ShapeComponent(Shape);
+    if (SlotInst[S] == INDEX_NONE) {
+        FShapeInstances& SI = ShapeInstances[Shape];
+        if (SI.Free.IsEmpty()) {
+            // Grow by a block (each AddInstances call remakes the component's buffers); the lowest go out first.
+            const int32 Had = Drawn->GetInstanceCount(), Grow = FMath::Max(256, Had / 4);
+            TArray<FTransform> More;
+            More.Init(kHidden, Grow);
+            Drawn->AddInstances(More, false, true, false);
+            SI.Slot.SetNum(Had + Grow);
+            for (int32 K = Had + Grow - 1; K >= Had; --K) {
+                SI.Slot[K] = INDEX_NONE;
+                SI.Free.Add(K);
+            }
+        }
+        const int32 In = SI.Free.Pop(EAllowShrinking::No);
+        SI.Slot[In] = S;
+        SlotInst[S] = In;
+        SlotShape[S] = static_cast<uint8>(Shape);
+    }
+    float Data[kCustomFloats];
+    FKitLook().Write(Data);
+    for (int32 K = 0; K < FMath::Min(Look.Num(), kCustomFloats); ++K) Data[K] = Look[K];
+    Drawn->SetCustomData(SlotInst[S], MakeArrayView(Data, kCustomFloats), false);
     if (Serials.Num() <= S) Serials.SetNum(S + 1);
     Serials[S] = ++NextSerial;
-    if (Look.Num() >= kCustomFloats) Pieces->SetCustomData(S, Look.Left(kCustomFloats), false);
     if (SlotMass.Num() <= S) SlotMass.SetNum(S + 1), SlotColour.SetNum(S + 1);
     SlotMass[S] = float(MassKg);
     SlotColour[S] = Look.Num() >= 4 ? FColor(uint8(FMath::Clamp(Look[0], 0.f, 1.f) * 255), uint8(FMath::Clamp(Look[1], 0.f, 1.f) * 255),
@@ -245,6 +282,37 @@ int32 ADestructDebris::AddPiece(const FTransform& World, double MassKg, const FV
     Order.Add(Slot);
     Changed.Add(S);
     return S;
+}
+
+UInstancedStaticMeshComponent* ADestructDebris::ShapeComponent(int32 Shape) {
+    if (Shapes.Num() <= Shape) Shapes.SetNum(Shape + 1);
+    if (ShapeInstances.Num() <= Shape) ShapeInstances.SetNum(Shape + 1);
+    if (Shapes[Shape]) return Shapes[Shape];
+    if (Shape == 0) return Shapes[0] = Pieces;
+    UInstancedStaticMeshComponent* C =
+        NewObject<UInstancedStaticMeshComponent>(this, *FString(TEXT("Pieces") + FString(DestructKit::MeshName(static_cast<EKitMesh>(Shape)))));
+    C->SetMobility(EComponentMobility::Movable);
+    C->SetStaticMesh(DestructKit::Mesh(static_cast<EKitMesh>(Shape)));
+    C->SetMaterial(0, DestructKit::Material());
+    C->NumCustomDataFloats = kCustomFloats;
+    C->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
+    C->SetCanEverAffectNavigation(false);
+    C->bAffectDynamicIndirectLighting = Pieces->bAffectDynamicIndirectLighting;
+    C->bAffectDistanceFieldLighting = Pieces->bAffectDistanceFieldLighting;
+    C->SetupAttachment(RootComponent);
+    C->RegisterComponent();
+    Shapes[Shape] = C;
+    return C;
+}
+
+void ADestructDebris::ReleaseInstance(int32 S) {
+    const int32 In = SlotInst[S];
+    if (In == INDEX_NONE) return;
+    FShapeInstances& SI = ShapeInstances[SlotShape[S]];
+    SI.Slot[In] = INDEX_NONE;
+    SI.Free.Add(In);
+    if (UInstancedStaticMeshComponent* C = Shapes[SlotShape[S]]) C->UpdateInstanceTransform(In, kHidden, true, false, false);
+    SlotInst[S] = INDEX_NONE;
 }
 
 void ADestructDebris::Clear() {
@@ -465,17 +533,72 @@ FString ADestructDebris::Describe() const {
     if (!Sim) return TEXT("no debris");
     float Lo, Hi, V;
     Sim->stats(Lo, Hi, V);
-    return FString::Printf(TEXT("%u debris pieces, %u moving, centres at %.2f to %.2f m, fastest %.2f m/s"),
-                           Sim->pieceCount(), Sim->activePieces(), Lo, Hi, V);
+    // The frames' debris (what the test scripts count), then the facades' glass and cladding.
+    int32 Facades = 0;
+    for (int32 S = 0; S < FMath::Min<int32>(SlotLater.Num(), int32(Sim->slotCount())); ++S) Facades += SlotLater[S] && Sim->hasPiece(S);
+    return FString::Printf(TEXT("%d debris pieces, %u moving, centres at %.2f to %.2f m, fastest %.2f m/s (all pieces); and %d of facades (glass: %d gone at a hit, %d at its time)"),
+                           int32(Sim->pieceCount()) - Facades, Sim->activePieces(), Lo, Hi, V, Facades, GlassHit, GlassTimed);
+}
+
+void ADestructDebris::AddPieceLater(const FTransform& World, double MassKg, const FVector& VelocityCmS, TArrayView<const float> Look,
+                                    const FVector& SpinRadS, int32 Shape, float LifeS) {
+    FLaterPiece& P = Later.AddDefaulted_GetRef();
+    P.World = World, P.MassKg = MassKg, P.Velocity = VelocityCmS, P.Spin = SpinRadS, P.Shape = Shape, P.LifeS = LifeS;
+    P.Look.Append(Look.GetData(), Look.Num());
 }
 
 void ADestructDebris::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     const bool bLumen = CVarDebrisLumen.GetValueOnGameThread() != 0;
     if (bLumen != Pieces->bAffectDynamicIndirectLighting) {
-        Pieces->bAffectDynamicIndirectLighting = bLumen;
-        Pieces->bAffectDistanceFieldLighting = bLumen;
-        Pieces->MarkRenderStateDirty();
+        if (Shapes.IsEmpty()) Shapes.Add(Pieces);
+        for (UInstancedStaticMeshComponent* C : Shapes)
+            if (C) {
+                C->bAffectDynamicIndirectLighting = bLumen;
+                C->bAffectDistanceFieldLighting = bLumen;
+                C->MarkRenderStateDirty();
+            }
+    }
+    if (!Later.IsEmpty()) {
+        // (AddPiece joins the last step, which the buildings have stepped alongside by now.)
+        const TArray<FLaterPiece> Now = MoveTemp(Later);
+        Later.Reset();
+        const double T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        bAddingLater = true;
+        for (const FLaterPiece& P : Now) {
+            const int32 S = AddPiece(P.World, P.MassKg, P.Velocity, P.Look, P.Spin, P.Shape);
+            if (S != INDEX_NONE && P.LifeS > 0.f) Expiring.Add({T + P.LifeS, S, SlotSerial[S]});
+        }
+        bAddingLater = false;
+    }
+    if (!Expiring.IsEmpty()) {
+        const double T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        for (int32 K = 0; K < Expiring.Num();) {
+            FExpiry& E = Expiring[K];
+            const bool bLive = SlotSerial.IsValidIndex(E.Slot) && SlotSerial[E.Slot] == E.Serial && W().hasPiece(uint32(E.Slot));
+            bool bGo = !bLive || E.Time <= T;
+            if (!bGo) {
+                // Falling free, only gravity (down) and a little drag change its velocity: a sideways change of over
+                // 1 m/s, or an upward one of over 0.5 m/s, is something it hit.
+                const Eigen::Vector3d V = W().velocity(uint32(E.Slot));
+                const FVector3f Now(float(V.x()), float(V.y()), float(V.z()));
+                if (E.bSeen) {
+                    const FVector3f D = Now - E.LastV;
+                    bGo = D.Z > 0.5f || FVector2f(D.X, D.Y).SizeSquared() > 1.0f;
+                }
+                E.LastV = Now, E.bSeen = true;
+            }
+            if (!bGo) {
+                ++K;
+                continue;
+            }
+            if (bLive) {
+                W().removePiece(uint32(E.Slot));
+                Changed.Add(E.Slot);
+                ++(E.Time <= T ? GlassTimed : GlassHit);
+            }
+            Expiring.RemoveAtSwap(K, EAllowShrinking::No);
+        }
     }
     if (!Sim) return;
     Join();  // (normally done: the first building to move a solid waited for it)
@@ -593,32 +716,42 @@ void ADestructDebris::SyncPlayer() {
 
 void ADestructDebris::Redraw() {
     // Every piece that moved in the last step is drawn between its last two poses (they change every frame
-    // until it stops), plus pieces added or removed since the last frame.
+    // until it stops), plus pieces added or removed since the last frame: each in its shape's mesh.
     ReportMotion();
     const std::vector<uint32>& Moved = W().movedSlots();
     if (Moved.empty() && Changed.IsEmpty()) return;
-    int32 Lo = MAX_int32, Hi = -1;
-    for (const uint32 S : Moved) Lo = FMath::Min(Lo, int32(S)), Hi = FMath::Max(Hi, int32(S));
-    for (const int32 S : Changed) Lo = FMath::Min(Lo, S), Hi = FMath::Max(Hi, S);
-    Hi = FMath::Min(Hi, Pieces->GetInstanceCount() - 1);
     auto Xf = [this](int32 S) {
-        if (!W().hasPiece(static_cast<uint32>(S))) return kHidden;
+        if (S == INDEX_NONE || !W().hasPiece(static_cast<uint32>(S))) return kHidden;
         const dc::physics::Pose P = W().pose(static_cast<uint32>(S));
         return FTransform(FQuat(P.q.x(), P.q.y(), P.q.z(), P.q.w()), FVector(P.p.x(), P.p.y(), P.p.z()) * 100.0,
-                          FVector(SlotSize[S]));
+                          FVector(SlotSize[S]) * DrawScale(SlotShape[S]));
     };
-    const int32 N = static_cast<int32>(Moved.size()) + Changed.Num();
-    if (Hi >= Lo && N * 4 >= Hi - Lo + 1) {
-        // Dense: rewrite the whole range in one call.
-        TArray<FTransform> Range;
-        Range.SetNumUninitialized(Hi - Lo + 1);
-        for (int32 S = Lo; S <= Hi; ++S) Range[S - Lo] = Xf(S);
-        Pieces->BatchUpdateInstancesTransforms(Lo, Range, true, false, false);
-    } else {
-        for (const uint32 S : Moved)
-            if (int32(S) <= Hi) Pieces->UpdateInstanceTransform(int32(S), Xf(int32(S)), true, false, false);
-        for (const int32 S : Changed)
-            if (S <= Hi) Pieces->UpdateInstanceTransform(S, Xf(S), true, false, false);
+    TArray<TArray<int32>, TInlineAllocator<16>> Touched;  // per shape, its instances to redraw
+    Touched.SetNum(Shapes.Num());
+    auto Touch = [&](int32 S) {
+        if (SlotInst.IsValidIndex(S) && SlotInst[S] != INDEX_NONE) Touched[SlotShape[S]].Add(SlotInst[S]);
+    };
+    for (const uint32 S : Moved) Touch(static_cast<int32>(S));
+    for (const int32 S : Changed) Touch(S);
+    for (int32 Sh = 0; Sh < Touched.Num(); ++Sh) {
+        UInstancedStaticMeshComponent* C = Shapes[Sh];
+        const TArray<int32>& T = Touched[Sh];
+        if (!C || T.IsEmpty()) continue;
+        const TArray<int32>& Slot = ShapeInstances[Sh].Slot;
+        int32 Lo = MAX_int32, Hi = -1;
+        for (const int32 In : T) Lo = FMath::Min(Lo, In), Hi = FMath::Max(Hi, In);
+        Hi = FMath::Min(Hi, C->GetInstanceCount() - 1);
+        if (Hi < Lo) continue;
+        if (T.Num() * 4 >= Hi - Lo + 1) {
+            // Dense: rewrite the whole range in one call.
+            TArray<FTransform> Range;
+            Range.SetNumUninitialized(Hi - Lo + 1);
+            for (int32 In = Lo; In <= Hi; ++In) Range[In - Lo] = Xf(Slot[In]);
+            C->BatchUpdateInstancesTransforms(Lo, Range, true, false, false);
+        } else {
+            for (const int32 In : T)
+                if (In <= Hi) C->UpdateInstanceTransform(In, Xf(Slot[In]), true, false, false);
+        }
     }
     // (Without making the render state again: the instance changes are sent at the end of the frame by themselves,
     // and a new render state each frame redoes the whole mesh's scene, ray-tracing and draw-command data.)

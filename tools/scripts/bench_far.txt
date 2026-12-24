@@ -1,0 +1,11 @@
+# Frame-time benchmark of a far view (run uncapped: tools/game.sh --fps 0 --no-present): the 30-storey tower from
+# 140 m across the test block, with the block of flats and the 10-storey towers in view (docs/kit.md's facades).
+waitshaders 600
+cam 100 170 25 12 -90
+wait 4
+exec csvprofile start
+wait 0.5
+bench 8 tb_far
+exec csvprofile stop
+wait 1
+quit
