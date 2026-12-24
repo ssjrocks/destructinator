@@ -180,7 +180,8 @@ slab() { grep -oE 'slabs 0: .*' "$log" | sed -n "$1p"; }
 check2 "every slab is up and flat at the start" "$(slab 1 | grep -qE '160 of 160 slabs up, 0 sagging' && echo 1 || echo 0)" "$(slab 1)"
 check2 "a slab without two beams hangs on its deck" "$(slab 2 | sed -E 's/.*deepest: slab [0-9]+, ([0-9.]+) m.*/\1/' | awk '{print ($1 >= 0.14 && $1 <= 0.3)}')" "$(slab 2)"
 check2 "it is drawn as it hangs"               "$(slab 2 | sed -E 's/.*slab [0-9]+, ([0-9.]+) m, drawn ([0-9.]+) m/\1 \2/' | awk '{d = $1 - $2; print ($1 > 0 && d < 0.02 && d > -0.02)}')" "$(slab 2)"
-lies=$(grep -oE 'debris pieces, 0 moving, centres at [0-9.]+ to [0-9.]+' "$log" | head -1 | grep -oE '[0-9.]+$')
+# (the highest piece in the first report after the drop: the halves of the cut beams lie a floor below)
+lies=$(sed -n '/DcScript: debrisat/,$p' "$log" | grep -oE 'debris pieces, 0 moving, centres at [0-9.]+ to [0-9.]+' | head -1 | grep -oE '[0-9.]+$')
 check2 "debris lies as low as it hangs"        "$(echo "${lies:-0}" | awk '{print ($1 > 12.2 && $1 < 12.45)}')" "the piece's middle at ${lies:-?} m (12.54 on a flat slab)"
 check2 "slabs whose ribs' beams go fall"       "$(slab 3 | sed -E 's/slabs 0: ([0-9]+) of.*/\1/' | awk '{print ($1 >= 155 && $1 <= 159)}')" "$(slab 3)"
 errors
