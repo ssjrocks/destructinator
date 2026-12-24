@@ -82,6 +82,11 @@ public:
     // gets where along it, 0 at a to 1 at b. A tool's flame on the glass, a thrown bottle going through it.
     int windowOn(const Eigen::Vector3d& a, const Eigen::Vector3d& b, double* t = nullptr) const;
     bool breakWindow(int v);  // knocks its glass out (false if it was already out)
+    // Heat put straight into a steel member (a thermite charge burning on it): joules into massKg of its steel, the
+    // length round the charge that takes it up, by EN 1993-1-2's specific heat; no hotter than steel's melting point.
+    // The member's temperature is its hottest section's, so a hot spot weakens all of it. Its temperature after (K);
+    // other materials take nothing.
+    double addHeat(std::uint32_t member, double joules, double massKg);
     void setProtection(bool on);  // strip the steel's fire protection (blast, impact) or put it back
     bool protection() const { return protect_; }
 

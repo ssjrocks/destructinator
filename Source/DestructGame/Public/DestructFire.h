@@ -40,6 +40,9 @@ struct FFireOpeningView {
     double OutflowKgS = 0, InflowKgS = 0;  // smoke out of the room, air into it
     double NeutralZ = 0;                   // world cm: smoke goes out above, air comes in below
     double FlameW = 0, FlameLengthCm = 0, FlameK = 293.15;  // flames out of it (EN 1991-1-2 Annex B), W, cm, K
+    // Their axis stands this far out from the facade, and they are this deep, half either side of it, and as wide as the
+    // opening. Never the forced-draught case (windows on opposite walls), which the fire model doesn't have.
+    double FlameOutCm = 0, FlameDepthCm = 0;
 };
 
 UCLASS()

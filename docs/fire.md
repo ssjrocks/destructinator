@@ -211,6 +211,9 @@ on the spot it plays on; the lance's burning iron is hotter and its flame far bi
   stays.
 - **A spill.** Held on a spill, the flame lights it through fuel's `Ignite`.
 
+`BuildingFire::addHeat` puts heat straight into a steel member (J) and raises it by EN 1993-1-2's specific heat, for a tool
+that burns on the steel itself. Nothing in the game uses it yet.
+
 On steel, concrete and brick the tools only cut. Each light, and each window broken, is logged (`DcFire: ... the
 torch lit room 2 (storey 0)`), and the tool's status line says what the flame is doing.
 
@@ -254,7 +257,8 @@ BUILDING IS ON FIRE" ("N BUILDINGS ON FIRE") among its mode lines.
 **Flames.** Until the effects stream's flame and smoke volumes land, `UDestructFire::DrawFlames` shows the simplest
 flames that say where a fire is. They are orange glows (`ADestructEffects::Glow`) redrawn every 0.2 s: round where a
 growing room fire started, sized by its heat release, or across the whole floor once the room is fully involved; and
-up the facade from each window with flames out of it, over Annex B's flame length.
+up the facade from each window with flames out of it, as long, as far out and as deep as Annex B has them.
+`dc.Fire.StandInFlames 0` leaves them out, for whatever draws the flames instead.
 
 `tools/scripts/fire_outside.txt` (in `tools/test_game.sh`) lights 250 L of gasoline poured 1.5 m off the steel tower's
 west wall. What it showed:
@@ -294,8 +298,8 @@ west wall. What it showed:
 - whether it is a window, to outside, and open;
 - smoke out and air in (kg/s);
 - the neutral plane, smoke out above it and air in below (world z);
-- the flames out of it (Annex B), with heat release (W), length above the soffit (cm) and temperature at the opening
-  (K).
+- the flames out of it (Annex B), with heat release (W), length above the soffit (cm), how far off the wall their axis
+  stands and how deep they are (cm; B.4.1 with a wall above the window), and temperature at the opening (K).
 
 Holes between storeys are not in these views yet. Fuel's pool fires and fireballs are in `ADestructFuel::PoolFires()`
 and `Fireballs()` (docs/fuel.md).
