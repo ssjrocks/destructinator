@@ -14,6 +14,7 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 
 using namespace dc::structure;
@@ -26,6 +27,9 @@ const FTransform kHidden(FQuat::Identity, FVector(0, 0, -100000.0), FVector(1e-3
 constexpr float kMinMove2 = 0.3f * 0.3f;  // cm^2: as SyncInstances, 3 mm isn't worth a transform update
 
 // Debris a building's facade may throw: in one frame (more waits for the next), and in all (more just goes).
+// Which facade debris goes into the debris world, to see what each kind costs: 1 glass shards, 2 frames and cladding.
+TAutoConsoleVariable<int32> CVarFacadeDebris(TEXT("dc.FacadeDebris"), 3,
+                                             TEXT("Facade debris kept: 1 glass shards, 2 frames and cladding, 3 both, 0 none"));
 constexpr int32 kShardsPerFrame = 120, kPiecesPerFrame = 60, kShardsMax = 800, kPiecesMax = 1000;
 constexpr double kSound = 340.0;  // m/s: a blast's wave reaches a pane r m off r / 340 s after the charge (near it,
                                   // faster; this is when the far panes go)
@@ -661,7 +665,18 @@ bool FDestructFacade::Break(int32 Pid, uint8 Want, const FBlast* Blast) {
         else Fall(Pt, I, T, Vel, CamM, Blast);
     }
     if (GridCount > 0) {
-        if (GridCount > 1) Grid.Falls = EKitMesh::WindowFrame;
+        if (GridCount > 1) {
+            // Torn off and falling, a grid of slender aluminium bars doesn't stay a flat 3-4 m plate: it folds about its
+            // weakest bars into a bundle as long as its longest ones, here 0.6 x 0.3 m across, mass unchanged. (Left
+            // flat, 160 of these light plates spanning a pile's members kept its load shifting: it took up to 120 s and
+            // more to come to rest, against 17 s without the facades.)
+            Grid.Falls = EKitMesh::WindowFrame;
+            const FVector3f Mid = 0.5f * (Grid.Lo + Grid.Hi), Size = Grid.Hi - Grid.Lo;
+            const bool bTall = Size.Z >= Size.X;
+            const FVector3f Half = 0.5f * FVector3f(bTall ? FMath::Min(Size.X, 0.6f) : Size.X, FMath::Max(Size.Y, 0.3f),
+                                                    bTall ? Size.Z : FMath::Min(Size.Z, 0.6f));
+            Grid.Lo = Mid - Half, Grid.Hi = Mid + Half;
+        }
         Fall(Grid, GridFirst, PartTransform(Pn, P, Grid), Vel, CamM, Blast);
     }
     if (Pn.State < 1) ++BrokenGlass;
@@ -676,6 +691,7 @@ void FDestructFacade::Shatter(const FPart& Pt, int32 Index, const FTransform& T,
     // Shards by how near the camera is (what can be seen breaking: past 100 m a pane is a few pixels, and goes without
     // any), within the frame's and the building's budgets.
     int32 N = CamM < 15.0 ? 6 : CamM < 40.0 ? 2 : CamM < 100.0 ? 1 : 0;
+    if (!(CVarFacadeDebris.GetValueOnGameThread() & 1)) N = 0;
     N = FMath::Min(N, FMath::Min(kShardsPerFrame - ShardsFrame, kShardsMax - ShardsAll));
     if (N <= 0) return;
     const FVector S = T.GetScale3D();  // m: along, out, up
@@ -714,7 +730,7 @@ void FDestructFacade::Shatter(const FPart& Pt, int32 Index, const FTransform& T,
 void FDestructFacade::Fall(const FPart& Pt, int32 Index, const FTransform& T, const FVector& Vel, double CamM, const FBlast* Blast) {
     // Cladding in pieces of about 0.8 m (stone and terracotta as broken lumps, brick still bedded in clusters); bars,
     // frames and cornices whole, or in lengths of up to 2.5 m.
-    if (PiecesFrame >= kPiecesPerFrame || PiecesAll >= kPiecesMax) return;
+    if (PiecesFrame >= kPiecesPerFrame || PiecesAll >= kPiecesMax || !(CVarFacadeDebris.GetValueOnGameThread() & 2)) return;
     const FVector S = T.GetScale3D();
     int32 NU = 1, NV = 1;
     if (Pt.Falls == EKitMesh::Chunk || Pt.Falls == EKitMesh::BrickCluster) {
