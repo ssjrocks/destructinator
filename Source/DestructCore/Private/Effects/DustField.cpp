@@ -525,7 +525,7 @@ void DustField::bake(const Eigen::Vector3d& toSun, std::vector<float>& out) cons
     const int nx = s_.nx, ny = s_.ny, nz = s_.nz;
     const std::size_t n = std::size_t(nx) * ny * nz;
     out.resize(4 * n);
-    const float k0 = float(s_.bins[0].extinction), k1 = float(s_.bins[1].extinction), c = float(s_.cell);
+    const float k0 = float(s_.bins[0].extinction), k1 = float(s_.bins[1].extinction);
     // Extinction, and the air's warmth from its cell.
     parallelFor(std::size_t(nz), 1, [&](std::size_t z0, std::size_t z1) {
         for (int k = int(z0); k < int(z1); ++k)
@@ -536,6 +536,12 @@ void DustField::bake(const Eigen::Vector3d& toSun, std::vector<float>& out) cons
                     out[4 * d + 3] = heat_[std::size_t(ic(i / 2, j / 2, k / 2))];
                 }
     });
+    bakeLight(out, nx, ny, nz, s_.cell, toSun);
+}
+
+void bakeLight(std::vector<float>& out, int nx, int ny, int nz, double cell, const Eigen::Vector3d& toSun) {
+    auto id = [nx, ny](int i, int j, int k) { return std::size_t(i) + std::size_t(nx) * (std::size_t(j) + std::size_t(ny) * std::size_t(k)); };
+    const float c = float(cell);
     // Optical depth to the sky straight above.
     parallelFor(std::size_t(ny), 1, [&](std::size_t y0, std::size_t y1) {
         for (int j = int(y0); j < int(y1); ++j)
@@ -557,7 +563,7 @@ void DustField::bake(const Eigen::Vector3d& toSun, std::vector<float>& out) cons
     const int b = (a + 1) % 3, q = (a + 2) % 3;
     const int dims[3] = {nx, ny, nz};
     const std::size_t stride[3] = {1, std::size_t(nx), std::size_t(nx) * ny};
-    const float path = float(s_.cell / std::abs(s[a]));
+    const float path = float(cell / std::abs(s[a]));
     const double db = s[b] / std::abs(s[a]), dq = s[q] / std::abs(s[a]);
     const int dir = s[a] > 0 ? 1 : -1;  // where the sun is along a
     const int first = dir > 0 ? dims[a] - 1 : 0;

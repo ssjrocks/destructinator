@@ -1,0 +1,41 @@
+# Fire screenshots (docs/effects.md, "Flames and smoke"): firefx.txt's gasoline pool fire and burning tower, seen from
+# the south-west at 10, 30 and 60 s. Shots land in Saved/Screenshots/LinuxEditor (or Linux).
+waitshaders 600
+wait 2
+fuelwind 3 30
+fuelpour gasoline -60 30 1
+fuelignite -60 30 0.2
+fireuse 0 shopping
+fireprotect 0 0
+firespeed 60
+fire 0 1 0.04 0.12 window
+cam -75 -45 3 6 80
+wait 10
+shot firefx_pool_10
+cam -40 -75 6 12 80
+wait 1
+shot firefx_wide_11
+firefx
+cam -75 -45 3 6 80
+wait 19
+shot firefx_pool_30
+cam -40 -75 6 12 80
+wait 1
+shot firefx_wide_31
+cam -20 -45 4 20 92
+wait 1
+shot firefx_tower_32
+firefx
+wait 27
+cam -40 -75 6 12 80
+wait 1
+shot firefx_wide_60
+cam -20 -45 4 20 92
+wait 1
+shot firefx_tower_61
+exec dc.FireFX.Debug 1
+wait 1
+shot firefx_tower_debug1
+exec dc.FireFX.Debug 0
+firefx
+quit

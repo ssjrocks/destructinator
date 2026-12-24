@@ -8,6 +8,7 @@
 # catches; on open ground it leaves a burning pool; its tanks run dry and take 10 s to change. Thermite and the
 # flamethrower on steel are in thermite.txt.
 waitshaders 600
+fuelwind 2 0
 wait 2
 firewindow 0 0 3 0.6
 tool 5

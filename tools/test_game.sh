@@ -41,6 +41,9 @@
 # settles, with its mass accounted for, and throws rubble.
 # Then tools/scripts/city_test.txt on the Bryant Park map (docs/maps.md): that it loads and the player starts on a
 # sidewalk, 15 cm over the street, and walks along it.
+# Then tools/scripts/firefx.txt (docs/effects.md, "Flames and smoke"): that a gasoline pool fire and a burning tower
+# are drawn with flames, light and one smoke plume each, and that the pool fire's smoke rises and drifts with its soot
+# accounted for.
 # Exit 0 if every check passes. Logs: build/logs/test_NAME.log, one a script. Arguments go to tools/game.sh (e.g. --packaged).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -817,6 +820,20 @@ expect "the crash tears the front compartment"   'DcFuel: tank 5 torn: [0-9]+ of
 expect "the LPG truck's relief valve opens"      'DcFuel: tank 4: relief valve open at 17\.[2-9] bar g'
 lb=$(grep -oE 'BLEVE of tank 4 after [0-9]+ s: [0-9]+ kg .*fireball [0-9]+ m' "$log" | sed -E 's/.*after ([0-9]+) s: ([0-9]+) kg.*fireball ([0-9]+) m/\1 \2 \3/')
 check2 "the LPG truck BLEVEs in the fire"        "$(echo "$lb" | awk '{print ($1 >= 120 && $1 <= 600 && $2 >= 2500 && $3 >= 75 && $3 <= 95)}')" "s, kg, fireball m: ${lb:-?}"
+
+# Fires' looks (docs/effects.md, "Flames and smoke"): a 1 m3 gasoline spill burning away from the buildings (about
+# 140 m2: 300-400 MW) and the 10-storey tower's fire at 60 fire seconds a game second, reported at 10, 30 and 60 s.
+run firefx "$@" || { echo "test_game: the firefx run failed" >&2; exit 1; }
+expect "firefx script ran to the end"           'DcScript: quit'
+ff=$(grep -oE 'fires: [0-9]+ flames \([0-9]+ pool, [0-9]+ window, [0-9]+ fireball, [0-9]+ flash front\), [0-9]+ lights \(brightest [0-9.e+]+ cd\), [0-9]+ smoke plumes' "$log" |
+    sed -E 's/fires: ([0-9]+) flames \(([0-9]+) pool, ([0-9]+) window.*, ([0-9]+) lights \(brightest ([0-9.e+]+) cd\), ([0-9]+) smoke plumes/\1 \2 \3 \4 \5 \6/')
+check2 "the pool fire is drawn: a flame, its light, its plume" "$(echo "$ff" | sed -n 1p | awk '{print ($2 == 1 && $4 >= 1 && $5 >= 1e4 && $5 <= 1e6 && $6 >= 1)}')" "10 s: flames, pool, window, lights, cd, plumes: $(echo "$ff" | sed -n 1p)"
+check2 "the tower's windows flame; one plume a fire" "$(echo "$ff" | sed -n 3p | awk '{print ($2 == 1 && $3 >= 4 && $6 == 2)}')" "60 s: $(echo "$ff" | sed -n 3p)"
+pp=$(grep -oE 'plume 0: fed [0-9.]+ MW, [0-9.]+ kg of soot in the air \([0-9.]+ let out\), smoke up to [0-9]+ m and [0-9]+ m downwind' "$log" | tail -1 |
+    sed -E 's/.*fed ([0-9.]+) MW, ([0-9.]+) kg.*\(([0-9.]+) let out\), smoke up to ([0-9]+) m and ([0-9]+) m.*/\1 \2 \3 \4 \5/')
+# A 300-400 MW fire's smoke in a 3 m/s wind: Briggs' bent-over plume is about 170 m up 270 m downwind.
+check2 "the pool fire's smoke rises and drifts"  "$(echo "$pp" | awk '{print ($1 >= 200 && $1 <= 500 && $4 >= 100 && $5 >= 100)}')" "60 s: MW, kg aloft, kg out, m up, m downwind: ${pp:-?}"
+check2 "its soot is all accounted for"          "$(echo "$pp" | awk '{d = $3 - $2; print ($3 > 5 && d * d <= (0.02 * $3) ^ 2)}')" "60 s: ${pp:-?}"
 errors
 [ -s "$nocmd" ] && fail=1
 exit $fail

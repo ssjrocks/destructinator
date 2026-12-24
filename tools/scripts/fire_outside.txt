@@ -3,6 +3,7 @@
 # their glass falls out and the rooms behind catch, then spread across the open-plan floor. Fire speed stays at 1, so
 # fuel's fire and the building's burn in step; the script waits in game time.
 waitshaders 600
+fuelwind 2 0
 wait 2
 firestep 0 0
 fuelpour gasoline -19.5 -4.5 0.25

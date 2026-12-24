@@ -607,6 +607,11 @@ bool ADestructGameMode::RunOne(const TArray<FString>& A) {
     } else if (Cmd == TEXT("dust")) {  // dust boxes and rubble (DestructDust.cpp)
         const ADestructEffects* FX = ADestructEffects::Get(GetWorld());
         UE_LOG(LogDestructScript, Log, TEXT("DcScript: dust: %s"), FX ? *FX->DescribeDust() : TEXT("no effects"));
+    } else if (Cmd == TEXT("firefx")) {  // the fires' flames, lights and smoke plumes (DestructFireFX.cpp)
+        const ADestructEffects* FX = ADestructEffects::Get(GetWorld());
+        TArray<FString> Lines;
+        (FX ? FX->DescribeFires() : FString(TEXT("no effects"))).ParseIntoArrayLines(Lines);
+        for (const FString& L : Lines) UE_LOG(LogDestructScript, Log, TEXT("DcScript: %s"), *L);
     } else if (Cmd == TEXT("sendreport") && A.Num() >= 3) {
         const FString Note = FString::Join(TArrayView<const FString>(A).RightChop(2), TEXT(" "));
         bReportAnswered = false;
@@ -647,6 +652,12 @@ bool ADestructGameMode::RunFuel(const TArray<FString>& A, ADestructCharacter* Pl
     // Fuel (docs/fuel.md): tanks, spills and fires, for scripted tests. Positions in m, Unreal axes.
     const FString& Cmd = A[0];
     auto F = [&A](int32 I) { return A.IsValidIndex(I) ? FCString::Atod(*A[I]) : 0.0; };
+    if (Cmd == TEXT("fuelwind") && A.Num() == 3) {
+        // fuelwind SPEED TOWARD_YAW: the world's one wind (dc.Wind.Speed, dc.Wind.Direction), which the fuel world
+        // follows; it doesn't make the fuel world, whose clock starts with its first fuel.
+        ADestructFuel::SetWorldWind(F(1), F(2));
+        return true;
+    }
     ADestructFuel* Fuel = ADestructFuel::Get(GetWorld(), true);
     if (!Fuel) return false;
     dc::fuel::ProductId P = dc::fuel::ProductId::Gasoline;
@@ -691,8 +702,6 @@ bool ADestructGameMode::RunFuel(const TArray<FString>& A, ADestructCharacter* Pl
         Fuel->Ignite(FVector(F(1), F(2), F(3)) * 100.0, 0.5);  // fuelignite X Y Z: a burning match
     } else if (Cmd == TEXT("fuelstep") && A.Num() == 2) {
         Fuel->Advance(F(1));  // fuelstep SECONDS: the fuel world that much further at once
-    } else if (Cmd == TEXT("fuelwind") && A.Num() == 3) {
-        Fuel->SetWind(F(1), F(2));  // fuelwind SPEED TOWARD_YAW
     } else if (Cmd == TEXT("fuelwatch") && A.Num() == 5) {
         // fuelwatch BUILDING I J STOREY: log that column's steel temperature with fuelinfo.
         const TArray<ADestructBuilding*> Bs = Buildings();

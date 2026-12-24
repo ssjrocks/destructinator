@@ -53,6 +53,11 @@ struct DustSettings {
     bool turbulence = true;
 };
 
+// The optical depths a volume is drawn with (DustField::bake's layout): `out` holds 4 floats a cell, x fastest then
+// y then z, the cell's extinction (1/m) first; this fills the second (optical depth to the sun, toSun a unit vector
+// toward it) and the third (to the sky straight above). Smoke boxes (Effects/Plume.h) use it too.
+DC_API void bakeLight(std::vector<float>& out, int nx, int ny, int nz, double cell, const Eigen::Vector3d& toSun);
+
 // Dust put into the air: kg of it, spread over a ball of `radius` m round `at`, and heat (J) given to the air there.
 struct DustPuff {
     Eigen::Vector3d at = Eigen::Vector3d::Zero();

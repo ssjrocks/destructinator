@@ -32,7 +32,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogDestructDust, Log, All);
 namespace {
 
 TAutoConsoleVariable<float> CVarWindSpeed(TEXT("dc.Wind.Speed"), 3.0f,
-                                          TEXT("Wind 10 m above the ground, m/s (3: a light breeze). It carries dust and smoke."));
+                                          TEXT("Wind 10 m above the ground, m/s (3: a light breeze). It carries dust, smoke and fuel vapour and leans flames."));
 TAutoConsoleVariable<float> CVarWindDirection(TEXT("dc.Wind.Direction"), 30.0f,
                                               TEXT("Where the wind blows toward, degrees from +X toward +Y."));
 TAutoConsoleVariable<int32> CVarDust(TEXT("dc.Dust"), 1, TEXT("1 (default): dust clouds are simulated and drawn; 0: not."));
@@ -139,6 +139,7 @@ UVolumeTexture* ADestructEffects::MakeNoise() {
 
 void ADestructEffects::EndPlay(const EEndPlayReason::Type Reason) {
     JoinDust();
+    JoinFires();
     Super::EndPlay(Reason);
 }
 
