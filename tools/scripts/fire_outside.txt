@@ -1,0 +1,17 @@
+# Fire from outside (docs/fire.md): 250 litres of gasoline poured 1.5 m off the 10-storey tower's west wall (building 0,
+# which stands from -18 to 18 m) and lit. The pool fire's flames stand against the ground and first floor's windows:
+# their glass falls out and the rooms behind catch, then spread across the open-plan floor. Fire speed stays at 1, so
+# fuel's fire and the building's burn in step; the script waits in game time.
+waitshaders 600
+wait 2
+firestep 0 0
+fuelpour gasoline -19.5 -4.5 0.25
+wait 1
+fuelignite -19.5 -4.5 0.1
+wait 20
+fuelinfo
+fireinfo 0
+wait 40
+fuelinfo
+fireinfo 0
+quit

@@ -104,6 +104,10 @@ public:
     int addHole(int below, int above, double area, double x, double y);  // a failed floor between two compartments
     void setHoleArea(int h, double area);
     void setVentOpen(int v, bool open);  // a window blown in, a door opened or shut
+    // A fire outside the building on the outer face of vent v (a pool, a burning car, a fireball): held until set
+    // again (ambientExposure() to clear). It heats the glass or the door; once the opening is open, its radiation
+    // reaches the fuel just inside, and where its flames reach the opening (gas at 500 C or more) they light it.
+    void setOutsideFire(int v, const Exposure& e);
 
     void ignite(int c, double x, double y);  // a fire starting at a point of compartment c, growing as t^2
     void step(double dt);                    // dt seconds of fire time
@@ -114,7 +118,9 @@ public:
     const VentSpec& ventSpec(int v) const { return vents_[v].s; }
     bool isLeak(int v) const { return vents_[v].leak; }
     const CompartmentState& state(int c) const { return comps_[c].out; }
-    const VentState& vent(int v) const { return vents_[v].out; }
+    const VentState& vent(int v) const { return vents_[v].out; }  // as of the last step
+    bool ventOpen(int v) const { return vents_[v].open; }          // now, set since included
+    bool alight(int c) const { return comps_[c].phase != FirePhase::None; }  // now, lit since included
     double time() const { return time_; }
     bool active() const { return started_; }
 
@@ -157,7 +163,8 @@ private:
         double paneT = kAmbient, flameNow = 0, flameHrr = 0, flameQ = 0, flameLL = 0, flameLf = 0, flameEps = 0;
         double flameTw = kAmbient, mab = 0, mba = 0, neutral = 0;
         ThermalProfile leaf;
-        Exposure outside;  // on its outer face: the surroundings, or the flames from the window below
+        Exposure outside;   // on its outer face: the surroundings, or the flames from the window below
+        Exposure external;  // a fire outside the building, as last set
         VentState out;
     };
     struct Hole { int below = 0, above = 0; double area = 0, x = 0, y = 0, mUp = 0, mDown = 0; };

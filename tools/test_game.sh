@@ -53,7 +53,6 @@ ahead=
 start_ahead() {  # start_ahead JOBS [game.sh arguments]: every "run NAME" line of this file
     local jobs=$1 line name
     shift
-    rm -f "$root"/build/logs/test_*.status
     while read -r line; do
         name=$(echo "$line" | cut -d' ' -f2)
         while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
@@ -81,6 +80,7 @@ run() {
     return "$(cat "$status")"
 }
 if [ "${SUITE_JOBS:-1}" -gt 1 ]; then
+    rm -f "$root"/build/logs/test_*.status  # (here, not in the background: `run` would find the last suite's first)
     start_ahead "$SUITE_JOBS" --mem 14G "$@" &
     ahead=$!
 fi
@@ -226,6 +226,8 @@ errors
 
 run block "$@" || { echo "test_game: the block run failed" >&2; exit 1; }
 expect "block script ran to the end"           'DcScript: quit'
+# Its C4 breaks windows of the towers nearby by its overpressure (docs/fire.md: 1-6.9 kPa, Clancey).
+expect "the C4's blast breaks windows nearby"  'DcFire: .* a blast of [0-9.]+ kg TNT broke [1-9][0-9]* of its windows'
 # Building 4 is the 12-storey concrete block of flats (33.6 m), its front to +Y. "building 4:" lines: before the
 # cuts, at rest after the front ends' cut, at rest after the C4, after the 8 s bench of the fall, at rest.
 # "spread 4:" lines: where its mass is, off its centre (m): before, after the first cut, after the fall, at rest.
@@ -344,10 +346,10 @@ check2 "the sledge swings through its stroke"   "$(hrow 4 | awk '{print ($2 <= 1
 check2 "the jackhammer leans in and shakes"     "$(echo "$(hrow 5) $(hrow 6)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 5) / $(hrow 6)"
 check2 "the grinder's disc spins up"            "$(echo "$(hrow 7) $(hrow 8)" | awk '{print ($4 == 0 && $12 >= 30)}')" "$(hrow 7) / $(hrow 8)"
 check2 "the torch's jet burns"                  "$(echo "$(hrow 9) $(hrow 10)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 9) / $(hrow 10)"
-check2 "the lance burns"                        "$(echo "$(hrow 11) $(hrow 12)" | awk '{print ($5 == 0 && $13 >= 0.9)}')"
+check2 "the lance burns"                        "$(echo "$(hrow 11) $(hrow 12)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 11) / $(hrow 12)"
 # On screen as the camera draws it (DestructHeldTool::Measure): at least half of each tool's parts in view all through
 # its motion, and none cut away by the near clip plane (which hid the remote and the torch's handle before 0.5.0).
-check2 "every tool stays in view, none cut away" "$(echo "$hd" | awk '$8 == 0 && 2 * $6 >= $1 {n++} END {print (n == 13)}')" "$(echo "$hd" | awk '{printf "%s/%s in view, %s cut; ", $6, $1, $8}')" "$(hrow 11) / $(hrow 12)"
+check2 "every tool stays in view, none cut away" "$(echo "$hd" | awk '$8 == 0 && 2 * $6 >= $1 {n++} END {print (n == 13)}')" "$(echo "$hd" | awk '{printf "%s/%s in view, %s cut; ", $6, $1, $8}')"
 # The grinder is the first tool to bite the steel column (the hammers and the breaker don't): its kerf is the notch.
 expect "the grinder notches the steel column"   'member [0-9]+ notched [0-9]+ % along it, worked from \(-?[0-9.]+ -?[0-9.]+\) across it, 1\.0 cm wide'
 blast=$(grep -oE 'Blast of 1\.14 kg of C4 at .*: [0-9]+ fragments thrown from a [0-9.]+ m breach, [0-9]+ debris' "$log" |
@@ -569,6 +571,40 @@ fm=$(firstmin 'the floor over room [0-9]+ \(storey 1\) fell at [0-9.]+ min')
 check2 "the hot beams yield (sag), then give way" "$(echo "${ym:-0} ${gm:-0 0}" | awk '{print ($1 > 0 && $3 >= $1 && $2 >= 550)}')" "yield ${ym:-?} min; gave way at ${gm:-?} (C, min)"
 check2 "the floor falls, 15-40 min in"           "$(echo "${fm:-0}" | awk '{print ($1 >= 15 && $1 <= 40)}')" "${fm:-?} min"
 expect "the fire climbs to storey 2"             'DcFire: .* room [0-9]+ \(storey 2\) alight at'
+errors
+
+# Fire from outside (docs/fire.md): burning gasoline against the steel tower's west wall breaks the ground floor's
+# windows, lights the rooms behind, and the fire spreads across that floor.
+run fire_outside "$@" || { echo "test_game: the fire_outside run failed" >&2; exit 1; }
+expect "fire_outside script ran to the end"      'DcScript: quit'
+out=$(grep -oE 'DcFire: DestructBuilding_2: a fire outside on [0-9]+ of its windows and doors, up to [0-9]+ kW/m2' "$log" | head -1 | grep -oE '[0-9]+ kW' | grep -oE '^[0-9]+')
+check2 "the pool fire's flames reach its windows" "$(echo "${out:-0}" | awk '{print ($1 >= 50)}')" "${out:-?} kW/m2"
+expect "their glass falls out"                   'DcFire: DestructBuilding_2: window of room [0-9]+ \(storey 0\) broke'
+lit=$(grep -oE 'DcFire: DestructBuilding_2 room [0-9]+ \(storey 0\) alight at [0-9.]+ min' "$log" | head -1 | grep -oE '[0-9.]+ min' | grep -oE '^[0-9.]+')
+check2 "the room behind catches within a minute" "$(echo "${lit:-9}" | awk '{print ($1 <= 1.0)}')" "${lit:-?} min"
+spread=$(grep -oE 'DcFire: building 0: .* at 1\.0 min: [0-9]+ rooms burning \([0-9.]+ MW\), hottest smoke [0-9]+ C' "$log" | sed -E 's/.*: ([0-9]+) rooms burning \(([0-9.]+) MW\), hottest smoke ([0-9]+) C/\1 \2 \3/')
+check2 "and spreads across the floor"           "$(echo "${spread:-0 0 0}" | awk '{print ($1 >= 3 && $3 >= 200)}')" "rooms, MW, smoke C at 1 min: ${spread:-?}"
+errors
+
+# The player's fire tools (docs/fire.md): the torch through a tower window, then the room's fire 30 min on; inspect and
+# the HUD; a Molotov through a window, one on the ground; the torch on a spill; the lance on the walk-up's timber.
+run fire_tools "$@" || { echo "test_game: the fire_tools run failed" >&2; exit 1; }
+expect "fire_tools script ran to the end"        'DcScript: quit'
+after "the torch cracks a window's glass out"   'DcFire: DestructBuilding_2: window 7 of room 2' "DcFire: DestructBuilding_2: the torch's flame broke a window of room 2 \\(storey 0\\)"
+after "then lights the contents behind it"       "the torch's flame broke a window of room 2" 'DcFire: DestructBuilding_2: the torch lit room 2 \(storey 0\)'
+check2 "the room is lit once"                    "$(grep -c 'the torch lit room' "$log" | awk '{print ($1 == 1)}')" "$(grep -c 'the torch lit room' "$log") times"
+burn=$(grep -oE 'DcFire: building 0: .* at 30\.[0-9] min: [0-9]+ rooms burning .*hottest steel [0-9]+ C' "$log" | sed -E 's/.*: ([0-9]+) rooms burning \(([0-9.]+) MW\).*hottest steel ([0-9]+) C/\1 \2 \3/')
+check2 "30 min on it has spread and heats the steel" "$(echo "${burn:-0 0 0}" | awk '{print ($1 >= 3 && $2 >= 10 && $3 >= 80)}')" "rooms, MW, steel C: ${burn:-?}"
+expect "inspect shows a heated column's state"   'DcUI: line inspect fire: [0-9]+ C, strength [0-9]+ %, stiffness [0-9]+ % left'
+expect "the HUD says a building is on fire"      'DcUI: line mode ([0-9]+ BUILDINGS|A BUILDING IS) ON FIRE'
+expect "a Molotov breaks a window on its way"    'DcFire: DestructBuilding_5: a thrown bottle broke a window of room [0-9]+ \(storey 1\)'
+expect "and bursts in the room behind, lighting it" 'DcTool: the Molotov burst after [0-9.]+ s, [0-9.]+ m away, through a window: burst in room [0-9]+ of storey 1'
+mol=$(grep -oE 'DcFire: building 2: .* at 5\.0 min: [0-9]+ rooms burning \([0-9.]+ MW\)' "$log" | sed -E 's/.*: ([0-9]+) rooms burning \(([0-9.]+) MW\)/\1 \2/')
+check2 "which burns on"                          "$(echo "${mol:-0 0}" | awk '{print ($1 >= 1 && $2 >= 0.5)}')" "rooms, MW at 5 min: ${mol:-?}"
+expect "one on the ground is a burning pool"     'DcFire: a Molotov burst at .* m: 0\.75 L of gasoline alight on the ground'
+expect "the pool burns"                          'DcScript: fuel at 3 s: .* [1-9][0-9]* pool fires'
+expect "the torch lights a gasoline spill"       'tool status: the spill is alight'
+expect "the lance lights the walk-up's timber"   'DcFire: DestructBuilding_6: the thermal lance lit timber \((member|floor panel) [0-9]+\); room [0-9]+ \(storey 0\) alight'
 errors
 
 run archetypes "$@" || { echo "test_game: the archetypes run failed" >&2; exit 1; }

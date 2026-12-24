@@ -2,6 +2,7 @@
 #include "DestructHUD.h"
 #include "DestructBuilding.h"
 #include "DestructCharacter.h"
+#include "DestructFire.h"
 #include "DestructGameMode.h"
 #include "DestructHudWidgets.h"
 #include "DestructMenu.h"
@@ -228,6 +229,11 @@ ADestructHUD::FHudText ADestructHUD::MakeHudText() const {
         if (P->bInCrane) T.Modes.Add({TEXT("IN THE CRANE  G"), false});
         if (P->bInVehicle) T.Modes.Add({TEXT("DRIVING  G"), false});
         if (P->bInspect) T.Modes.Add({TEXT("INSPECT  I"), false});
+        // Fire (docs/fire.md): buildings with a room alight.
+        if (const int32 Burning = UDestructFire::BurningCount(GetWorld()))
+            T.Modes.Add({Burning == 1 ? FString(TEXT("A BUILDING IS ON FIRE"))
+                                      : FString::Printf(TEXT("%d BUILDINGS ON FIRE"), Burning),
+                         true});
         T.bInspect = P->bInspect;
         if (P->bInspect) {
             const ADestructBuilding* B = P->TargetBuilding.Get();

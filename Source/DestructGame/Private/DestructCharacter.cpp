@@ -7,6 +7,7 @@
 #include "DestructVehicle.h"
 #include "DestructDebris.h"
 #include "DestructEffects.h"
+#include "DestructFire.h"
 #include "DestructFuel.h"
 #include "DestructHeldTool.h"
 #include "Physics/Blast.h"
@@ -141,7 +142,7 @@ void ADestructCharacter::EnsureInput() {
     Mapping->MapKey(WheelA, EKeys::MiddleMouseButton);
     Mapping->MapKey(Action(TEXT("Spawn"), EInputActionValueType::Boolean), EKeys::B);
     const FKey Digits[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven,
-                           EKeys::Eight};
+                           EKeys::Eight, EKeys::Nine};
     for (int32 K = 0; K < UE_ARRAY_COUNT(Digits); ++K) {
         UInputAction* A = NewObject<UInputAction>(this, *FString::Printf(TEXT("Tool%d"), K + 1));
         A->ValueType = EInputActionValueType::Boolean;
@@ -542,6 +543,7 @@ void ADestructCharacter::UseStarted() {
     Tally = {};
     if (Tool == EDestructTool::C4) PlaceCharge();
     if (Tool == EDestructTool::WreckingBall) HaulBall();
+    if (Tool == EDestructTool::Molotov) Throw();
 }
 
 void ADestructCharacter::UseStopped() {
@@ -714,9 +716,21 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
         ToolEffects(DeltaSeconds, 0, EDestructMaterial::Steel, Spec.CutRate[static_cast<int>(EDestructMaterial::Steel)] * Power);
         return;
     }
+    // The torch's and the lance's flames light what they are held on (docs/fire.md): a window's glass cracks out, a
+    // room's contents, timber, a spill catch. The flame's tip: on what the view meets within reach, or at the reach.
+    FString FireStatus;
+    if (Tool == EDestructTool::OxyTorch || Tool == EDestructTool::ThermalLance)
+        if (UDestructFireWorld* FW = UDestructFireWorld::Get(GetWorld())) {
+            const FVector Eye = Camera->GetComponentLocation();
+            const bool bNear = TargetHit.Distance > 0 && TargetHit.Distance <= Spec.Reach * 100.f;
+            const FVector Tip = bNear ? FVector(TargetHit.ImpactPoint) : Eye + GetViewRotation().Vector() * Spec.Reach * 100.0;
+            const bool bOn = TargetBuilding.IsValid() && TargetDistance <= Spec.Reach * 100.f;
+            FireStatus = FW->ToolFlame(Tool == EDestructTool::ThermalLance, Eye, Tip, bOn ? TargetBuilding.Get() : nullptr,
+                                       bOn ? TargetMember : INDEX_NONE, bOn ? TargetSlab : INDEX_NONE, DeltaSeconds);
+        }
     ADestructBuilding* B = TargetBuilding.Get();
     if (!B || TargetMember == INDEX_NONE || TargetDistance > Spec.Reach * 100.f) {
-        ToolStatus = TEXT("nothing in reach");
+        ToolStatus = FireStatus.IsEmpty() ? FString(TEXT("nothing in reach")) : FireStatus;
         if (Spec.BlowsPerSecond > 0) BlowTimer = FMath::Fmod(BlowTimer + DeltaSeconds, 1.f / Spec.BlowsPerSecond);  // swings at air
         return;
     }
@@ -761,6 +775,10 @@ void ADestructCharacter::UseTool(float DeltaSeconds) {
                             : Tool == EDestructTool::ThermalLance ? 4.0f
                                                                   : float(6.0 + DepthCm);
         B->MarkDamage(TargetMember, TargetHit.ImpactPoint, TargetHit.ImpactNormal, Width);
+    }
+    if (!FireStatus.IsEmpty()) {  // timber alight: that first
+        ToolStatus = FireStatus;
+        return;
     }
     if (bSmallTip) return;  // (its status says which tip it takes)
     if (Core > 1e-6 && Now > 0 && Now <= Core + 1e-9)
@@ -928,6 +946,99 @@ void ADestructCharacter::Detonate() {
 }
 
 // Counts the fired charges' delays down in the structures' time, and sets off those whose time is up.
+void ADestructCharacter::Throw() {
+    if (ThrowCooldown > 0.f) {
+        ToolStatus = TEXT("lighting the next bottle");
+        return;
+    }
+    const FDestructToolOption& Choice = ToolChoice(EDestructTool::Molotov);
+    const FVector Dir = GetViewRotation().Vector();
+    FBottle B;
+    B.At = Camera->GetComponentLocation() + Dir * 40.0 + GetActorRightVector() * 15.0;  // off the right hand
+    B.Velocity = Dir * Choice.SpeedMs * 100.0 + (bFlying ? FVector::ZeroVector : GetVelocity());
+    B.VolumeM3 = Choice.VolumeL * 1e-3;
+    // Drag: a bottle tumbling end over end, Cd about 0.8 on its side's area (length x diameter), in air at 1.2 kg/m^3.
+    const double Scale = Choice.ModelScale, AreaM2 = (0.30 * Scale) * (0.075 * Scale);
+    B.DragPerM = 0.5 * 1.2 * 0.8 * AreaM2 / FMath::Max(Choice.MassKg, 0.1);
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    if (AStaticMeshActor* Mesh = GetWorld()->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), FTransform(B.At), Params)) {
+        Mesh->SetMobility(EComponentMobility::Movable);
+        UStaticMeshComponent* C = Mesh->GetStaticMeshComponent();
+        C->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")));
+        C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Mesh->SetActorScale3D(FVector(0.075, 0.075, 0.30) * Scale);
+        if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Destruct/M_Structure.M_Structure")))
+            if (UMaterialInstanceDynamic* Mat = UMaterialInstanceDynamic::Create(Base, Mesh)) {
+                Mat->SetVectorParameterValue(TEXT("BaseColor"), FLinearColor(0.10f, 0.30f, 0.12f));  // green bottle glass
+                Mat->SetScalarParameterValue(TEXT("Metallic"), 0.f);
+                Mat->SetScalarParameterValue(TEXT("Roughness"), 0.1f);
+                C->SetMaterial(0, Mat);
+            }
+        B.Mesh = Mesh;
+    }
+    Bottles.Add(B);
+    ThrowCooldown = 1.0f;
+    ToolStatus = FString::Printf(TEXT("thrown: %s of gasoline at %.0f m/s"), *Choice.Label, Choice.SpeedMs);
+    UE_LOG(LogDestructPlayer, Log, TEXT("DcTool: threw a Molotov, %s, %.1f kg, at %.0f m/s from (%.1f, %.1f, %.1f) m"), *Choice.Label,
+           Choice.MassKg, Choice.SpeedMs, B.At.X / 100, B.At.Y / 100, B.At.Z / 100);
+}
+
+void ADestructCharacter::StepBottles(double Dt) {
+    ThrowCooldown = FMath::Max(0.f, ThrowCooldown - float(Dt));
+    if (!Bottles.Num()) return;
+    UDestructFireWorld* FW = UDestructFireWorld::Get(GetWorld());
+    ADestructEffects* FX = ADestructEffects::Get(GetWorld());
+    const FVector G(0, 0, -980.665);  // cm/s^2
+    for (int32 I = Bottles.Num() - 1; I >= 0; --I) {
+        FBottle& B = Bottles[I];
+        B.Age += float(Dt);
+        bool bDone = B.Age > 15.f;  // (lost: off the map)
+        FString What;
+        for (double Left = Dt; Left > 1e-9 && !bDone;) {
+            const double H = FMath::Min(Left, 1.0 / 120.0);
+            Left -= H;
+            const FVector A = G - B.Velocity * (B.DragPerM * B.Velocity.Size() / 100.0);  // drag: k |v| v, v in cm/s
+            const FVector V1 = B.Velocity + A * H, To = B.At + 0.5 * (B.Velocity + V1) * H;
+            FHitResult Hit;
+            FCollisionQueryParams Params(SCENE_QUERY_STAT(DestructBottle), false, this);
+            const bool bHit = TraceView(Hit, B.At, To, Params);
+            FVector Broke;
+            // A window on the way (the glass, or the wall it is in, met there): through it into the room, the glass
+            // taking some of its speed.
+            if (FW && FW->ThroughWindow(B.At, To, Broke) &&
+                (!bHit || FVector::Dist(B.At, Hit.ImpactPoint) >= FVector::Dist(B.At, Broke) - 30.0)) {
+                B.At = Broke + (To - B.At).GetSafeNormal() * 50.0;
+                B.Velocity = V1 * 0.7;
+                B.bThroughWindow = true;
+                continue;
+            }
+            if (bHit) {
+                What = FW ? FW->Burst(Hit.ImpactPoint, Hit.ImpactNormal, B.VolumeM3) : FString(TEXT("burst"));
+                if (FX) FX->Glow(FVector(Hit.ImpactPoint) + FVector(Hit.ImpactNormal) * 30.0, 180.f, FLinearColor(1.0f, 0.45f, 0.1f), 2e4f, 0.6f);
+                UE_LOG(LogDestructPlayer, Log, TEXT("DcTool: the Molotov burst after %.1f s, %.1f m away%s: %s"), B.Age,
+                       FVector::Dist(Hit.ImpactPoint, GetActorLocation()) / 100.0, B.bThroughWindow ? TEXT(", through a window") : TEXT(""),
+                       *What);
+                if (Tool == EDestructTool::Molotov) ToolStatus = What;
+                bDone = true;
+                break;
+            }
+            B.At = To;
+            B.Velocity = V1;
+        }
+        if (AActor* M = B.Mesh.Get()) {
+            if (bDone) {
+                M->Destroy();
+            } else {
+                // Tumbling end over end, about two turns a second.
+                M->SetActorLocationAndRotation(B.At, FRotator(B.Age * 720.f, B.Velocity.Rotation().Yaw, 0.f));
+            }
+        }
+        if (!bDone && FX) FX->Glow(B.At, 40.f, FLinearColor(1.0f, 0.5f, 0.12f), 4e3f, 0.05f);  // its rag alight
+        if (bDone) Bottles.RemoveAt(I);
+    }
+}
+
 void ADestructCharacter::StepCharges(double Dt) {
     if (Charges.Num() == 0) return;
     TArray<FCharge> Due;
@@ -1083,6 +1194,7 @@ void ADestructCharacter::TakeBlast(const FVector& At, double KgTnt) {
 void ADestructCharacter::Tick(float DeltaSeconds) {
     Super::Tick(DeltaSeconds);
     StepCharges(DeltaSeconds);
+    StepBottles(DeltaSeconds);
     if (ShakeLeft > 0 && !bInCrane) {
         ShakeLeft = FMath::Max(0.0f, ShakeLeft - DeltaSeconds);
         const float A = ShakeCm * ShakeLeft / ShakeTime;
@@ -1099,16 +1211,17 @@ void ADestructCharacter::Tick(float DeltaSeconds) {
         return;
     }
     // The tool in the hands, posed for this frame (the blow's phase for the striking tools).
-    Held->Show(Tool, ToolOption(Tool));
+    // (Empty-handed for a moment after a throw, until the next bottle is lit.)
+    Held->Show(Tool == EDestructTool::Molotov && ThrowCooldown > 0.f ? EDestructTool::Count : Tool, ToolOption(Tool));
     const FDestructToolSpec HeldSpec = ToolSpec();
-    const bool bWorking = bUsing && Tool != EDestructTool::C4 && Tool != EDestructTool::WreckingBall;
+    const bool bWorking = bUsing && Tool != EDestructTool::C4 && Tool != EDestructTool::WreckingBall && Tool != EDestructTool::Molotov;
     Held->Animate(DeltaSeconds, bWorking, HeldSpec.BlowsPerSecond > 0 ? BlowTimer * HeldSpec.BlowsPerSecond : 0.f,
                   bFlying ? 0.f : float(GetVelocity().Size2D()));
     UpdateTarget();
     if (Tool == EDestructTool::WreckingBall) {
         const ADestructCrane* Crane = ADestructCrane::Get(GetWorld());
         if (Crane && Crane->IsPresent()) ToolStatus = Crane->Describe();
-    } else if (bUsing && Tool != EDestructTool::C4) {
+    } else if (bUsing && Tool != EDestructTool::C4 && Tool != EDestructTool::Molotov) {
         UseTool(DeltaSeconds);
     }
 }
