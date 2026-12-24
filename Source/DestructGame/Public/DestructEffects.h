@@ -236,7 +236,7 @@ private:
         bool bBaked = false, bAny = false;
     };
     void StepFires(float Dt);
-    void GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke>& Smoke) const;
+    void GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke>& Smoke, TArray<FVector4>& RoomGlows) const;
     void DrawFlames(const TArray<FFlameDraw>& Flames);
     void FeedSmoke(const TArray<FFireSmoke>& Smoke);
     void OpenSmoke(const FFireSmoke& S);
@@ -250,6 +250,7 @@ private:
     float FireClock = 0, FireTime = 0;
     double SmokeStepMs = 0;
     bool bFlamesMissing = false;
+    int8 StandInsSet = -1;  // what dc.Fire.StandInFlames was last set to (-1: not yet)
     UPROPERTY() TObjectPtr<UMaterialInterface> FlameMaterial;
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> FlameBoxes;
     UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> FlameMaterials;

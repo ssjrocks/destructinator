@@ -124,12 +124,14 @@ opacity took effect only with the scene colour among its inputs.)
   smoke's, which `fuelwind` sets), puffing at 1.5/sqrt(D) Hz (Cetegen & Ahmed 1993): billows of noise about a
   diameter apart rise through it at that rate. Flame is where the noise is over a threshold that is low in the
   continuous flame (under 0.4 of the mean height) and rises through the intermittent part to 1.3 of it (McCaffrey).
-- **Flames out of windows** (fire): out of the upper part of the opening, above its neutral plane, about two thirds
-  of its height thick, leaning out by a third of it, as long as EN 1991-1-2 Annex B makes them (the fire model's
-  `FlameLengthCm` above the soffit). Their heat is what burns outside (`FlameW`), or, where the fire model gives none
+- **Flames out of windows** (fire): out of the upper part of the opening, above its neutral plane, as long, as far
+  off the wall and as deep as EN 1991-1-2 Annex B makes them with a wall above (the fire model's `FlameLengthCm`
+  above the soffit, `FlameOutCm` and `FlameDepthCm`: a third and two thirds of the opening's height for a wide one),
+  as wide as the opening. Their heat is what burns outside (`FlameW`), or, where the fire model gives none
   (a room burning short of air, whose flame comes from its pyrolysis share), Annex B's length turned back into heat:
   Q = Av 0.45 sqrt(g heq) ((L/heq + 1)/2.37)^1.5. Openings side by side on one storey and facade, less than 2.5 m
-  apart, make one flame, as real ones join above the soffit.
+  apart, make one flame, as real ones join above the soffit. While the effects draw fires they set
+  `dc.Fire.StandInFlames` to 0, and draw the fire model's glows inside burning rooms themselves.
 - **Fireballs** (fuel's BLEVEs): a ball of the fuel model's diameter, smoking over as it burns out.
 - **Flash-fire fronts** (fuel): the cells the front reached in the last 1.5 s, thin (absorption 0.6 /m).
 

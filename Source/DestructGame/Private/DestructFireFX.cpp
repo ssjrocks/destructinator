@@ -73,7 +73,7 @@ float Probit(double P) {
 }
 }  // namespace
 
-void ADestructEffects::GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke>& Smoke) const {
+void ADestructEffects::GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke>& Smoke, TArray<FVector4>& RoomGlows) const {
     UWorld* W = GetWorld();
     if (ADestructFuel* Fuel = ADestructFuel::Get(W, false)) {
         for (const ADestructFuel::FPoolFireView& P : Fuel->PoolFires()) {
@@ -163,6 +163,21 @@ void ADestructEffects::GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke
         TArray<FFireOpeningView> Openings;
         Fire->Rooms(Rooms);
         Fire->Openings(Openings);
+        // The rooms' own flames, as the fire model's stand-ins draw them (DestructFire.cpp, which leaves them out while
+        // the effects draw fires): glows round where it started, or all over a fully involved room's floor.
+        for (const FFireRoomView& R : Rooms) {
+            if (R.HrrW < 2e4) continue;
+            const bool bAll = R.Phase == dc::fire::FirePhase::Developed || R.Phase == dc::fire::FirePhase::Decay;
+            const double Mw = R.HrrW / 1e6, Spread = 100.0 * FMath::Sqrt(Mw);
+            const int32 N = FMath::Clamp(static_cast<int32>(Mw / 0.5) + 1, 1, 6);
+            for (int32 K = 0; K < N; ++K) {
+                const FVector P = bAll ? FVector(FMath::FRandRange(R.Box.Min.X, R.Box.Max.X), FMath::FRandRange(R.Box.Min.Y, R.Box.Max.Y),
+                                                 R.Box.Min.Z + FMath::FRandRange(20.0, 150.0))
+                                       : R.FireAt + FVector(FMath::FRandRange(-Spread, Spread), FMath::FRandRange(-Spread, Spread),
+                                                            FMath::FRandRange(20.0, 40.0 + 80.0 * FMath::Sqrt(Mw)));
+                RoomGlows.Add(FVector4(P, FMath::Clamp(40.0 + 60.0 * FMath::Sqrt(Mw), 40.0, 200.0)));
+            }
+        }
         // Its smoke, all one plume: what leaves through every opening to outside, at the heat-weighted top of its
         // flames (or of the openings, before there are any).
         FFireSmoke Smk;
@@ -172,7 +187,7 @@ void ADestructEffects::GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke
         // Flames out of windows side by side on one storey and facade make one flame (they merge above the soffit).
         struct FRun {
             FVector N = FVector::ZeroVector, T = FVector::ZeroVector, Origin = FVector::ZeroVector;
-            double A0 = 0, A1 = 0, Sill = 0, Soffit = 0, Neutral = 0, LengthW = 0, KW = 0, W = 0;
+            double A0 = 0, A1 = 0, Sill = 0, Soffit = 0, Neutral = 0, LengthW = 0, OutW = 0, DepthW = 0, KW = 0, W = 0;
         };
         TArray<FRun> Runs;
         for (const FFireOpeningView& O : Openings) {
@@ -222,23 +237,26 @@ void ADestructEffects::GatherFires(TArray<FFlameDraw>& Flames, TArray<FFireSmoke
             }
             Run->Neutral += FMath::Clamp(O.NeutralZ, O.SillZ, O.SoffitZ) * Flame;
             Run->LengthW += O.FlameLengthCm * Flame;
+            Run->OutW += O.FlameOutCm * Flame;
+            Run->DepthW += O.FlameDepthCm * Flame;
             Run->KW += O.FlameK * Flame;
             Run->W += Flame;
         }
         for (const FRun& Q : Runs) {
-            // EN 1991-1-2 Annex B, no forced draught: out of the openings' upper part (above the neutral plane), about
-            // two thirds of their height thick, leaning out a third of their height over the flame.
+            // EN 1991-1-2 Annex B, no forced draught, a wall above: out of the openings' upper part (above the neutral
+            // plane), the axis as far off the wall and the flame as deep as the fire model gives them (B.4.1: a third
+            // and two thirds of the opening's height for a wide one).
             const double H = FMath::Max(Q.Soffit - Q.Sill, 50.0);
+            const double Off = Q.OutW > 0 ? Q.OutW / Q.W : H / 3, Depth = Q.DepthW > 0 ? Q.DepthW / Q.W : 2 * H / 3;
             const double Z0 = FMath::Min(Q.Neutral / Q.W, Q.Soffit - 0.2 * H);
             FFlameDraw F;
             F.What = TEXT("window");
             F.HalfW = float(0.5 * (Q.A1 - Q.A0));
-            F.HalfD = float(H / 3);
+            F.HalfD = float(FMath::Max(0.5 * Depth, 20.0));
             F.Axis = FVector2D(Q.T.X, Q.T.Y);
             const FVector Mid = Q.Origin + Q.T * 0.5 * (Q.A0 + Q.A1);
-            F.Base = FVector(Mid.X, Mid.Y, Z0) + Q.N * F.HalfD;
+            F.Base = FVector(Mid.X, Mid.Y, Z0) + Q.N * Off;
             F.Length = float(Q.Soffit + Q.LengthW / Q.W - Z0);
-            F.Lean = FVector2D(Q.N.X, Q.N.Y) * float(H / 3 / FMath::Max(double(F.Length), 1.0));
             F.Kelvin = float(FMath::Max(Q.KW / Q.W, 900.0));
             F.Clear = 0.55f;  // flames out of a room burning short of air carry its black smoke
             F.Kappa = 1.2f;
@@ -494,6 +512,13 @@ void ADestructEffects::JoinFires() {
 
 void ADestructEffects::StepFires(float Dt) {
     FireTime += Dt;
+    // The fire model's stand-in glows step aside while the effects draw its flames (set on each change only, so a
+    // console setting holds until then).
+    if (const int8 Want = DrawsFires() ? 0 : 1; Want != StandInsSet) {
+        static IConsoleVariable* const StandIns = IConsoleManager::Get().FindConsoleVariable(TEXT("dc.Fire.StandInFlames"));
+        if (StandIns) StandIns->Set(int32(Want), ECVF_SetByCode);
+        StandInsSet = Want;
+    }
     if (CVarFireFX.GetValueOnGameThread() == 0) {
         if (LastFlames.Num()) {
             LastFlames.Reset();
@@ -539,8 +564,10 @@ void ADestructEffects::StepFires(float Dt) {
             if (!SmokeSites[I].bFed && SmokeSites[I].Plume->time() > 5 && (!SmokeSites[I].bAny || SmokeSites[I].Plume->elements().empty())) CloseSmoke(I);
         LastFlames.Reset();
         TArray<FFireSmoke> Smoke;
-        GatherFires(LastFlames, Smoke);
+        TArray<FVector4> RoomGlows;  // where and how big (cm)
+        GatherFires(LastFlames, Smoke, RoomGlows);
         FeedSmoke(Smoke);
+        for (const FVector4& G : RoomGlows) Glow(FVector(G), float(G.W), FLinearColor(1.0f, 0.45f, 0.1f), 5e3f, kStep + 0.1f);
     }
     DrawFlames(LastFlames);
     if (SmokeSites.Num() == 0) return;
