@@ -5,6 +5,7 @@ ui state
 ui hint
 ui key F1
 wait 0.3
+fuelwind 2 0
 ui state
 ui lines
 ui key F1

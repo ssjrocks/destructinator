@@ -1,6 +1,7 @@
 # What stands in the test block when it is played (docs/game.md): five vehicles and four fuel tanks, standing still, not
 # leaking; the player gets into the sedan and drives it off.
 waitshaders 600
+fuelwind 2 0
 wait 2
 playset
 wait 6

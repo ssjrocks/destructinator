@@ -41,6 +41,8 @@ ADestructEffects::ADestructEffects() {
     // Made by tools/editor/make_effects.py; referenced here so it is packaged and its shaders compile with the level's.
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> DustFinder(TEXT("/Game/Destruct/M_DustVolume.M_DustVolume"));
     DustMaterial = DustFinder.Succeeded() ? DustFinder.Object : nullptr;
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> FlameFinder(TEXT("/Game/Destruct/M_FlameVolume.M_FlameVolume"));
+    FlameMaterial = FlameFinder.Succeeded() ? FlameFinder.Object : nullptr;
     GlowMesh = MakeMesh(this, TEXT("Glow"), SphereFinder.Object, GlowFinder.Succeeded() ? GlowFinder.Object : nullptr);
     // Each mesh is sorted as one: glows are drawn after the smoke, or a few puffs in front would hide them all.
     GlowMesh->SetTranslucentSortPriority(1);
@@ -312,6 +314,7 @@ void ADestructEffects::Tick(float DeltaSeconds) {
     Draw(SmokeMesh, Smokes, false);
     MoveRubble(Dt);
     StepDust(DeltaSeconds);
+    StepFires(DeltaSeconds);
     for (int32 I = 0; I < Flashes.Num(); ++I) {
         FFlash& F = Flashes[I];
         if (F.Life <= 0) continue;
