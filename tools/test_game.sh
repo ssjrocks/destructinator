@@ -53,7 +53,6 @@ ahead=
 start_ahead() {  # start_ahead JOBS [game.sh arguments]: every "run NAME" line of this file
     local jobs=$1 line name
     shift
-    rm -f "$root"/build/logs/test_*.status
     while read -r line; do
         name=$(echo "$line" | cut -d' ' -f2)
         while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
@@ -81,6 +80,7 @@ run() {
     return "$(cat "$status")"
 }
 if [ "${SUITE_JOBS:-1}" -gt 1 ]; then
+    rm -f "$root"/build/logs/test_*.status  # (here, not in the background: `run` would find the last suite's first)
     start_ahead "$SUITE_JOBS" --mem 14G "$@" &
     ahead=$!
 fi
@@ -226,6 +226,8 @@ errors
 
 run block "$@" || { echo "test_game: the block run failed" >&2; exit 1; }
 expect "block script ran to the end"           'DcScript: quit'
+# Its C4 breaks windows of the towers nearby by its overpressure (docs/fire.md: 1-6.9 kPa, Clancey).
+expect "the C4's blast breaks windows nearby"  'DcFire: .* a blast of [0-9.]+ kg TNT broke [1-9][0-9]* of its windows'
 # Building 4 is the 12-storey concrete block of flats (33.6 m), its front to +Y. "building 4:" lines: before the
 # cuts, at rest after the front ends' cut, at rest after the C4, after the 8 s bench of the fall, at rest.
 # "spread 4:" lines: where its mass is, off its centre (m): before, after the first cut, after the fall, at rest.
@@ -344,10 +346,10 @@ check2 "the sledge swings through its stroke"   "$(hrow 4 | awk '{print ($2 <= 1
 check2 "the jackhammer leans in and shakes"     "$(echo "$(hrow 5) $(hrow 6)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 5) / $(hrow 6)"
 check2 "the grinder's disc spins up"            "$(echo "$(hrow 7) $(hrow 8)" | awk '{print ($4 == 0 && $12 >= 30)}')" "$(hrow 7) / $(hrow 8)"
 check2 "the torch's jet burns"                  "$(echo "$(hrow 9) $(hrow 10)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 9) / $(hrow 10)"
-check2 "the lance burns"                        "$(echo "$(hrow 11) $(hrow 12)" | awk '{print ($5 == 0 && $13 >= 0.9)}')"
+check2 "the lance burns"                        "$(echo "$(hrow 11) $(hrow 12)" | awk '{print ($5 == 0 && $13 >= 0.9)}')" "$(hrow 11) / $(hrow 12)"
 # On screen as the camera draws it (DestructHeldTool::Measure): at least half of each tool's parts in view all through
 # its motion, and none cut away by the near clip plane (which hid the remote and the torch's handle before 0.5.0).
-check2 "every tool stays in view, none cut away" "$(echo "$hd" | awk '$8 == 0 && 2 * $6 >= $1 {n++} END {print (n == 13)}')" "$(echo "$hd" | awk '{printf "%s/%s in view, %s cut; ", $6, $1, $8}')" "$(hrow 11) / $(hrow 12)"
+check2 "every tool stays in view, none cut away" "$(echo "$hd" | awk '$8 == 0 && 2 * $6 >= $1 {n++} END {print (n == 13)}')" "$(echo "$hd" | awk '{printf "%s/%s in view, %s cut; ", $6, $1, $8}')"
 # The grinder is the first tool to bite the steel column (the hammers and the breaker don't): its kerf is the notch.
 expect "the grinder notches the steel column"   'member [0-9]+ notched [0-9]+ % along it, worked from \(-?[0-9.]+ -?[0-9.]+\) across it, 1\.0 cm wide'
 blast=$(grep -oE 'Blast of 1\.14 kg of C4 at .*: [0-9]+ fragments thrown from a [0-9.]+ m breach, [0-9]+ debris' "$log" |
@@ -503,7 +505,8 @@ expect "the keys tab lists the player's keys"    'DcUI: line Pause menu: Escape'
 expect "and the tool wheel's"                    'DcUI: line Tool wheel: hold, point with the mouse, let go: T, Middle mouse'
 expect "Back goes back to the pause menu"        'DcUI: screen pause \(paused\), map TestBlock, tool 3'
 expect "the spawn menu lists props"              'DcUI: line \[Concrete block\] 1\.00 x 1\.00 x 1\.00 m, 2400 kg'
-expect "and the rest for later"                  'DcUI: line \[Vehicles\] \(greyed out\)'
+expect "with tabs for vehicles, fuel and ships"  'DcUI: line \[Ships\]$'
+expect "and the rest for later"                  'DcUI: line \[Aircraft\] \(greyed out\)'
 expect "a prop card drops the prop"              'DcUI: notice: Spawned: Concrete block, 2400 kg'
 expect "into the debris world"                   'DcScript: 1 debris pieces'
 expect "Back to the menu opens the test block, the script carrying on" 'DcScript: carrying on from command [0-9]+ on TestBlock'
@@ -571,6 +574,40 @@ check2 "the floor falls, 15-40 min in"           "$(echo "${fm:-0}" | awk '{prin
 expect "the fire climbs to storey 2"             'DcFire: .* room [0-9]+ \(storey 2\) alight at'
 errors
 
+# Fire from outside (docs/fire.md): burning gasoline against the steel tower's west wall breaks the ground floor's
+# windows, lights the rooms behind, and the fire spreads across that floor.
+run fire_outside "$@" || { echo "test_game: the fire_outside run failed" >&2; exit 1; }
+expect "fire_outside script ran to the end"      'DcScript: quit'
+out=$(grep -oE 'DcFire: DestructBuilding_2: a fire outside on [0-9]+ of its windows and doors, up to [0-9]+ kW/m2' "$log" | head -1 | grep -oE '[0-9]+ kW' | grep -oE '^[0-9]+')
+check2 "the pool fire's flames reach its windows" "$(echo "${out:-0}" | awk '{print ($1 >= 50)}')" "${out:-?} kW/m2"
+expect "their glass falls out"                   'DcFire: DestructBuilding_2: window of room [0-9]+ \(storey 0\) broke'
+lit=$(grep -oE 'DcFire: DestructBuilding_2 room [0-9]+ \(storey 0\) alight at [0-9.]+ min' "$log" | head -1 | grep -oE '[0-9.]+ min' | grep -oE '^[0-9.]+')
+check2 "the room behind catches within a minute" "$(echo "${lit:-9}" | awk '{print ($1 <= 1.0)}')" "${lit:-?} min"
+spread=$(grep -oE 'DcFire: building 0: .* at 1\.0 min: [0-9]+ rooms burning \([0-9.]+ MW\), hottest smoke [0-9]+ C' "$log" | sed -E 's/.*: ([0-9]+) rooms burning \(([0-9.]+) MW\), hottest smoke ([0-9]+) C/\1 \2 \3/')
+check2 "and spreads across the floor"           "$(echo "${spread:-0 0 0}" | awk '{print ($1 >= 3 && $3 >= 200)}')" "rooms, MW, smoke C at 1 min: ${spread:-?}"
+errors
+
+# The player's fire tools (docs/fire.md): the torch through a tower window, then the room's fire 30 min on; inspect and
+# the HUD; a Molotov through a window, one on the ground; the torch on a spill; the lance on the walk-up's timber.
+run fire_tools "$@" || { echo "test_game: the fire_tools run failed" >&2; exit 1; }
+expect "fire_tools script ran to the end"        'DcScript: quit'
+after "the torch cracks a window's glass out"   'DcFire: DestructBuilding_2: window 7 of room 2' "DcFire: DestructBuilding_2: the torch's flame broke a window of room 2 \\(storey 0\\)"
+after "then lights the contents behind it"       "the torch's flame broke a window of room 2" 'DcFire: DestructBuilding_2: the torch lit room 2 \(storey 0\)'
+check2 "the room is lit once"                    "$(grep -c 'the torch lit room' "$log" | awk '{print ($1 == 1)}')" "$(grep -c 'the torch lit room' "$log") times"
+burn=$(grep -oE 'DcFire: building 0: .* at 30\.[0-9] min: [0-9]+ rooms burning .*hottest steel [0-9]+ C' "$log" | sed -E 's/.*: ([0-9]+) rooms burning \(([0-9.]+) MW\).*hottest steel ([0-9]+) C/\1 \2 \3/')
+check2 "30 min on it has spread and heats the steel" "$(echo "${burn:-0 0 0}" | awk '{print ($1 >= 3 && $2 >= 10 && $3 >= 80)}')" "rooms, MW, steel C: ${burn:-?}"
+expect "inspect shows a heated column's state"   'DcUI: line inspect fire: [0-9]+ C, strength [0-9]+ %, stiffness [0-9]+ % left'
+expect "the HUD says a building is on fire"      'DcUI: line mode ([0-9]+ BUILDINGS|A BUILDING IS) ON FIRE'
+expect "a Molotov breaks a window on its way"    'DcFire: DestructBuilding_5: a thrown bottle broke a window of room [0-9]+ \(storey 1\)'
+expect "and bursts in the room behind, lighting it" 'DcTool: the Molotov burst after [0-9.]+ s, [0-9.]+ m away, through a window: burst in room [0-9]+ of storey 1'
+mol=$(grep -oE 'DcFire: building 2: .* at 5\.0 min: [0-9]+ rooms burning \([0-9.]+ MW\)' "$log" | sed -E 's/.*: ([0-9]+) rooms burning \(([0-9.]+) MW\)/\1 \2/')
+check2 "which burns on"                          "$(echo "${mol:-0 0}" | awk '{print ($1 >= 1 && $2 >= 0.5)}')" "rooms, MW at 5 min: ${mol:-?}"
+expect "one on the ground is a burning pool"     'DcFire: a Molotov burst at .* m: 0\.75 L of gasoline alight on the ground'
+expect "the pool burns"                          'DcScript: fuel at 3 s: .* [1-9][0-9]* pool fires'
+expect "the torch lights a gasoline spill"       'tool status: the spill is alight'
+expect "the lance lights the walk-up's timber"   'DcFire: DestructBuilding_6: the thermal lance lit timber \((member|floor panel) [0-9]+\); room [0-9]+ \(storey 0\) alight'
+errors
+
 run archetypes "$@" || { echo "test_game: the archetypes run failed" >&2; exit 1; }
 expect "archetypes script ran to the end"       'DcScript: quit'
 # One "designed" line a building as it is spawned, then one state line each, at rest: members, gone, the most a node
@@ -608,6 +645,67 @@ holes=$(grep -oE '[0-9]+ holes' "$log" | grep -vc '^0 ')
 check2 "none of the tanks leaks"                "$(grep -q 'DcScript: fuel at' "$log" && (( holes == 0 )) && echo 1 || echo 0)" "$holes tanks with holes"
 kmh=$(grep -oE 'car: sedan -?[0-9.]+ km/h' "$log" | tail -1 | grep -oE -- '-?[0-9.]+')
 check2 "the player gets in and drives off"      "$(awk -v k="${kmh:-0}" 'BEGIN{print (k > 15)}')" "sedan at ${kmh:-?} km/h"
+
+# The spawn menu (docs/ui.md), tools/scripts/ui_spawn.txt: F1's key list (not Unreal's wireframe view); a vehicle of
+# each kind and the fuel tanks where the camera looks, standing; the sedan got into with G, driven and left; places they
+# won't go and why; Remove last and Remove all; the Ships tab's trip to the workboat.
+run ui_spawn "$@" || { echo "test_game: the spawn menu run failed" >&2; exit 1; }
+expect "spawn script ran to the end"             'DcScript: quit'
+expect "F1 opens the key list over play"          'DcUI: screen keys, map TestBlock'
+after "and F1 again closes it"                    'DcUI: screen keys, map TestBlock' 'DcUI: screen none, map TestBlock'
+count "F1 doesn't turn the view to wireframe"     'view mode (wireframe|[0-9])' 0
+expect "the key list has F1 and the car's keys"   'DcUI: line This key list: F1'
+expect "and says how to drive"                    'DcUI: line Walk; in a car, W drives, S brakes then reverses, A D steer: W, S, D, A'
+for v in Sedan "Box truck" "City bus" "Gasoline tanker" "LPG truck"; do
+    expect "the Vehicles tab has the $v"          "DcUI: line \[$v\] [0-9.]+ m long"
+done
+sd=$(grep -oE 'DcSpawn: sedan at \([-0-9.]+, [-0-9.]+, [-0-9.]+\) m, facing [-0-9]+' "$log" | head -1 | grep -oE '[-0-9.]+' | tr '\n' ' ')
+check2 "the sedan stands where the camera looks, side on" "$(echo "$sd" | awk '{print ($1 < -55 && $1 > -58 && $2 > 39 && $2 < 41 && $4 == 90)}')" "x y z yaw: ${sd:-?}"
+c1=$(grep -oE 'car: sedan .*' "$log" | head -1)
+check2 "on its four wheels, level"               "$(echo "$c1" | grep -qE '4 of 4 wheels down.*tilt 0\.[0-9] deg' && echo 1 || echo 0)" "${c1:0:160}"
+expect "beside it the HUD says G gets in"         'DcUI: hint "G get in the sedan'
+expect "in it, the HUD has the driving keys"      'DcUI: hint "W drive   S brake, reverse   AD steer   Space hand brake   G get out'
+dr=$(grep -oE 'car: sedan [-0-9.]+ km/h \(top [0-9.]+\).*at \([-0-9.]+, [-0-9.]+' "$log" | sed -n '1p;$p' | sed -E 's/.*top ([0-9.]+)\).*at \([-0-9.]+, ([-0-9.]+)/\1 \2/' | tr '\n' ' ')
+check2 "it drives off along its length"           "$(echo "$dr" | awk '{print ($3 >= 30 && $4 - $2 >= 20)}')" "top km/h, y before and after: ${dr:-?}"
+after "and G gets out again"                      'DcUI: hint "W drive' 'DcUI: hint "G get in the sedan'
+nf=$(grep -oE 'DcUI: line \[[A-Za-z ]+ tank\] A vertical storage tank 6 m across' "$log" | sort -u | wc -l)
+check2 "the Fuel tab has a storage tank of each product" "$([ "$nf" -eq 6 ] && echo 1 || echo 0)" "$nf of 6"
+nl=$(grep -oE 'DcUI: line \[[A-Za-z ()]+\] A pressure tank \(bullet\)' "$log" | sort -u | wc -l)
+check2 "and the LPG and butane tanks"              "$([ "$nl" -eq 2 ] && echo 1 || echo 0)" "$nl of 2"
+fl=$(grep -oE 'fuel at [0-9]+ s: tank 0 .*' "$log" | head -1)
+check2 "the tanks and tankers hold their fuel"    "$(echo "$fl" | grep -qE 'tank 0 135\.72 m3 left.*tank 1 23440 kg at 7\.4 bar g.*tank 5 [0-9.]+ m3 left.*tank 6 [0-9]+ kg at 7\.4 bar g' && echo 1 || echo 0)" "${fl:0:200}"
+cars=$(sed -n '/DcScript: carinfo all/,/DcScript: fuelinfo/p' "$log" | grep -cE 'car: [a-z]+ .* ([0-9]) of \1 wheels down')
+check2 "all five vehicles stand on their wheels"  "$([ "$cars" -eq 5 ] && echo 1 || echo 0)" "$cars of 5"
+expect "no room round the tower's column"         "can't spawn tank-diesel: no room for the diesel tank there: a building is in the way"
+expect "nothing in reach at the sky"              "can't spawn sedan: there's no ground to put it on within 60 m"
+expect "a truck in the way"                       "can't spawn tank-diesel: no room for the diesel tank there: a truck is in the way"
+expect "Remove last takes the truck"              'DcSpawn: removed the box truck; 6 left'
+expect "Remove all the other six"                 'DcSpawn: removed all: 6'
+expect "after which no vehicle is left"           'DcScript: car: none'
+expect "and no tank"                              'fuel at [0-9]+ s: tank 0 gone; tank 1 gone; tank 2 gone; tank 3 gone; tank 4 gone; tank 5 gone; tank 6 gone'
+expect "Ships takes the player to the workboat"   'DcSpawn: boat: the player on the quay .*; afloat'
+expect "the basin is no place for a car"          "can't spawn sedan: that's the basin"
+errors
+
+# The spawn menu on Bryant Park, tools/scripts/ui_spawn_city.txt: a sedan on West 42nd Street, 2.8 m below the map's
+# origin, stands on the road (the debris world's ground tiles follow the city's) and drives along it; a storage tank
+# stands there too; no boat on a city map.
+if [[ " $* " == *" --packaged "* && ! -f $root/build/package/Linux/Destructinator/maps/bryant-park.dcmap ]]; then
+    echo "skip the city spawn: the package has no maps/"
+else
+    run ui_spawn_city "$@" --map "/Engine/Maps/Entry?DcMap=bryant-park" || { echo "test_game: the city spawn run failed" >&2; exit 1; }
+    expect "city spawn script ran to the end"     'DcScript: quit'
+    expect "the city's ground replaces the flat slab" 'DcDebris: ground: 0 boxes, a floor at -100\.0 m \(the flat slab taken away\)'
+    gz=$(grep -oE 'DcSpawn: sedan at \([-0-9.]+, [-0-9.]+, [-0-9.]+\)' "$log" | head -1 | grep -oE '[-0-9.]+\)$' | tr -d ')')
+    cz=$(grep -oE 'car: sedan .*' "$log" | head -1)
+    check2 "the sedan stands on the street, not on the old slab" "$(echo "$cz" | grep -qE '4 of 4 wheels down' && echo "$cz ${gz:-0}" | sed -E 's/.* at \([-0-9.]+, [-0-9.]+, ([-0-9.]+)\) m heading.* ([-0-9.]+)$/\1 \2/' | awk '{print ($2 < -2.4 && $2 > -3.2 && $1 - $2 > 0.3 && $1 - $2 < 0.7)}' || echo 0)" "ground ${gz:-?}; ${cz:0:200}"
+    cd=$(grep -oE 'car: sedan .* at \([-0-9.]+, [-0-9.]+, [-0-9.]+\)' "$log" | sed -n '1p;$p' | grep -oE 'at \([-0-9.]+, [-0-9.]+, [-0-9.]+\)$' | grep -oE '[-0-9.]+' | tr '\n' ' ')
+    check2 "and drives 10 m down it"              "$(echo "$cd" | awk '{d = sqrt(($4 - $1)^2 + ($5 - $2)^2); print (d >= 10 && $6 - $3 < 1)}')" "x y z before and after: ${cd:-?}"
+    expect "the gasoline tank stands on the street" 'DcSpawn: tank-gasoline at \([-0-9.]+, [-0-9.]+, -2\.[4-9][0-9]\) m'
+    expect "and holds its 136 m3"                 'tank 0 135\.72 m3 left'
+    expect "no boat on a city map"                "can't spawn boat: there's no water on this map"
+    errors
+fi
 
 # Road tankers (docs/fuel.md): the lance holes a gasoline tanker's compartment 1 (1.91 m across, 4.64 m3) 0.5 m up its
 # side: by Torricelli about 27 L/s pours out until the level is down to the hole (1.04 m3 left), and the truck is

@@ -17,7 +17,7 @@ class SDestructMenu;
 class SDestructHudOverlay;
 class SDestructToolWheel;
 
-enum class EDestructScreen : uint8 { None, Main, Maps, Settings, Credits, Pause, Spawn };
+enum class EDestructScreen : uint8 { None, Main, Maps, Settings, Credits, Pause, Spawn, Keys };
 
 UCLASS()
 class DESTRUCTGAME_API ADestructHUD : public AHUD {
@@ -32,6 +32,7 @@ public:
     bool IsMenuOpen() const { return Current != EDestructScreen::None; }
     bool PausedByMenu() const { return bPausedByMenu; }
     void TogglePauseMenu();  // Esc while playing
+    void ToggleKeys();       // F1: the key list, over whatever is showing, and back
     void ApplyInputMode();   // the game's, or the menu's with the mouse cursor, as things stand
     static const TCHAR* ScreenName(EDestructScreen Screen);
     static bool ScreenFromName(const FString& Name, EDestructScreen& Out);
@@ -58,7 +59,7 @@ public:
 
     // What the HUD shows, as text: the overlay draws it and tests read it (made once a frame).
     struct FHudText {
-        int32 ToolNumber = 0;  // 1 to 8; 0 without a player
+        int32 ToolNumber = 0;  // 1 to 9; 0 without a player
         FString ToolName, ToolSetting, ToolNote, ToolStatus;  // the setting: 5" (125 mm), what Shift and the wheel change
         TArray<TPair<FString, bool>> Modes;  // (text, a warning): time scale, frozen, free camera, crane, inspect
         bool bInspect = false;
@@ -97,6 +98,7 @@ private:
     TSharedPtr<SDestructHudOverlay> Overlay;
     TSharedPtr<SDestructToolWheel> Wheel;
     EDestructScreen Current = EDestructScreen::None;
+    EDestructScreen KeysFrom = EDestructScreen::None;
     bool bPausedByMenu = false;
     bool bWidgetsShown = false;  // in the viewport (a headless run may have none: the menus still work for tests)
     bool bWheel = false;

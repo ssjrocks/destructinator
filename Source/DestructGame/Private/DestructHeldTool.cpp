@@ -28,6 +28,8 @@ constexpr FFinish kC4{{0.75f, 0.72f, 0.58f}, 0.0f, 0.7f};         // as the plac
 constexpr FFinish kOlive{{0.10f, 0.12f, 0.05f}, 0.0f, 0.6f};
 constexpr FFinish kRed{{0.50f, 0.02f, 0.02f}, 0.0f, 0.4f};
 constexpr FFinish kGreen{{0.03f, 0.35f, 0.05f}, 0.0f, 0.4f};
+constexpr FFinish kBottle{{0.10f, 0.30f, 0.12f}, 0.0f, 0.1f};  // green bottle glass
+constexpr FFinish kRag{{0.55f, 0.50f, 0.42f}, 0.0f, 0.9f};
 constexpr FFinish kYellow{{0.65f, 0.48f, 0.02f}, 0.0f, 0.45f};
 
 // The stroke of a hammer through one blow (P from 0, just after one lands, to 1, as the next does): raised back to
@@ -298,6 +300,18 @@ void UDestructHeldTool::Show(EDestructTool Tool, int32 Setting) {
             End = Pivot(Hand, FVector(2, 0, 10));
             break;
         }
+        case EDestructTool::Molotov: {
+            // A bottle of gasoline held round its body in the right hand, tipped back, the rag in its neck alight.
+            HandAt = FVector(30, 18, -18);
+            Hand = Pivot(this, HandAt, FRotator(-15, -12, 0));
+            Swing = Pivot(Hand, FVector::ZeroVector);
+            P(Swing, EShape::Cylinder, FVector(0, 0, -10 * K), FRotator::ZeroRotator, FVector(7.5, 7.5, 20) * K, kBottle);
+            P(Swing, EShape::Cylinder, FVector(0, 0, 3 * K), FRotator::ZeroRotator, FVector(2.8, 2.8, 8) * K, kBottle);
+            P(Swing, EShape::Cube, FVector(0, 0, 8.5 * K), FRotator(0, 0, 15), FVector(3.2, 3.2, 4) * K, kRag);
+            FlameOuter = Flame(Swing, FVector(0, 0, 12 * K), FRotator::ZeroRotator, FVector(3, 3, 6));
+            End = Pivot(Swing, FVector(0, 0, 12 * K));
+            break;
+        }
         default:
             break;
     }
@@ -355,6 +369,12 @@ void UDestructHeldTool::Animate(float Dt, bool bUsing, float BlowPhase, float Sp
                      FVector(2.6f + 1.f * Burn, 2.6f + 1.f * Burn, 3.f + 2.f * Burn) * FlameScale);
             SetFlame(FlameOuter, FLinearColor(1.0f, 0.45f, 0.12f), (5e2f + 5e4f * Burn) * Flicker,
                      FVector(4.f + 4.f * Burn, 4.f + 4.f * Burn, (4.f + 14.f * Burn) * Flicker) * FlameScale);
+            break;
+        }
+        case EDestructTool::Molotov: {
+            // The rag's lazy yellow flame.
+            const float Flicker = 0.75f + 0.5f * Rand();
+            SetFlame(FlameOuter, FLinearColor(1.0f, 0.55f, 0.15f), 6e3f * Flicker, FVector(2.5f, 2.5f, 5.f * Flicker) * FlameScale);
             break;
         }
         default:

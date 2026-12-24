@@ -2,6 +2,21 @@
 
 Settled choices, newest first, with the reasons. Change one only with a new entry that says why.
 
+## 2026-12-24: the spawn menu places on the ground in view, and a city's ground goes into the debris world as tiles
+
+The spawn menu (docs/ui.md) puts vehicles and tanks where the player looks, or says why it can't.
+
+- **Where you look, side on, or a reason.** A card puts the thing on the ground the view meets within 60 m, its left
+  toward the player, or refuses with what's wrong (no ground, the basin, a slope, something in the way) rather than
+  moving it somewhere the player didn't choose. Buildings' members exist only in the debris world, so the room check
+  traces a 25 cm grid of lines there as well as Unreal's overlap.
+- **City ground as 4 m tiles laid near the player and the vehicles, from the game side.** Vehicles and debris live in
+  the debris world, whose ground was the test block's flat slab: on a city map they stood up to 23 m off the drawn
+  street. Boxes fitted to the drawn ground (sidewalks and kerbs included) need only `addSolid`, cost a few cm where a
+  tile crosses a kerb, and are laid on demand, so a 2 km map never needs its 270 000 tiles at once. They were written
+  before `addMeshSolid` ("a city's ground in the debris world is one-sided meshes") landed; the city's own triangles through it are exact and cover the whole
+  map, and should replace the tiles when the city's meshes go into the debris world.
+
 ## 2026-12-24: tools have settings, from makers' figures, and the defaults stay as they were
 
 Shift and the mouse wheel change the setting of the tool in hand (docs/tools.md has every figure and source).

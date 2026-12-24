@@ -9,11 +9,14 @@
 #include "Components/ActorComponent.h"
 #include "CoreMinimal.h"
 #include "Fire/BuildingFire.h"
+#include "Fuel/PoolFire.h"
+#include "Subsystems/WorldSubsystem.h"
 #include "Templates/UniquePtr.h"
 
 #include "DestructFire.generated.h"
 
 class ADestructBuilding;
+class ADestructFuel;
 
 // One compartment for the effects stream: world box (cm), its fire and its smoke.
 struct FFireRoomView {
@@ -42,6 +45,7 @@ struct FFireOpeningView {
 UCLASS()
 class DESTRUCTGAME_API UDestructFire : public UActorComponent {
     GENERATED_BODY()
+    friend class UDestructFireWorld;  // the fire tools break its windows and light its rooms
 
 public:
     UDestructFire();
@@ -83,6 +87,17 @@ public:
     static double Speed();
     // fire, firespeed, firestep, fireuse, fireprotect, fireinfo, firedebug (docs/fire.md); false: not one of them.
     static bool RunCommand(UWorld* World, const TArray<FString>& Args, const TArray<ADestructBuilding*>& Buildings);
+
+    // Fires outside the building on its windows and doors (UDestructFireWorld, once a second): fuel's pool fires and
+    // fireballs, and flash fires through its openings. The glass heats and falls out, and the rooms behind take the
+    // flames' heat and catch. Returns whether any of it reached the building.
+    bool HeatFromOutside(const TArray<dc::fuel::PoolFire>& Pools, const ADestructFuel& Fuel);
+    // A blast of KgTnt of TNT at At (cm) on the building (ADestructBuilding::ApplyBlast): the windows it breaks.
+    static void OnBlast(ADestructBuilding* Building, const FVector& At, double KgTnt);
+    // Inspect mode: the member's temperature and what is left of its strength and stiffness ("" while it is cold).
+    FString InspectLine(int32 Member) const;
+    // Buildings with a room alight, for the HUD.
+    static int32 BurningCount(UWorld* World);
     static bool ParseOccupancy(const FString& Name, dc::fire::Occupancy& Out);
 
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
@@ -93,6 +108,9 @@ private:
     void Advance(double FireSeconds, double Budget);  // fire time on, at most Budget s of wall clock
     void Report();                                    // what changed since the last call, to the log
     void DrawDebug() const;
+    void DrawFlames(float Dt);  // the simplest flames that show where the fire is, until the effects stream's
+    TArray<int32> OutsideSet;   // vents given a fire outside at the last HeatFromOutside
+    float FlameTimer = 0;
 
     struct FHeld {
         dc::fire::Exposure E;
@@ -110,4 +128,47 @@ private:
     FVector2D PlanMin = FVector2D::ZeroVector, PlanMax = FVector2D::ZeroVector;  // the model's footprint, m
     // Last logged: each room's phase, each window's state, members given way, floors gone.
     TArray<uint8> RoomPhase, VentOpen, MemberGone, MemberYield, PanelGone;
+};
+
+// Hands fires outside buildings (fuel's pool fires, fireballs and flash fires) to the buildings near them, once a
+// second, so that a burning spill or a car against a wall spreads into the building. And the player's fire tools:
+// what a torch's flame or a thrown bottle lights.
+UCLASS()
+class DESTRUCTGAME_API UDestructFireWorld : public UTickableWorldSubsystem {
+    GENERATED_BODY()
+
+public:
+    virtual void Tick(float DeltaTime) override;
+    virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UDestructFireWorld, STATGROUP_Tickables); }
+    virtual bool DoesSupportWorldType(const EWorldType::Type Type) const override {
+        return Type == EWorldType::Game || Type == EWorldType::PIE;
+    }
+    static UDestructFireWorld* Get(const UWorld* World);
+
+    // The oxy-fuel torch's or thermal lance's flame held from Eye to its Tip (world cm) for Dt s, on OnMember or
+    // OnSlab of OnBuilding if it is on one (docs/fire.md): a window's glass it is on cracks and falls out, then the
+    // room's contents it reaches catch; so do timber it is held on (a joist, floorboards) and a spill under it. Its
+    // status line, or empty.
+    FString ToolFlame(bool bLance, const FVector& Eye, const FVector& Tip, ADestructBuilding* OnBuilding, int32 OnMember,
+                      int32 OnSlab, float Dt);
+    // Puts the player Dist m out from the middle of window K of a storey's outside windows (inside, facing out, for
+    // a negative Dist), looking at it, the view pitched PitchDeg up: for scripts. False if there is no such window.
+    static bool AimAtWindow(ADestructBuilding* Building, int32 Storey, int32 K, double Dist, double PitchDeg);
+    // A thrown bottle going From To (world cm): the first window it meets on the way breaks, and it flies on into
+    // the room (true, with where it went through).
+    bool ThroughWindow(const FVector& From, const FVector& To, FVector& Broke);
+    // A Molotov bursting at At (world cm, Normal out of what it hit): in a room, the burning gasoline lights its
+    // contents; outside, it runs out into a burning pool on the ground. What it did, for the log and the HUD.
+    FString Burst(const FVector& At, const FVector& Normal, double VolumeM3);
+
+private:
+    // How long the tool's flame has stayed on one thing (a window, a room's contents, a timber member).
+    struct FDwell {
+        TWeakObjectPtr<ADestructBuilding> Building;
+        int32 What = INDEX_NONE;
+        double Seconds = 0, Last = -1;
+    } Dwell;
+    double HeldOn(ADestructBuilding* B, int32 What, double Dt);
+    double Timer = 0;
+    TSet<TWeakObjectPtr<ADestructBuilding>> Heated;  // buildings given fires outside last time
 };

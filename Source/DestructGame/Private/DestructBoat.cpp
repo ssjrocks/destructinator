@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-Destructinator-Unreal-exception
 #include "DestructBoat.h"
+#include "DestructDebris.h"
 
 #include "DestructCharacter.h"
 #include "DestructTools.h"
@@ -188,6 +189,18 @@ void ADestructWater::Build() {
     Surface->SetCastShadow(false);
     UE_LOG(LogDestructBoat, Log, TEXT("Basin: %.0f x %.0f m at (%.0f, %.0f), water at %.1f m, bed at %.1f m"), X1 - X0,
            Y1 - Y0, CentreX, CentreY, Level, Bed);
+    // The debris world (rubble, props, the cars) had the whole slab too: it gets the same parts as its ground, so what
+    // goes into the basin sinks to the bed, and the slipway leads down to it.
+    if (ADestructDebris* D = ADestructDebris::Get(GetWorld())) {
+        TArray<FTransform> Ground;
+        for (const UStaticMeshComponent* C : Parts) {
+            if (!C || !C->IsCollisionEnabled() || !C->GetStaticMesh()) continue;
+            const FBox L = C->GetStaticMesh()->GetBoundingBox();
+            const FTransform& X = C->GetComponentTransform();
+            Ground.Add(FTransform(X.GetRotation(), X.TransformPosition(L.GetCenter()), L.GetSize() * X.GetScale3D() / 100.0));
+        }
+        D->SetGround(Ground, Foot * 100.0);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

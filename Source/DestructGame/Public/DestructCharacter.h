@@ -111,6 +111,7 @@ private:
     void WheelOpen();
     void WheelClose();
     void SpawnMenu();
+    void KeysList();  // F1
     class ADestructHUD* HUD() const;
     void AltStopped();
     void JumpStarted();
@@ -132,6 +133,8 @@ private:
     void HaulBall();
     void Detonate();  // fires the detonators of every charge placed: each goes off once its delay is up
     void StepCharges(double Dt);
+    void Throw();  // the Molotov: a lit bottle off the hand along the view
+    void StepBottles(double Dt);
     struct FCharge;
     void SetOff(const TArray<FCharge>& Due);
     // The sparks, dust and glow where the tool works the member (Blows: the blows landed this frame), as the
@@ -187,4 +190,14 @@ private:
     };
     TArray<FCharge> Charges;
     int32 DelayStep = 0;
+    // Bottles in flight (the Molotov), world cm and cm/s.
+    struct FBottle {
+        FVector At = FVector::ZeroVector, Velocity = FVector::ZeroVector;
+        double VolumeM3 = 0, DragPerM = 0;  // its gasoline; the drag's 0.5 rho Cd A / m, 1/m
+        float Age = 0.f;
+        bool bThroughWindow = false;
+        TWeakObjectPtr<AActor> Mesh;
+    };
+    TArray<FBottle> Bottles;
+    float ThrowCooldown = 0.f;  // s until the next bottle is lit and in the hand
 };

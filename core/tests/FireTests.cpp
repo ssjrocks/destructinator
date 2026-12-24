@@ -602,3 +602,88 @@ TEST(heat_from_outside_the_rooms_heats_a_member_as_en_1993_does) {
     CHECK_NEAR(b.memberTemperature(col), T, 0.01);
     CHECK(b.memberTemperature(t.columns.back()) < kAmbient + 0.5);  // nothing else
 }
+
+namespace {
+// An office (6 x 4 x 3 m) shut but for a window in its y = 4 wall, a fire outside standing against that window.
+struct OutsideRun {
+    double opened = -1, lit = -1, flashover = -1;
+};
+OutsideRun burnFromOutside(const Exposure& e, double until) {
+    Room r = room(6, 4, 3, 0.05, 2.8, 2.9, VentKind::Open, fuelFor(Occupancy::Office));  // a slot: the room's leaks
+    VentSpec w;
+    w.a = r.c;
+    w.kind = VentKind::Window;
+    w.width = 2.0, w.sill = 0.9, w.soffit = 2.4;
+    w.x = 3, w.y = 4, w.nx = 0, w.ny = 1;
+    const int wi = r.f.addVent(w);
+    r.f.setOutsideFire(wi, e);
+    OutsideRun o;
+    for (double t = 0; t < until; t += 1.0) {
+        r.f.step(1.0);
+        if (o.opened < 0 && r.f.vent(wi).open) o.opened = r.f.time();
+        const FirePhase ph = r.f.state(r.c).phase;
+        if (o.lit < 0 && ph != FirePhase::None) o.lit = r.f.time();
+        if (o.flashover < 0 && ph == FirePhase::Developed) o.flashover = r.f.time();
+    }
+    return o;
+}
+}  // namespace
+
+TEST(a_fire_outside_a_window_breaks_it_and_lights_the_room) {
+    // A burning pool or car against the wall: its flames at the window (EN 1991-1-2 Annex C gas, 800 C) and about
+    // 100 kW/m^2 on the glass. The pane falls out, the flames light the desks behind it, and their hot gas, coming in
+    // at the top of the window as it does up a facade, fills the room: it goes one zone within minutes.
+    const OutsideRun o = burnFromOutside({fromC(800), 25.0, 100e3}, minutes(30));
+    std::printf("    flames at the window: the pane fell out at %.1f min, the room lit at %.1f, flashed over at %.1f\n",
+                o.opened / 60, o.lit / 60, o.flashover / 60);
+    CHECK(o.opened > 0 && o.opened < minutes(3));
+    CHECK(o.lit >= o.opened && o.lit < minutes(6));
+    CHECK(o.flashover > o.lit && o.flashover < minutes(25));
+    // Radiation alone, 8 kW/m^2 (a fire some metres off): below wood's critical flux for piloted ignition (about
+    // 12 kW/m^2, Babrauskas, Ignition Handbook), and there is no flame to pilot it: the room stays unlit.
+    const OutsideRun far = burnFromOutside({kAmbient, 10.0, 8e3 + kSigma * std::pow(kAmbient, 4)}, minutes(30));
+    std::printf("    8 kW/m^2 from afar: pane %s, room %s\n", far.opened > 0 ? "out" : "held", far.lit > 0 ? "lit" : "unlit");
+    CHECK(far.lit < 0);
+}
+
+TEST(a_blast_breaks_windows_by_its_overpressure) {
+    const auto t = smallSteelTower();
+    // Side-on overpressure against Clancey's glass damage (1 kPa the weakest panes, 6.9 kPa nearly all), off the
+    // middle of the y = 0 facade at the first floor's height.
+    auto broken = [&](double off, double kg) {
+        BuildingFire b(t.model, fireSpecFor(t.model));
+        return b.blast({9.0, -off, 4.0}, kg);
+    };
+    const int near = broken(5, 100), mid = broken(40, 10), far = broken(400, 1);
+    std::printf("    windows broken (of 24): 100 kg at 5 m %d, 10 kg at 40 m %d, 1 kg at 400 m %d\n", near, mid, far);
+    CHECK(near >= 20);
+    CHECK(mid > 0 && mid < near);
+    CHECK(far == 0);
+}
+
+TEST(a_line_through_a_window_finds_it_and_breaks_it) {
+    const auto t = smallSteelTower();
+    BuildingFire b(t.model, fireSpecFor(t.model));
+    const ZoneFire& z = b.zones();
+    // A window of the y = 0 facade: a line from 1 m outside to 1 m inside through its middle crosses it, at half way.
+    int w = -1;
+    for (int v = 0; v < z.ventCount() && w < 0; ++v)
+        if (!z.isLeak(v) && z.ventSpec(v).kind == VentKind::Window && z.ventSpec(v).ny < -0.5) w = v;
+    CHECK(w >= 0);
+    if (w < 0) return;
+    const VentSpec& s = z.ventSpec(w);
+    const double mz = 0.5 * (s.sill + s.soffit);
+    double at = -1;
+    const Eigen::Vector3d out(s.x, s.y - 1.0, mz), in(s.x, s.y + 1.0, mz);
+    CHECK(b.windowOn(out, in, &at) == w);
+    CHECK(std::abs(at - 0.5) < 1e-9);
+    CHECK(b.windowOn(in, out) == w);  // from inside too
+    // Below the sill, and short of the glass, it meets none.
+    CHECK(b.windowOn({s.x, s.y - 1.0, s.sill - 0.2}, {s.x, s.y + 1.0, s.sill - 0.2}) < 0);
+    CHECK(b.windowOn(out, {s.x, s.y - 0.1, mz}) < 0);
+    CHECK(!z.ventOpen(w));
+    CHECK(b.breakWindow(w));
+    CHECK(z.ventOpen(w));
+    CHECK(!b.breakWindow(w));
+    std::printf("    window %d of %d: %.1f m wide, sill %.1f m, head %.1f m\n", w, z.ventCount(), s.width, s.sill, s.soffit);
+}

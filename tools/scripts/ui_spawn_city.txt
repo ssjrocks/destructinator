@@ -1,0 +1,23 @@
+# The spawn menu on a city map (Bryant Park), checked by tools/test_game.sh: a sedan and a storage tank on West 42nd
+# Street, 2.8 m below the map's origin, stand on the road (the debris world's ground follows the city's), and the car
+# drives along it (and away, so the tank goes where it stood). The Ships tab has no boat here.
+cam -118.2 -160.6 -1.8 -15 -61
+wait 0.1
+ui spawn sedan
+wait 2
+carinfo
+car enter
+car throttle 1
+wait 3
+car throttle 0
+car handbrake 1
+wait 2
+carinfo
+car exit
+cam -118.2 -160.6 -1.8 -15 -61
+wait 0.1
+ui spawn tank-gasoline
+wait 1
+fuelinfo
+ui spawnfail boat
+quit
